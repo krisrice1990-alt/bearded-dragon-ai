@@ -21,25 +21,37 @@ import kotlin.concurrent.thread
  */
 object AskVerdict {
 
+    /**
+     * Make sure a record carries the detector's verdict, fetching it
+     * from Home Assistant when it's missing. Returns the (possibly
+     * updated) record, or null when it doesn't exist. Safe to call from
+     * any thread; does its own database work. Used by the capture
+     * service so even notification captures get their verdict — and
+     * their question — immediately.
+     */
+    fun fetchInto(context: android.content.Context, exampleId: String): Example? {
+        val db = LearningDb(context)
+        var rec = db.get(exampleId)
+        if (rec != null && rec.aiPrediction == null) {
+            val settings = SettingsStore(context)
+            val presence = try {
+                HaClient(settings).fetchPresence(settings.cameraEntity)
+            } catch (e: Exception) { null }
+            if (presence != null) {
+                rec = rec.copy(
+                    aiPrediction = AskLogic.predictionLabel(presence.present),
+                    aiConfidence = presence.confidence
+                )
+                db.update(rec)
+            }
+        }
+        db.close()
+        return rec
+    }
+
     fun ask(activity: Activity, exampleId: String) {
         thread {
-            val db = LearningDb(activity)
-            var rec = db.get(exampleId)
-            if (rec != null && rec.aiPrediction == null) {
-                val settings = SettingsStore(activity)
-                val presence = try {
-                    HaClient(settings).fetchPresence(settings.cameraEntity)
-                } catch (e: Exception) { null }
-                if (presence != null) {
-                    rec = rec.copy(
-                        aiPrediction = AskLogic.predictionLabel(presence.present),
-                        aiConfidence = presence.confidence
-                    )
-                    db.update(rec)
-                }
-            }
-            db.close()
-            val record = rec
+            val record = fetchInto(activity, exampleId)
             activity.runOnUiThread {
                 if (record == null) return@runOnUiThread
                 if (!AskLogic.shouldAsk(record.aiPrediction, record.verification)) {
