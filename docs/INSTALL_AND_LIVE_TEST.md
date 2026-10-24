@@ -91,7 +91,7 @@ the Supervisor's MQTT service via `GET /services/mqtt` in
 `app/ha_api.py`). Set this up right and you never type an MQTT password
 into this add-on.
 
-1. Go to **Settings → Add-ons → Add-on store**.
+1. Go to **Settings → Add-ons → Add-on store** (called **Apps** in newer Home Assistant versions).
 2. Install **Mosquitto broker** (the official add-on) and start it.
    Leave its settings at the defaults unless you already run MQTT.
 3. Go to **Settings → Devices & services**.
@@ -167,8 +167,8 @@ one is the one your automations use.
    ```
 
 4. Close the dialog and refresh the Add-on store. The store should now
-   list the add-on. Note: in `bearded_dragon_ai/config.yaml` the add-on
-   is currently named **"Bearded Dragon AI"**, slug `bearded_dragon_ai` —
+   list the add-on. In `bearded_dragon_ai/config.yaml` the add-on is
+   named **"Animal Detector"** (slug `bearded_dragon_ai`) —
    that is the name to look for.
 5. Click the add-on, then **Install**. Wait for the install to finish.
    **Do not start it yet** — set the options first (Step 1.4).
