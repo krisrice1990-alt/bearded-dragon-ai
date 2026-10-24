@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.5
+
+- Clearer MQTT startup failure: if the broker is configured but
+  cannot be reached, the add-on now logs a plain
+  `MQTT unavailable: cannot reach MQTT broker at <host>:<port>`
+  error and stops — the same clean exit as a missing broker —
+  instead of writing a crash report for an expected failure.
+- Install guide corrected: the model setup steps now download the
+  released model file (`bearded_dragon.onnx` from the project's
+  GitHub release) instead of pointing at a local training folder,
+  so an install done purely from GitHub has everything it needs.
+
 ## 1.1.4
 
 - Older Intel PCs now work: Home Assistant builds the add-on on your

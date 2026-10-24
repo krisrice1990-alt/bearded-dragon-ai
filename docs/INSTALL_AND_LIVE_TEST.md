@@ -48,8 +48,9 @@ You need all of these in place first:
       **Developer tools → States** (search for `camera.`).
       The add-on will refuse to start if `camera_entity` does not start
       with `camera.`
-- [ ] The v1 model file, ready to copy (see Step 1.2):
-      `best.onnx` from `training/runs/dragon_v1/weights/`
+- [ ] The v1 model file, ready to copy (see Step 1.2): download
+      `bearded_dragon.onnx` from the project release:
+      https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.0.0/bearded_dragon.onnx
 - [ ] A way to put files on your Home Assistant box — the **Samba share**,
       **File editor**, **Studio Code Server**, or **SSH** add-on, whichever
       you already use. The add-on itself accepts no uploads.
@@ -66,7 +67,7 @@ You need all of these in place first:
 | mAP50 (validation) | 0.81 |
 | mAP50 (held-out test set, ONNX) | 0.76 |
 | Presence threshold (`confidence_threshold`) | **0.45** |
-| SHA-256 of `best.onnx` | `147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688e58700d71d6d` |
+| SHA-256 of the v1 model (`bearded_dragon.onnx`) | `147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688e58700d71d6d` |
 | Check on Kris's own enclosure photo | 1 detection: `bearded_dragon` at **0.698** confidence, box almost exactly on the hand-drawn label, no false alarms |
 
 What that means in practice: expect the live test to be good, not perfect.
@@ -132,14 +133,16 @@ expects these exact paths. Keep the names exactly as shown:
 1. Using Samba / File editor / SSH on your Home Assistant box, open the
    **share** folder and create a folder inside it called
    `animal_detector`.
-2. Copy the v1 model in and **rename it** to `bearded_dragon.onnx`:
-   - Source file: `best.onnx` from the `dragon_v1` training run
-     (`training/runs/dragon_v1/weights/best.onnx`).
+2. Download the v1 model from the project release and copy it in
+   as `bearded_dragon.onnx` (the release file already has the right
+   name — no rename needed):
+   - Download:
+     https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.0.0/bearded_dragon.onnx
    - After copying, the file should be about 12 MB. If it is much
      smaller, the copy did not finish — copy it again.
-3. Create the labelmap file `bearded_dragon.txt` in the same folder,
-   with exactly this content (this is
-   `examples/profile_01_bearded_dragon/labelmap.txt`):
+3. Put the labelmap in the same folder as `bearded_dragon.txt`:
+   copy `examples/profile_01_bearded_dragon/labelmap.txt` from this
+   repository and save it under that name. Its content is exactly:
 
    ```
    0 bearded_dragon
@@ -634,7 +637,7 @@ temporarily if `info` does not show enough.
 
 | Problem — what you see | Likely cause (in the code) | What to check / do |
 |---|---|---|
-| **Model hash mismatch.** Log warns the model detector is unavailable with a SHA-256 mismatch, then `detector mode:` is motion, not model. Entities (if any) are for a `motion` class, not `bearded_dragon` | `detector.py` checks the file at `model_path` against `model_sha256` before loading (`_verify_model_sha256()`). The file on disk is not the file the hash belongs to — a partial copy, the wrong file (for example `best.pt` instead of `best.onnx`), or a hash pasted from a different run. `make_detector()` then honestly falls back to motion instead of pretending the model is running | 1. Re-copy `best.onnx` from `training/runs/dragon_v1/weights/`, renamed to `bearded_dragon.onnx` in `/share/animal_detector/`, and confirm the copied size (~12 MB). 2. Set `model_sha256` to exactly `147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688e58700d71d6d` for the v1 file — no spaces, no line breaks. 3. If you are deliberately using a *different* model, either set its correct hash or clear `model_sha256` (blank = no check). 4. Restart the add-on and confirm `detector mode: model` |
+| **Model hash mismatch.** Log warns the model detector is unavailable with a SHA-256 mismatch, then `detector mode:` is motion, not model. Entities (if any) are for a `motion` class, not `bearded_dragon` | `detector.py` checks the file at `model_path` against `model_sha256` before loading (`_verify_model_sha256()`). The file on disk is not the file the hash belongs to — a partial copy, the wrong file (for example `best.pt` instead of `best.onnx`), or a hash pasted from a different run. `make_detector()` then honestly falls back to motion instead of pretending the model is running | 1. Re-download the model from the project release (https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.0.0/bearded_dragon.onnx), copy it to `/share/animal_detector/bearded_dragon.onnx`, and confirm the copied size (~12 MB). 2. Set `model_sha256` to exactly `147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688e58700d71d6d` for the v1 file — no spaces, no line breaks. 3. If you are deliberately using a *different* model, either set its correct hash or clear `model_sha256` (blank = no check). 4. Restart the add-on and confirm `detector mode: model` |
 | **MQTT auth failure / add-on stops at startup.** Log: `MQTT unavailable: …` and the add-on exits. Variants: `no MQTT broker configured (Supervisor service not found and mqtt_host is empty)`; `MQTT credentials missing: authenticated connections only — refusing to connect to the broker anonymously`; or `MQTT connect failed with code …` after connecting | `resolve_mqtt_settings()` in `mqtt_pub.py` requires host **and** username **and** password, Supervisor service first, `mqtt_*` options as fallback. Anonymous MQTT is a configuration error by design. A connect-failure code usually means the broker was reached but the login was rejected | 1. Confirm the **Mosquitto broker** add-on is installed *and started*, and the **MQTT integration** is set up (Step 1.1). 2. If you filled in `mqtt_*` options by hand, re-check them for typos; `mqtt_password` must be the broker user's password, and that user must exist (HA user or a Mosquitto `logins:` entry). 3. Confirm the add-on and the MQTT integration point at the *same* broker. 4. If you turned on `mqtt_use_tls`, confirm the broker actually offers TLS on the port you set (usually 8883) — TLS to a plain 1883 port will fail. 5. Restart Mosquitto, then restart this add-on |
 | **Camera_proxy failure.** Log repeats `camera fetch failed: …`. Presence and `last_seen` stop updating; presence does **not** go to a fresh `off` | `ha_api.py` `fetch_snapshot()` pulls `GET /core/api/camera_proxy/<entity>`. HTTP 404 raises "camera … not found — check `camera_entity`". Other HTTP codes, timeouts, or a non-JPEG reply raise a `CameraError`. `main.py` catches this, publishes nothing that cycle — by design, so a dead camera never reads as an absent animal | 1. Check the exact `camera_entity` value against **Developer tools → States** — one wrong character gives a 404. 2. Open the camera in Home Assistant yourself: if HA cannot show a still image, the fault is the camera/integration, not this add-on — fix that first (camera power, network, integration reload). 3. Confirm the camera entity is not `unavailable`/`disabled` in HA. 4. When the camera recovers in HA, this add-on recovers by itself on the next scan (≤ `scan_interval` seconds) — no restart needed |
 | Log says `detector mode: motion` or `motion (model unavailable)`, but the hash is fine | The model file was not found, or ONNX Runtime could not load it. `make_detector()` falls back to motion and says so | Check `model_path` is exactly `/share/animal_detector/bearded_dragon.onnx`, the file is really at that path (not a sub-folder), and re-read the warning line above the mode line — it names the exact reason (for example `model file not found: …`) |
@@ -706,7 +709,7 @@ integrity check is actually protecting you.
 
 **V1 model:**
 
-- File: `training/runs/dragon_v1/weights/best.onnx`
+- File: release asset `bearded_dragon.onnx` — https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.0.0/bearded_dragon.onnx
 - Install as: `/share/animal_detector/bearded_dragon.onnx`
 - SHA-256: `147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688e58700d71d6d`
 - Metrics: precision 0.84, recall 0.77, mAP50 0.81 (validation),

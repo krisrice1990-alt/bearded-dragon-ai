@@ -172,7 +172,19 @@ class MqttPublisher:
             client.tls_set()  # system CA store, hostname verified
         client.will_set(self.availability_topic, payload="offline", qos=1, retain=True)
         client.on_connect = self._on_connect
-        client.connect(self.settings["host"], int(self.settings["port"]), keepalive=60)
+        host = self.settings["host"]
+        port = int(self.settings["port"])
+        try:
+            client.connect(host, port, keepalive=60)
+        except OSError as exc:
+            # An unreachable broker is a configuration/environment
+            # problem, not a crash: convert it to MqttError so main()
+            # reports a plain "MQTT unavailable" instead of writing a
+            # crash report for an expected failure.
+            reason = (exc.strerror or str(exc)).lower()
+            raise MqttError(
+                f"cannot reach MQTT broker at {host}:{port} ({reason})"
+            ) from exc
         client.loop_start()
 
     def _on_connect(self, client, userdata, flags, rc):

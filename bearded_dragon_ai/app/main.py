@@ -304,7 +304,11 @@ def main() -> int:
             classes,
             discovery_prefix=config.get("discovery_prefix", "homeassistant"),
         )
-        publisher.connect()
+        try:
+            publisher.connect()
+        except MqttError as exc:
+            log.error("MQTT unavailable: %s", exc)
+            return 2
         collector = UncertainFrameCollector(
             config.get("uncertain_dir", "/data/uncertain"),
             max_frames=int(config.get("max_uncertain_frames", 200)),
