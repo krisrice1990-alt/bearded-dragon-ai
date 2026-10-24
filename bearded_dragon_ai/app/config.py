@@ -21,7 +21,7 @@ class ConfigError(Exception):
 
 DEFAULTS = {
     "camera_entity": "camera.terrarium",
-    "scan_interval": 3,
+    "scan_interval": 10,
     "analysis_width": 192,
     "motion_threshold": 25,
     "min_blob_area": 120,

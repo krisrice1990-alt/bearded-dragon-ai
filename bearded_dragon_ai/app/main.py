@@ -169,7 +169,7 @@ class Worker:
             return None
 
     def run_forever(self) -> None:
-        interval = int(self.config.get("scan_interval", 3))
+        interval = int(self.config.get("scan_interval", 10))
         log.info(
             "worker running: camera=%s classes=%s interval=%ss",
             self.entity,

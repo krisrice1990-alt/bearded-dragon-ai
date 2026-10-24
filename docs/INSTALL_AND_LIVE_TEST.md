@@ -14,7 +14,7 @@ control in Home Assistant is in Section 4 — it is not part of the add-on.
 
 **How it works, in plain words:**
 
-1. Every `scan_interval` seconds (default: 3) the add-on asks Home
+1. Every `scan_interval` seconds (default: 10) the add-on asks Home
    Assistant for one still photo from your camera, using Home Assistant's
    own `camera_proxy`. The add-on never holds your camera password — Home
    Assistant holds it.
@@ -191,7 +191,7 @@ options. These names are exact — they are the keys in
 | `model_sha256` | `147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688e58700d71d6d` | The v1 model's fingerprint. Recommended: the add-on checks the file against this before loading it (see Troubleshooting if it mismatches). Leave blank only if you are using a different model and do not have its hash |
 | `labelmap_path` | `/share/animal_detector/bearded_dragon.txt` | The class-names file from Step 1.2 |
 | `confidence_threshold` | `0.45` | How sure the model must be before the add-on says "present". This is the tested v1 value — do not tune it during the first live test |
-| `scan_interval` | `3` | Seconds between photos (near-live checks). Allowed range in the code: 2–300 |
+| `scan_interval` | `10` | Seconds between photos. Allowed range in the code: 2–300 (lower it for near-live checks) |
 | `discovery_prefix` | `homeassistant` | Default MQTT discovery prefix. Leave it unless your MQTT integration uses a different one |
 | `mqtt_host` | *(leave blank)* | Fallback only — see below |
 | `mqtt_port` | `1883` | Fallback only. Use `8883` only with TLS below |
@@ -232,7 +232,7 @@ Click **Save** on the Configuration tab.
    detector mode: model
    MQTT broker settings from Supervisor service      <- if the lookup worked
    MQTT connected to <your broker>
-   worker running: camera=camera.terrarium classes=['bearded_dragon', 'heating_lamp'] interval=3s
+   worker running: camera=camera.terrarium classes=['bearded_dragon', 'heating_lamp'] interval=10s
    ```
 
    - `detector mode: model` is the important line. If you instead see a
@@ -277,7 +277,7 @@ Code: `app/mqtt_pub.py`.
   `Animal Detector camera.terrarium`
   (device id in code: `animal_detector_camera_terrarium` — the camera
   entity id with non-alphanumeric characters turned into `_`).
-- The camera is checked every scan (every 3 seconds by default).
+- The camera is checked every scan (every 10 seconds by default).
   Presence is published when it changes, and the retained state is
   refreshed about once a minute as a heartbeat — near-live without
   flooding MQTT or Home Assistant's history. Published retained, as
@@ -347,7 +347,7 @@ recent time and keep updating while the dragon is detected.
 **Check 3 — raw MQTT (only if checks 1–2 fail).**
 **Settings → Devices & services → MQTT → Configure → Listen to a topic**,
 enter `animal_detector/#`, start listening. Within one scan interval
-(a few seconds) you should see `state`, `last_seen`, and `attributes`
+(10 seconds) you should see `state`, `last_seen`, and `attributes`
 messages arriving. Also listen to `homeassistant/#` briefly after
 restarting the add-on to confirm the discovery `…/config` messages are
 published. If nothing arrives on either, the add-on is not connected to
@@ -365,7 +365,7 @@ problem to hide — it tells us what the next retrain needs.
 
 - [ ] Add-on log shows `detector mode: model` (Step 1.5). If it does
       not, stop and fix that first.
-- [ ] `confidence_threshold` is `0.45` and `scan_interval` is `3`.
+- [ ] `confidence_threshold` is `0.45` and `scan_interval` is `10`.
       Do not change either during the test.
 - [ ] Open **Developer tools → States** filtered to `bearded_dragon`,
       and keep the add-on **Log** tab open in another tab/window.
@@ -373,8 +373,8 @@ problem to hide — it tells us what the next retrain needs.
       (normal handling — do not stress the animal for a software test).
       The "empty enclosure" test can also be done when she is already
       out for normal handling/cleaning.
-- [ ] Note the time you start. Checks run every ~3 seconds and a change
-      is published as soon as it is seen, so allow **at least 15–30
+- [ ] Note the time you start. Checks run every ~10 seconds and a change
+      is published as soon as it is seen, so allow **at least 30–60
       seconds** after each change before you judge a result.
 
 ### Test A — Dragon in the enclosure → sensor ON
@@ -671,7 +671,7 @@ Copied from the code and the example profile. Do not retype from memory
   "mqtt_host": "",
   "mqtt_port": 1883,
   "mqtt_use_tls": false,
-  "scan_interval": 3
+  "scan_interval": 10
 }
 ```
 

@@ -6,7 +6,7 @@ description: >-
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
   any switching. Local only, no cloud, no subscriptions.
-version: "1.1.0"
+version: "1.1.1"
 slug: bearded_dragon_ai
 init: false
 arch:
@@ -18,7 +18,7 @@ hassio_api: true
 homeassistant_api: true
 options:
   camera_entity: camera.terrarium
-  scan_interval: 3
+  scan_interval: 10
   analysis_width: 192
   motion_threshold: 25
   min_blob_area: 120

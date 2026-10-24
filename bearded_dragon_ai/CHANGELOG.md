@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1
+
+- `scan_interval` default back to 10 seconds (owner's choice). The
+  2–300 second range stays, so near-live checks are still one setting
+  away; publish-on-change, heartbeat and event snapshots from 1.1.0
+  are unchanged.
+
 ## 1.1.0
 
 - Near-live by default: `scan_interval` default is now 3 seconds
