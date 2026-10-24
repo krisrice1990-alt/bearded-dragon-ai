@@ -3,11 +3,13 @@
 Everything runs on a fake Supervisor transport — no network. The
 pins: a save writes the COMPLETE option set (current values merged
 with the form's), blank password fields keep the current secret,
-validation runs before anything is written, a restart refusal is
-reported honestly ("Saved — restart the app to apply."), no option
-VALUE ever reaches the log, and the update checker only reports a
-banner when the Supervisor's own info plainly shows a newer
-version (an add-on cannot update itself; the panel only links).
+validation runs before anything is written, the restart is
+DEFERRED (v1.5.5: the save returns before the restart fires, so
+the panel's response reaches the browser first; a refusal at
+fire time is logged honestly), no option VALUE ever reaches the
+log, and the update checker only reports a banner when the
+Supervisor's own info plainly shows a newer version (an add-on
+cannot update itself; the panel only links).
 """
 import json
 import os
@@ -20,8 +22,8 @@ sys.path.insert(
 
 from config import DEFAULTS, LOG_LEVELS  # noqa: E402
 from selfconfig import (  # noqa: E402
-    OPTION_KINDS, SelfConfigWriter, UpdateChecker, merge_options,
-    settings_fields, version_newer)
+    OPTION_KINDS, RESTART_DELAY_SECONDS, SelfConfigWriter,
+    UpdateChecker, merge_options, settings_fields, version_newer)
 
 ADDON = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
@@ -81,26 +83,62 @@ class TestMergeOptions(unittest.TestCase):
         self.assertEqual(merged["camera_entity"], "camera.terrarium")
 
 
+class CaptureScheduler:
+    """Fake restart scheduler: records (delay, fn); fire() runs."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def __call__(self, delay, fn):
+        self.jobs.append((delay, fn))
+
+    def fire(self):
+        jobs, self.jobs = self.jobs, []
+        for _delay, fn in jobs:
+            fn()
+
+
 class TestWriterSave(unittest.TestCase):
     def make_writer(self, transport):
-        return SelfConfigWriter(CURRENT, transport=transport)
+        self.scheduler = CaptureScheduler()
+        return SelfConfigWriter(
+            CURRENT, transport=transport,
+            restart_scheduler=self.scheduler)
 
-    def test_save_writes_full_set_then_restarts(self):
+    def test_save_writes_full_set_and_schedules_restart(self):
         transport = FakeTransport()
         ok, message = self.make_writer(transport).save(
             {"scan_interval": 30})
         self.assertTrue(ok)
         self.assertIn("restarting", message)
-        self.assertEqual(
-            transport.paths(),
-            ["/addons/self/options", "/addons/self/restart"])
+        # The write happened; the restart did NOT — it is only
+        # scheduled (v1.5.5 deferred restart).
+        self.assertEqual(transport.paths(), ["/addons/self/options"])
         method, _path, payload = transport.calls[0]
         self.assertEqual(method, "POST")
         options = payload["options"]
         self.assertEqual(set(options), set(OPTION_KINDS))
         self.assertEqual(options["scan_interval"], 30)
         self.assertEqual(options["mqtt_password"], "old-secret")
+        # Firing the scheduled job performs the restart call.
+        self.scheduler.fire()
+        self.assertEqual(
+            transport.paths(),
+            ["/addons/self/options", "/addons/self/restart"])
         self.assertEqual(transport.calls[1][0], "POST")
+
+    def test_restart_deferred_with_the_configured_delay(self):
+        # The whole point of the hotfix: save() RETURNS before
+        # the restart callback fires, so the panel's 200 response
+        # reaches the browser before the app goes down.
+        transport = FakeTransport()
+        writer = self.make_writer(transport)
+        ok, _message = writer.save({"scan_interval": 30})
+        self.assertTrue(ok)
+        self.assertEqual(len(self.scheduler.jobs), 1)
+        delay, _fn = self.scheduler.jobs[0]
+        self.assertEqual(delay, RESTART_DELAY_SECONDS)
+        self.assertNotIn("/addons/self/restart", transport.paths())
 
     def test_validation_error_writes_nothing(self):
         transport = FakeTransport()
@@ -122,17 +160,43 @@ class TestWriterSave(unittest.TestCase):
         ok, _message = self.make_writer(transport).save({"scan_interval": 5})
         self.assertFalse(ok)
 
-    def test_restart_refused_reports_saved_restart_by_hand(self):
+    def test_restart_refused_at_fire_time_is_logged(self):
+        # Deferred (v1.5.5): the save already returned success
+        # before the restart fires, so a refusal can only be an
+        # honest log line — the call itself still happened.
         transport = FakeTransport(statuses={"/addons/self/restart": 500})
         ok, message = self.make_writer(transport).save({"scan_interval": 5})
         self.assertTrue(ok)
-        self.assertEqual(message, "Saved — restart the app to apply.")
+        self.assertIn("restarting", message)
+        with self.assertLogs("animal_detector.selfconfig",
+                             level="ERROR") as cm:
+            self.scheduler.fire()
+        self.assertEqual(
+            transport.paths(),
+            ["/addons/self/options", "/addons/self/restart"])
+        self.assertTrue(any("refused" in line for line in cm.output))
 
-    def test_restart_exception_reports_the_same(self):
+    def test_restart_exception_at_fire_time_is_logged_not_raised(self):
         transport = FakeTransport(raises={"/addons/self/restart"})
-        ok, message = self.make_writer(transport).save({"scan_interval": 5})
+        ok, _message = self.make_writer(transport).save({"scan_interval": 5})
+        self.assertTrue(ok)
+        with self.assertLogs("animal_detector.selfconfig",
+                             level="ERROR") as cm:
+            self.scheduler.fire()  # must not raise
+        self.assertTrue(any("failed" in line for line in cm.output))
+
+    def test_unschedulable_restart_reports_restart_by_hand(self):
+        def broken_scheduler(delay, fn):
+            raise RuntimeError("no timers today")
+
+        transport = FakeTransport()
+        writer = SelfConfigWriter(
+            CURRENT, transport=transport,
+            restart_scheduler=broken_scheduler)
+        ok, message = writer.save({"scan_interval": 5})
         self.assertTrue(ok)
         self.assertEqual(message, "Saved — restart the app to apply.")
+        self.assertEqual(transport.paths(), ["/addons/self/options"])
 
     def test_values_never_logged(self):
         transport = FakeTransport()

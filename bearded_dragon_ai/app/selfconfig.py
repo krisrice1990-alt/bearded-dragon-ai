@@ -8,7 +8,14 @@ original read-only rule for exactly one write path, fenced in:
 - The only thing written is THIS add-on's own options, through
   the Supervisor API for the add-on itself:
   POST /addons/self/options, then POST /addons/self/restart (the
-  settings apply at startup, as they always have).
+  settings apply at startup, as they always have). Since the
+  v1.5.5 hotfix the restart is DEFERRED (~2 seconds, via an
+  injectable scheduler): it fires only after the options write
+  AND the panel's save response have completed, because an
+  immediate restart could cut that response off mid-flight and
+  leave the owner staring at a raw browser error. The restart's
+  own outcome is logged when it fires; it is no longer part of
+  the save's return value.
 - Nothing here can reach Home Assistant state or services: no
   /core/api calls, no service calls, no other add-on. Detection-
   only toward the home is untouched.
@@ -34,6 +41,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -46,6 +54,18 @@ SUPERVISOR_BASE = "http://supervisor"
 OPTIONS_PATH = "/addons/self/options"
 RESTART_PATH = "/addons/self/restart"
 INFO_PATH = "/addons/self/info"
+
+#: How long after a successful options write the restart fires
+#: (v1.5.5): long enough for the panel's save response to reach
+#: the browser, short enough to feel immediate.
+RESTART_DELAY_SECONDS = 2.0
+
+
+def _timer_scheduler(delay: float, fn) -> None:
+    """Production restart scheduler: a daemon timer thread."""
+    timer = threading.Timer(delay, fn)
+    timer.daemon = True
+    timer.start()
 
 #: The credential options: blank in a save means "keep current".
 PASSWORD_KEYS = ("mqtt_password", "live_stream_url")
@@ -157,7 +177,8 @@ class SelfConfigWriter:
 
     def __init__(self, current_config: dict, transport=None,
                  token: str | None = None, base: str = SUPERVISOR_BASE,
-                 timeout: int = 15):
+                 timeout: int = 15, restart_scheduler=None,
+                 restart_delay: float = RESTART_DELAY_SECONDS):
         self._current = dict(current_config)
         if transport is None:
             if token is None:
@@ -165,13 +186,20 @@ class SelfConfigWriter:
             transport = _supervisor_transport(
                 token, base.rstrip("/"), timeout)
         self._transport = transport
+        # Injectable so tests capture the restart instead of
+        # waiting on a real timer (v1.5.5 deferred restart).
+        self._restart_scheduler = restart_scheduler or _timer_scheduler
+        self._restart_delay = float(restart_delay)
 
     def save(self, submitted: dict) -> tuple[bool, str]:
-        """Validate, write, restart. Returns (ok, message).
+        """Validate, write, schedule the restart. (ok, message).
 
-        ok is True once the options are written — the message then
-        says whether the restart was accepted or the owner must
-        restart the app by hand. Validation and write failures
+        ok is True once the options are written and the restart
+        is scheduled — the restart fires ~RESTART_DELAY_SECONDS
+        later, after the caller's response has had time to
+        reach the browser, and its outcome is logged then. If
+        the restart cannot even be scheduled, the message says
+        to restart by hand. Validation and write failures
         return ok False and write nothing further.
         """
         merged = merge_options(self._current, submitted)
@@ -203,15 +231,35 @@ class SelfConfigWriter:
         log.info(
             "settings saved from the panel; changed keys: %s",
             ", ".join(changed) if changed else "none")
+
+        def _restart():
+            # Fires after the save response is away (v1.5.5).
+            # The outcome can only be logged — the owner has
+            # already been told the app is restarting; if the
+            # Supervisor refuses, the log is the honest record
+            # and the app simply keeps running on old settings
+            # until a manual restart.
+            try:
+                status, _body = self._transport(
+                    "POST", RESTART_PATH, None)
+            except Exception:
+                log.error(
+                    "settings save: deferred restart request failed")
+                return
+            if status in (200, 201):
+                log.info("settings save: deferred restart accepted")
+            else:
+                log.error(
+                    "settings save: deferred restart refused by "
+                    "the Supervisor (HTTP %s)", status)
+
         try:
-            status, _body = self._transport("POST", RESTART_PATH, None)
-            restart_ok = status in (200, 201)
+            self._restart_scheduler(self._restart_delay, _restart)
         except Exception:
-            restart_ok = False
-        if restart_ok:
-            return True, ("Settings saved. The app is restarting "
-                          "to apply them.")
-        return True, "Saved — restart the app to apply."
+            log.error("settings save: restart could not be scheduled")
+            return True, "Saved — restart the app to apply."
+        return True, ("Settings saved. The app is restarting "
+                      "to apply them.")
 
 
 def _version_key(version: str) -> tuple | None:

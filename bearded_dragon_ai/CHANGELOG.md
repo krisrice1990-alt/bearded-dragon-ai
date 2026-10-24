@@ -1,5 +1,82 @@
 # Changelog
 
+## 1.6.0 (2026-10-24)
+
+- Fixed: buttons on the page dying after the app restarts.
+  Every settings save restarts the app, and the page's
+  security token died with the old start — a page left open
+  across a save (or an update) showed "invalid form token"
+  and its buttons stopped working. The page now picks up
+  the current token from the status it already polls, so
+  open pages keep working across restarts. (The token
+  travels the same signed-in page channel as before; an old
+  token is still refused.)
+- Fixed: a settings save racing its own restart. The app
+  now restarts a couple of seconds AFTER the save's answer
+  has been sent, instead of immediately, so the answer can
+  no longer be cut off mid-flight (which showed a raw
+  "SyntaxError" message under the setting). If an answer is
+  ever cut off anyway, the page waits for the app to come
+  back and confirms "Saved — the app restarted to apply it"
+  once it can see the new values — raw error text is never
+  shown again.
+- Fixed: after downloading Spike's model, the "What to look
+  for" chooser just sat on "None" with no sign the model
+  had arrived or what to do next. With a model present but
+  none picked yet it now says "Model downloaded — pick it
+  here and tap Save choice."
+- Fixed: the ask card could caption a picture "the AI was
+  …% sure" when the picture had actually been set aside by
+  movement and the AI isn't on. It now captions those
+  "Movement set this one aside — the AI isn't on yet", and
+  answers on them still save as lessons for the next
+  training, same as always.
+
+- Changed: the Teach the AI section now opens with the live
+  view. The live feed shows large at the top of the section,
+  with the AI's current best candidate drawn on it as a box
+  with a label and confidence chip when it has one (no
+  candidate, no box — nothing is drawn up). If no live stream
+  is set up, the card says so plainly ("Live view isn't set
+  up — add the camera's stream address in the Live view &
+  panel menu") and teaching from photos still works.
+- Changed: the "Is this Spike?" ask now sits directly under
+  the live picture and asks about what is in the live view
+  right now when the AI is unsure about it. The pictures the
+  AI was unsure about before are now a review strip under
+  the live card ("Still to answer") — tap one to answer
+  about that photo instead — and the latest snapshot gets
+  an "Ask about this picture" button that opens the same
+  ask on it.
+- Added: a third answer — "He's there — draw the box".
+  Choosing it freezes the picture (for a live question, the
+  current live frame is frozen — nobody can draw on moving
+  video) and lets you drag a rectangle around the animal,
+  redraw until happy, and save. The picture is filed under
+  `/share/animal_detector/feedback/boxed/` with a YOLO label
+  file beside it holding the box, so it is a real training
+  example; the answer is also recorded in `verdicts.jsonl`
+  with the box. "No" answers now also drop an empty label
+  file beside the filed picture, so negatives are
+  training-ready too (image + empty label). All answers
+  stay training data only — they never change the running
+  detector.
+- Added: a Zones section (its own section, not inside
+  Settings) where the cage zones are drawn instead of typed
+  as coordinates. It shows a frozen frame from the live
+  view — or the newest snapshot when no live frame is
+  available, and the section says which — with the basking,
+  hide and feed zones outlined in labelled colours. Tap a
+  zone's name, drag its new rectangle, repeat, then "Save
+  zones". Saving rides the same settings save as everything
+  else (only the three zone values are sent; every other
+  setting is preserved). The numeric zone fields are gone
+  from the Settings menus entirely — zones are drawn, not
+  typed — while the stored values themselves are unchanged:
+  a calibration you already have loads into the drawer
+  exactly as it was and survives saving. With no picture
+  yet, the section says so and offers no drawing.
+
 ## 1.5.4 (2026-10-24)
 
 - Added: the Teach the AI spot can download Spike's model

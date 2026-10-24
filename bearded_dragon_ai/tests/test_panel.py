@@ -460,6 +460,25 @@ class TestPanelSettingsForm(PanelStateCase):
         self.assertIn(self.state.form_token.encode("utf-8"), body)
         self.assertNotIn(b"__PANEL_TOKEN__", body)
 
+    def test_page_js_uses_latest_token_and_recovers_saves(self):
+        # v1.5.5 hotfix pins: the page's token is a mutable
+        # variable refreshed from every status payload (a page
+        # left open across a restart must not die), the form
+        # submits stamp the CURRENT token over the build-time
+        # hidden field, and a cut-off save never prints a raw
+        # exception — it polls status and verifies the save.
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        self.assertIn("let FORM_TOKEN", text)
+        self.assertIn("FORM_TOKEN = s.form_token", text)
+        self.assertIn('params.set("token", FORM_TOKEN)', text)
+        self.assertIn("recoverSave", text)
+        self.assertIn("Saved — the app restarted to apply it", text)
+        self.assertIn("settingsLanded", text)
+        self.assertNotIn('"Save failed: " + e', text)
+        self.assertNotIn('"Could not save that answer: " + e', text)
+
     def test_secrets_never_in_page_or_status(self):
         for path in ("/", "/api/status"):
             code, body = self.fetch(path)
@@ -531,8 +550,7 @@ class TestPanelSettingsForm(PanelStateCase):
          ["motion_threshold", "min_blob_area", "confidence_threshold",
           "moving_motion_threshold"]),
         ("Zones & behaviour",
-         ["basking_zone", "hide_zone", "feed_zone",
-          "basking_settle_seconds", "hide_timeout_minutes",
+         ["basking_settle_seconds", "hide_timeout_minutes",
           "activity_enabled", "activity_gap_seconds"]),
         ("AI model",
          ["model_sha256", "labelmap_path"]),
@@ -640,10 +658,20 @@ class TestPanelSettingsForm(PanelStateCase):
         # model_path is the one exception BY DESIGN — it renders
         # exactly once across the page in the bottom Teach the
         # AI spot's chooser, never in a settings menu.
+        # Since v1.6.0 (the owner's draw-only ruling) the three
+        # zone keys are also exceptions BY DESIGN: they render
+        # NOWHERE in the settings menus — zones are drawn in
+        # the Zones section, and no zone numbers are shown or
+        # typed here. The menus therefore group 29 keys.
         self.assertEqual(len(OPTION_KINDS), 33)
-        self.assertEqual(len(flat), 32)
-        self.assertEqual(len(set(flat)), 32, "a key is rendered twice")
-        self.assertEqual(set(flat), set(OPTION_KINDS) - {"model_path"})
+        self.assertEqual(len(flat), 29)
+        self.assertEqual(len(set(flat)), 29, "a key is rendered twice")
+        self.assertEqual(
+            set(flat),
+            set(OPTION_KINDS) - {"model_path", "basking_zone",
+                                 "hide_zone", "feed_zone"})
+        for zone_key in ("basking_zone", "hide_zone", "feed_zone"):
+            self.assertNotIn(zone_key, flat)
         self.assertEqual(
             text.count('<select id="f_model_path" name="model_path">'), 1)
         code, body = self.fetch("/api/status")
@@ -652,7 +680,9 @@ class TestPanelSettingsForm(PanelStateCase):
             field["key"]
             for field in json.loads(body)["settings_form"]["fields"]
         }
-        self.assertEqual(set(flat) | {"model_path"}, panel_keys)
+        self.assertEqual(
+            set(flat) | {"model_path", "basking_zone", "hide_zone",
+                         "feed_zone"}, panel_keys)
         self.assertEqual(panel_keys, set(OPTION_KINDS))
 
     def test_removed_env_fields_never_in_page_or_status(self):
@@ -1146,7 +1176,8 @@ class TestPanelAskSpot(PanelStateCase):
     def test_status_ask_empty_state(self):
         ask = self.state.status()["ask"]
         self.assertEqual(
-            ask, {"awaiting": 0, "yes": 0, "no": 0, "next": None})
+            ask, {"awaiting": 0, "yes": 0, "no": 0, "boxed": 0,
+                  "next": None, "frames": []})
 
     def test_page_contains_ask_card_and_empty_states(self):
         code, body = self.fetch("/")
@@ -1164,6 +1195,21 @@ class TestPanelAskSpot(PanelStateCase):
                 'src="uncertain/',  # the frame image route in JS
                 ):
             self.assertIn(marker, text)
+
+    def test_page_ask_captions_motion_when_ai_off_ai_when_on(self):
+        # v1.5.5 hotfix: the two honest captions. With the AI
+        # off a queued frame was set aside by MOVEMENT — the
+        # card must say that (never "the AI was …% sure") and
+        # note answers still save as lessons; the AI wording
+        # stays for when the AI is on.
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        self.assertIn(
+            "Movement set this one aside — the AI isn't on yet", text)
+        self.assertIn("Your answers still save as lessons", text)
+        self.assertIn('ai.ai_on ? "ask:" : "ask-motion:"', text)
+        self.assertIn('"the AI was " + Math.round(', text)
 
     # -- frame serving ---------------------------------------------
 
@@ -1223,7 +1269,16 @@ class TestPanelAskSpot(PanelStateCase):
             "token": self.state.form_token,
             "frame": self.FRAME, "verdict": "no"})
         self.assertEqual(code, 200)
-        self.assertEqual(self.filed("no"), [self.FRAME])
+        # v1.6.0: the "no" lesson is the image plus its EMPTY
+        # label file — a training-ready negative pair.
+        self.assertEqual(
+            self.filed("no"),
+            [self.FRAME, self.FRAME[:-len(".jpg")] + ".txt"])
+        label = os.path.join(
+            self.feedback_root, "no",
+            self.FRAME[:-len(".jpg")] + ".txt")
+        with open(label, "rb") as fh:
+            self.assertEqual(fh.read(), b"")
         self.assertEqual(self.filed("yes"), [])
 
     def test_answer_token_failures_403_and_file_nothing(self):
@@ -1273,6 +1328,586 @@ class TestPanelAskSpot(PanelStateCase):
                 "token": self.state.form_token,
                 "frame": self.FRAME, "verdict": "yes"}).encode("utf-8"))
         self.assertEqual(code, 405)
+
+
+class TestPanelZonesSaves(PanelStateCase):
+    """The Zones drawer form (v1.6.0): a third scoped form on
+    the SAME POST /settings endpoint (_form=zones, only the
+    three zone keys). Pinned end-to-end through the real
+    SelfConfigWriter in both directions: a zones save changes
+    exactly the three zones and preserves everything else
+    (model_path included); a settings save that carries no
+    zone keys preserves the zones instead of fabricating
+    values for them."""
+
+    MODEL = "/share/animal_detector/bearded_dragon.onnx"
+
+    def setUp(self):
+        super().setUp()
+        from config import DEFAULTS
+        import main as worker_main
+
+        self.current = dict(DEFAULTS)
+        self.current.update({
+            "camera_entity": "camera.terrarium",
+            "scan_interval": 10,
+            "model_path": self.MODEL,
+            "activity_enabled": True,
+        })
+        self.calls = []
+        self.writer = SelfConfigWriter(
+            self.current, transport=self._transport)
+        self.state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings=worker_main.panel_settings(self.current),
+            settings_fields=settings_fields(),
+            on_save=self.writer.save)
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def _transport(self, method, path, payload):
+        self.calls.append((method, path, payload))
+        return 200, b"{}"
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def post(self, values):
+        return self.fetch(
+            "/settings", method="POST",
+            data=urllib.parse.urlencode(values).encode("utf-8"))
+
+    def written_options(self):
+        calls = [payload for _m, path, payload in self.calls
+                 if path.endswith("/options")]
+        self.assertEqual(len(calls), 1)
+        return calls[0]["options"]
+
+    def zones_post(self, **zones):
+        values = {
+            "token": self.state.form_token,
+            "_form": "zones",
+            "basking_zone": "0.55,0.05,0.95,0.45",
+            "hide_zone": "0.02,0.55,0.30,0.95",
+            "feed_zone": "0.40,0.60,0.60,0.95",
+        }
+        values.update(zones)
+        return self.post(values)
+
+    def test_zones_save_changes_only_the_three_zones(self):
+        code, body = self.zones_post(basking_zone="0.10,0.10,0.50,0.50")
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        written = self.written_options()
+        self.assertEqual(written["basking_zone"], [0.10, 0.10, 0.50, 0.50])
+        self.assertEqual(written["hide_zone"], [0.02, 0.55, 0.30, 0.95])
+        self.assertEqual(written["feed_zone"], [0.40, 0.60, 0.60, 0.95])
+        # Everything the zones post did NOT carry survives.
+        self.assertEqual(written["model_path"], self.MODEL)
+        self.assertEqual(written["camera_entity"], "camera.terrarium")
+        self.assertEqual(written["scan_interval"], 10)
+        self.assertTrue(written["activity_enabled"])
+        self.assertEqual(set(written), set(OPTION_KINDS))
+
+    def test_zones_save_normalizes_reversed_and_clamps(self):
+        code, _body = self.zones_post(
+            basking_zone="0.9,0.9,0.1,0.1",
+            hide_zone="-0.5,0.0,1.5,1.0")
+        self.assertEqual(code, 200)
+        written = self.written_options()
+        self.assertEqual(written["basking_zone"], [0.1, 0.1, 0.9, 0.9])
+        self.assertEqual(written["hide_zone"], [0.0, 0.0, 1.0, 1.0])
+
+    def test_zones_save_too_small_is_400_and_writes_nothing(self):
+        code, _body = self.zones_post(basking_zone="0.40,0.40,0.405,0.90")
+        self.assertEqual(code, 400)
+        self.assertEqual(self.calls, [])
+
+    def test_zones_save_without_token_is_403_and_writes_nothing(self):
+        code, _body = self.post({
+            "_form": "zones",
+            "basking_zone": "0.1,0.1,0.5,0.5",
+            "hide_zone": "0.02,0.55,0.30,0.95",
+            "feed_zone": "0.40,0.60,0.60,0.95",
+        })
+        self.assertEqual(code, 403)
+        self.assertEqual(self.calls, [])
+
+    def test_settings_save_without_zone_keys_preserves_zones(self):
+        values = form_values(
+            settings_fields(), token=self.state.form_token,
+            _form="settings", scan_interval="25",
+            camera_entity="camera.terrarium", notify_service="",
+            activity_gap_seconds="300")
+        # The v1.6.0 settings form submits neither model_path
+        # (disabled chooser field lives in the Teach spot) nor
+        # the zone keys (disabled numeric views; the Zones
+        # drawer owns them now).
+        for key in ("model_path", "basking_zone", "hide_zone",
+                    "feed_zone"):
+            del values[key]
+        code, body = self.post(values)
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        written = self.written_options()
+        self.assertEqual(written["scan_interval"], 25)  # it saved
+        self.assertEqual(written["basking_zone"], [0.55, 0.05, 0.95, 0.45])
+        self.assertEqual(written["hide_zone"], [0.02, 0.55, 0.30, 0.95])
+        self.assertEqual(written["feed_zone"], [0.40, 0.60, 0.60, 0.95])
+        self.assertEqual(written["model_path"], self.MODEL)
+
+    def test_preexisting_zone_config_survives_and_reaches_drawer(self):
+        # A calibration drawn before this update (stored values,
+        # the tracker's storage) must load into the drawer
+        # intact and survive both save directions — never wiped.
+        # The drawer's canvas is rendered from the status
+        # settings, so pin those values end-to-end first.
+        custom = {
+            "basking_zone": [0.11, 0.12, 0.44, 0.40],
+            "hide_zone": [0.05, 0.50, 0.25, 0.90],
+            "feed_zone": [0.50, 0.55, 0.70, 0.90],
+        }
+        self.writer._current.update(custom)
+        import main as worker_main
+
+        state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings=worker_main.panel_settings(self.writer._current),
+            settings_fields=settings_fields(),
+            on_save=self.writer.save)
+        shown = state.status()["settings"]
+        for key, value in custom.items():
+            self.assertEqual(shown[key], value)  # the drawer reads these
+        # A settings save carrying no zone keys keeps them…
+        values = form_values(
+            settings_fields(), token=self.state.form_token,
+            _form="settings", scan_interval="25",
+            camera_entity="camera.terrarium", notify_service="",
+            activity_gap_seconds="300")
+        for key in ("model_path", "basking_zone", "hide_zone",
+                    "feed_zone"):
+            del values[key]
+        code, body = self.post(values)
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        written = self.written_options()
+        for key, value in custom.items():
+            self.assertEqual(written[key], value)
+        # …and a zones save restating the same drawn values
+        # writes exactly them back, everything else preserved.
+        self.calls.clear()
+        code, body = self.zones_post(
+            basking_zone="0.11,0.12,0.44,0.40",
+            hide_zone="0.05,0.50,0.25,0.90",
+            feed_zone="0.50,0.55,0.70,0.90")
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        written = self.written_options()
+        for key, value in custom.items():
+            self.assertEqual(written[key], value)
+        self.assertEqual(written["model_path"], self.MODEL)
+
+    def test_page_has_zones_section_and_scoped_form(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        for marker in (
+                "<h2>Zones</h2>",
+                '<div id="zones">',
+                "Save zones",
+                "data-zonechip",
+                "Basking", "Hide", "Feed",
+                '_form: "zones"',
+                "Zones are drawn on a frozen frame from the live view.",
+                "Zones are drawn on the newest snapshot",
+                "No picture yet",
+                # The settings form's numeric zone fields are
+                # disabled views now — they cannot submit.
+                'data-zone-field="1"',
+                "Draw these in the Zones section",
+                ):
+            self.assertIn(marker, text)
+        # The Zones section is its own section, after Teach.
+        self.assertLess(
+            text.index("<h2>Teach the AI</h2>"),
+            text.index("<h2>Zones</h2>"))
+
+
+class TestPanelTeachLive(PanelStateCase):
+    """Teach-live (v1.6.0): the live candidate overlay data,
+    the frozen live frame, the review-strip data, and answers
+    about snapshot and live pictures through POST /answer."""
+
+    FRAME = "uncertain_20261024-113100_0.42.jpg"
+    OLDER = "uncertain_20261024-113000_0.30.jpg"
+    JPEG = b"\xff\xd8\xff\xe0ask-frame-bytes"
+    LIVE = b"\xff\xd8LIVE-FRAME"
+
+    def setUp(self):
+        super().setUp()
+        self.feedback_root = os.path.join(self._tmp.name, "feedback")
+        self.state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            feedback_root=self.feedback_root)
+        self.state.set_meta(
+            confidence_threshold=0.45, uncertainty_low=0.20)
+        self.state.attach_live(FakeLiveSource(frames=[self.LIVE]))
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def frame(self, name=FRAME, body=JPEG, mtime=2_000_000):
+        path = os.path.join(self.uncertain, name)
+        with open(path, "wb") as fh:
+            fh.write(body)
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.headers, exc.read()
+
+    def post_answer(self, values):
+        code, _headers, body = self.fetch(
+            "/answer", method="POST",
+            data=urllib.parse.urlencode(values).encode("utf-8"))
+        return code, body
+
+    def filed(self, verdict):
+        folder = os.path.join(self.feedback_root, verdict)
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    def candidate(self, conf=0.30):
+        return {"label": "bearded_dragon", "confidence": conf,
+                "box": [0.10, 0.20, 0.50, 0.60]}
+
+    # -- candidate + canvas status --------------------------------
+
+    def test_status_live_candidate_and_uncertain_band(self):
+        self.state.update(candidate=self.candidate(0.30))
+        cand = self.state.status()["live_candidate"]
+        self.assertEqual(cand["label"], "bearded_dragon")
+        self.assertAlmostEqual(cand["confidence"], 0.30)
+        self.assertEqual(cand["box"], [0.10, 0.20, 0.50, 0.60])
+        self.assertTrue(cand["uncertain"])  # 0.20 <= 0.30 < 0.45
+        self.state.update(candidate=self.candidate(0.90))
+        cand = self.state.status()["live_candidate"]
+        self.assertFalse(cand["uncertain"])  # sure: not asked
+        # An update that does not mention the candidate keeps it.
+        self.state.update(camera_ok=True)
+        self.assertIsNotNone(self.state.status()["live_candidate"])
+        # An explicit None (a cycle with no candidate) clears it.
+        self.state.update(candidate=None)
+        self.assertIsNone(self.state.status()["live_candidate"])
+
+    def test_status_no_candidate_by_default(self):
+        self.assertIsNone(self.state.status()["live_candidate"])
+
+    def test_zones_canvas_prefers_live_then_snapshot_then_none(self):
+        # Live source attached and ok: the canvas is live.
+        self.assertEqual(
+            self.state.status()["zones_canvas"],
+            {"source": "live", "snapshot": None})
+        plain = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            feedback_root=self.feedback_root)
+        self.assertEqual(
+            plain.status()["zones_canvas"],
+            {"source": None, "snapshot": None})
+        self.write_snap(SNAP_A)
+        self.assertEqual(
+            plain.status()["zones_canvas"],
+            {"source": "snapshot", "snapshot": SNAP_A})
+
+    def test_ask_frames_list_all_unanswered_newest_first(self):
+        self.frame(self.OLDER, mtime=1_000_000)
+        self.frame(self.FRAME, mtime=2_000_000)
+        ask = self.state.status()["ask"]
+        self.assertEqual(
+            [f["filename"] for f in ask["frames"]],
+            [self.FRAME, self.OLDER])
+        self.assertEqual(ask["next"]["filename"], self.FRAME)
+        self.assertEqual(ask["boxed"], 0)
+
+    # -- frozen live frame ------------------------------------------
+
+    def test_liveframe_endpoint_serves_and_freezes(self):
+        code, headers, body = self.fetch("/liveframe.jpg")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, self.LIVE)
+        freeze_id = headers.get("X-Freeze-Id")
+        self.assertTrue(freeze_id)
+        self.assertEqual(
+            self.state.frozen_live_frame(freeze_id), self.LIVE)
+        self.assertIsNone(self.state.frozen_live_frame("99999"))
+
+    def test_liveframe_404_without_live_source(self):
+        plain = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain)
+        server = PanelServer(plain, 0)
+        server.start()
+        self.addCleanup(server.stop)
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{server.port}/liveframe.jpg")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                code = resp.status
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+        self.assertEqual(code, 404)
+
+    # -- page markers -------------------------------------------------
+
+    def test_page_contains_teach_live_draw_and_strip(self):
+        code, _headers, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        for marker in (
+                '<div id="teachlive">',
+                "live.mjpg",
+                "Live view isn",
+                "add the camera",
+                "Live view & panel menu",
+                "draw the box",
+                "Draw a box around him",
+                "frozen frame from the live view",
+                "Drag a rectangle around him",
+                "Still to answer (",
+                "Ask about this picture",
+                "the latest snapshot",
+                "liveframe.jpg",
+                "Save the box",
+                ):
+            self.assertIn(marker, text)
+
+    # -- boxed answers --------------------------------------------------
+
+    def test_answer_boxed_on_uncertain_files_pair_and_removes(self):
+        src = self.frame()
+        code, body = self.post_answer({
+            "token": self.state.form_token,
+            "frame": self.FRAME, "verdict": "boxed",
+            "box": "0.10,0.20,0.50,0.60"})
+        self.assertEqual(code, 200)
+        payload = json.loads(body)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["boxed"], 1)
+        names = self.filed("boxed")
+        self.assertEqual(
+            names, [self.FRAME, self.FRAME[:-len(".jpg")] + ".txt"])
+        label = os.path.join(
+            self.feedback_root, "boxed",
+            self.FRAME[:-len(".jpg")] + ".txt")
+        with open(label, encoding="utf-8") as fh:
+            parts = fh.read().split()
+        self.assertEqual(parts[0], "0")
+        self.assertAlmostEqual(float(parts[1]), 0.30)
+        self.assertAlmostEqual(float(parts[2]), 0.40)
+        self.assertAlmostEqual(float(parts[3]), 0.40)
+        self.assertAlmostEqual(float(parts[4]), 0.40)
+        self.assertFalse(os.path.exists(src))  # never asked twice
+
+    def test_answer_boxed_bad_box_400_and_files_nothing(self):
+        src = self.frame()
+        for values in (
+                {"verdict": "boxed"},  # no box at all
+                {"verdict": "boxed", "box": "0.1,0.2,0.3"},  # 3 nums
+                {"verdict": "boxed", "box": "a,b,c,d"},
+                # a sliver: feedback's minimum size refuses it
+                {"verdict": "boxed", "box": "0.40,0.40,0.405,0.90"},
+                ):
+            values.update({"token": self.state.form_token,
+                           "frame": self.FRAME})
+            code, _ = self.post_answer(values)
+            self.assertEqual(code, 400, values)
+        self.assertTrue(os.path.exists(src))
+        self.assertEqual(self.filed("boxed"), [])
+
+    # -- snapshot answers ------------------------------------------------
+
+    def test_answer_snapshot_no_copies_and_keeps_snapshot(self):
+        self.write_snap(SNAP_A, b"\xff\xd8snapbytes")
+        code, body = self.post_answer({
+            "token": self.state.form_token, "source": "snapshot",
+            "frame": SNAP_A, "verdict": "no"})
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertEqual(
+            self.filed("no"),
+            [SNAP_A, SNAP_A[:-len(".jpg")] + ".txt"])
+        # The gallery keeps its picture — the lesson is a copy.
+        self.assertTrue(
+            os.path.exists(os.path.join(self.snaps, SNAP_A)))
+
+    def test_answer_snapshot_boxed(self):
+        self.write_snap(SNAP_A, b"\xff\xd8snapbytes")
+        code, _body = self.post_answer({
+            "token": self.state.form_token, "source": "snapshot",
+            "frame": SNAP_A, "verdict": "boxed",
+            "box": "0.0,0.0,1.0,1.0"})
+        self.assertEqual(code, 200)
+        self.assertIn(SNAP_A, self.filed("boxed"))
+        self.assertTrue(
+            os.path.exists(os.path.join(self.snaps, SNAP_A)))
+
+    def test_answer_snapshot_missing_and_traversal(self):
+        self.write_snap(SNAP_A)
+        code, _ = self.post_answer({
+            "token": self.state.form_token, "source": "snapshot",
+            "frame": SNAP_B, "verdict": "yes"})  # well-formed, absent
+        self.assertEqual(code, 404)
+        code, _ = self.post_answer({
+            "token": self.state.form_token, "source": "snapshot",
+            "frame": "../" + SNAP_A, "verdict": "yes"})
+        self.assertEqual(code, 400)
+        self.assertEqual(self.filed("yes"), [])
+
+    # -- live answers ------------------------------------------------------
+
+    def test_answer_live_yes_files_the_live_frame(self):
+        code, body = self.post_answer({
+            "token": self.state.form_token, "source": "live",
+            "frame": "live", "verdict": "yes"})
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        names = [n for n in self.filed("yes") if n.endswith(".jpg")]
+        self.assertEqual(len(names), 1)
+        self.assertTrue(names[0].startswith("live_"))
+        with open(os.path.join(
+                self.feedback_root, "yes", names[0]), "rb") as fh:
+            self.assertEqual(fh.read(), self.LIVE)
+
+    def test_answer_live_boxed_with_freeze_files_frozen_frame(self):
+        _code, headers, _body = self.fetch("/liveframe.jpg")
+        freeze_id = headers.get("X-Freeze-Id")
+        code, body = self.post_answer({
+            "token": self.state.form_token, "source": "live",
+            "frame": "live", "verdict": "boxed",
+            "box": "0.10,0.20,0.50,0.60", "freeze_id": freeze_id})
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["boxed"], 1)
+        names = [n for n in self.filed("boxed") if n.endswith(".jpg")]
+        self.assertEqual(len(names), 1)
+        with open(os.path.join(
+                self.feedback_root, "boxed", names[0]), "rb") as fh:
+            self.assertEqual(fh.read(), self.LIVE)
+
+    def test_answer_live_boxed_stale_freeze_is_400(self):
+        code, _body = self.post_answer({
+            "token": self.state.form_token, "source": "live",
+            "frame": "live", "verdict": "boxed",
+            "box": "0.10,0.20,0.50,0.60", "freeze_id": "99999"})
+        self.assertEqual(code, 400)
+        self.assertEqual(self.filed("boxed"), [])
+
+    def test_answer_live_without_live_source_is_404(self):
+        plain = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            feedback_root=self.feedback_root)
+        server = PanelServer(plain, 0)
+        server.start()
+        self.addCleanup(server.stop)
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{server.port}/answer",
+            data=urllib.parse.urlencode({
+                "token": plain.form_token, "source": "live",
+                "frame": "live", "verdict": "yes"}).encode("utf-8"),
+            method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                code = resp.status
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+        self.assertEqual(code, 404)
+
+    def test_answer_bad_source_is_400(self):
+        self.frame()
+        code, _ = self.post_answer({
+            "token": self.state.form_token, "source": "elsewhere",
+            "frame": self.FRAME, "verdict": "yes"})
+        self.assertEqual(code, 400)
+        self.assertEqual(self.filed("yes"), [])
+
+
+class TestWorkerCandidateWiring(PanelStateCase):
+    """The worker hands its best detection candidate to the
+    panel each cycle (v1.6.0) — box, label, confidence — and
+    clears it on a cycle with no candidate."""
+
+    def test_worker_hands_best_candidate_to_panel(self):
+        import io
+
+        import main as worker_main
+        from detector import Detection
+        from uncertain import UncertainFrameCollector
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 48), (90, 90, 90)).save(buf, format="JPEG")
+        jpeg = buf.getvalue()
+
+        class FakeHA:
+            def fetch_snapshot(self, entity_id):
+                return jpeg
+
+        class FakeDetector:
+            mode = "model"
+            class_names = ("bearded_dragon",)
+
+            def __init__(self):
+                self.detections = [
+                    Detection("bearded_dragon", 0.30, 0.10, 0.20, 0.50, 0.60),
+                    Detection("bearded_dragon", 0.25, 0.0, 0.0, 0.2, 0.2),
+                ]
+
+            def detect(self, frame):
+                return list(self.detections)
+
+        class FakePublisher:
+            def publish_presence(self, *args, **kwargs):
+                pass
+
+        feedback_root = os.path.join(self._tmp.name, "feedback")
+        panel = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            feedback_root=feedback_root)
+        panel.set_meta(confidence_threshold=0.45, uncertainty_low=0.20)
+        cfg = {
+            "camera_entity": "camera.terrarium",
+            "confidence_threshold": 0.45,
+            "uncertainty_low": 0.20,
+            "analysis_width": 640,
+            "snapshot_dir": self.snaps,
+        }
+        det = FakeDetector()
+        collector = UncertainFrameCollector(self.uncertain, 10)
+        worker = worker_main.Worker(
+            cfg, FakeHA(), det, FakePublisher(), collector, panel=panel)
+        worker.run_once()
+        cand = panel.status()["live_candidate"]
+        self.assertEqual(cand["label"], "bearded_dragon")
+        self.assertAlmostEqual(cand["confidence"], 0.30)
+        self.assertEqual(cand["box"], [0.10, 0.20, 0.50, 0.60])
+        self.assertTrue(cand["uncertain"])
+        det.detections = []
+        worker.run_once()
+        self.assertIsNone(panel.status()["live_candidate"])
+
 
 
 class TestPanelModelDownload(PanelStateCase):
@@ -1424,6 +2059,21 @@ class TestPanelModelDownload(PanelStateCase):
         self.assertIn('id="modeldownload"', text)
         self.assertIn('fetch("model/download"', text)
         self.assertTrue(self.state.status()["model_download_available"])
+        # The exact production combination, over HTTP (v1.5.5):
+        # downloader wired + empty model scan in the status the
+        # page renders from — the no-files branch that shows
+        # the button is the one this payload produces.
+        code, body = self.fetch("/api/status")
+        self.assertEqual(code, 200)
+        payload = json.loads(body)
+        self.assertTrue(payload["model_download_available"])
+        self.assertEqual(payload["model_files"], [])
+        # And the chooser's next-step hint ships in the page
+        # (split across JS string concatenation in the source,
+        # so pin its two halves in order).
+        first = text.find("Model downloaded — pick it here and ")
+        self.assertNotEqual(first, -1)
+        self.assertIn("tap Save choice.", text[first:])
 
     def test_no_downloader_means_no_button_and_refusal(self):
         plain = PanelState(
@@ -1432,6 +2082,115 @@ class TestPanelModelDownload(PanelStateCase):
         self.assertFalse(plain.status()["model_download_available"])
         ok, _message = plain.download_model()
         self.assertFalse(ok)
+
+
+class TestPanelTokenRotation(PanelStateCase):
+    """Form-token rotation (v1.5.5 hotfix): the token dies at
+    every app restart — and every settings save restarts the
+    app — so /api/status carries the CURRENT token and a page
+    that picks it up keeps working. The fence is unchanged:
+    the old token 403s on ALL THREE writes; the current one
+    works on all three. Rotation is simulated by replacing the
+    state's token, exactly what a new boot's new PanelState
+    amounts to at the fence."""
+
+    FRAME = "uncertain_20261024-120000_0.40.jpg"
+    BODY = b"\xff\xd8rotation-model-bytes"
+
+    def setUp(self):
+        super().setUp()
+        import hashlib
+
+        from model_download import ModelDownloader
+
+        self.feedback_root = os.path.join(self._tmp.name, "feedback")
+        self.model_dir = os.path.join(self._tmp.name, "appfolder")
+        os.makedirs(self.model_dir)
+        self.download_calls = []
+
+        def fake_transport(url, timeout, max_bytes):
+            self.download_calls.append(url)
+            return self.BODY
+
+        self.saved = []
+
+        def on_save(submitted):
+            self.saved.append(dict(submitted))
+            return True, "Settings saved."
+
+        self.fields = settings_fields()
+        self.state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings={"model_path": "", "scan_interval": 10},
+            settings_fields=self.fields, on_save=on_save,
+            model_dir=self.model_dir, feedback_root=self.feedback_root,
+            model_downloader=ModelDownloader(
+                self.model_dir, transport=fake_transport,
+                expected_sha256=hashlib.sha256(self.BODY).hexdigest()))
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+        with open(os.path.join(self.uncertain, self.FRAME), "wb") as fh:
+            fh.write(b"\xff\xd8rotation-frame")
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def post(self, path, values):
+        return self.fetch(
+            path, method="POST",
+            data=urllib.parse.urlencode(values).encode("utf-8"))
+
+    def test_status_carries_current_form_token(self):
+        code, body = self.fetch("/api/status")
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            json.loads(body)["form_token"], self.state.form_token)
+
+    def test_rotated_token_old_403s_new_works_on_all_writes(self):
+        old = self.state.form_token
+        self.state.form_token = "rotated-token"  # the "restart"
+        # Status hands the page the new token...
+        code, body = self.fetch("/api/status")
+        self.assertEqual(code, 200)
+        new = json.loads(body)["form_token"]
+        self.assertEqual(new, "rotated-token")
+        # ...the old token now 403s on all three writes, and
+        # none of them did anything.
+        code, _ = self.post("/settings", form_values(
+            self.fields, token=old))
+        self.assertEqual(code, 403)
+        code, _ = self.post("/answer", {
+            "token": old, "frame": self.FRAME, "verdict": "yes"})
+        self.assertEqual(code, 403)
+        code, _ = self.post("/model/download", {"token": old})
+        self.assertEqual(code, 403)
+        self.assertEqual(self.saved, [])
+        self.assertTrue(
+            os.path.exists(os.path.join(self.uncertain, self.FRAME)))
+        self.assertEqual(self.download_calls, [])
+        # The new token works on all three.
+        code, _ = self.post("/settings", form_values(
+            self.fields, token=new, scan_interval="25"))
+        self.assertEqual(code, 200)
+        self.assertEqual(len(self.saved), 1)
+        code, _ = self.post("/answer", {
+            "token": new, "frame": self.FRAME, "verdict": "yes"})
+        self.assertEqual(code, 200)
+        self.assertFalse(
+            os.path.exists(os.path.join(self.uncertain, self.FRAME)))
+        code, _ = self.post("/model/download", {"token": new})
+        self.assertEqual(code, 200)
+        self.assertEqual(len(self.download_calls), 1)
+        self.assertTrue(os.path.exists(
+            os.path.join(self.model_dir, "bearded_dragon.onnx")))
 
 
 if __name__ == "__main__":

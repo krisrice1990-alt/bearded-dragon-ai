@@ -126,11 +126,47 @@ class TestRecordVerdict(FeedbackCase):
         stored = record_verdict(src, "no", self.root)
         self.assertEqual(os.path.dirname(stored),
                          os.path.join(self.root, "no"))
+        # v1.6.0: the image lands with an EMPTY label file beside
+        # it — a training-ready negative example.
         self.assertEqual(self.filed("no"),
-                         ["uncertain_20261024-113000_0.30.jpg"])
+                         ["uncertain_20261024-113000_0.30.jpg",
+                          "uncertain_20261024-113000_0.30.txt"])
+        label = os.path.join(
+            self.root, "no", "uncertain_20261024-113000_0.30.txt")
+        with open(label, "rb") as fh:
+            self.assertEqual(fh.read(), b"")
         self.assertEqual(self.filed("yes"), [])
         (line,) = self.index_lines()
         self.assertEqual(line["verdict"], "no")
+
+    def test_yes_files_no_label_file(self):
+        # Only negatives and boxed lessons carry label files; a
+        # plain "yes" is an image-only lesson, as before v1.6.0.
+        src = self.frame("uncertain_20261024-113000_0.30.jpg")
+        record_verdict(src, "yes", self.root)
+        self.assertEqual(self.filed("yes"),
+                         ["uncertain_20261024-113000_0.30.jpg"])
+
+    def test_no_index_failure_rolls_back_image_and_label(self):
+        src = self.frame("uncertain_20261024-113000_0.30.jpg")
+        os.makedirs(self.root)
+        # verdicts.jsonl as a directory: the index append fails,
+        # and BOTH halves of the negative pair (image + empty
+        # label) are rolled back; the original stays for a retry.
+        os.makedirs(os.path.join(self.root, "verdicts.jsonl"))
+        with self.assertRaises(OSError):
+            record_verdict(src, "no", self.root)
+        self.assertTrue(os.path.exists(src))
+        self.assertEqual(self.filed("no"), [])
+
+    def test_remove_source_false_keeps_the_original(self):
+        # The snapshot-ask path: the lesson is a copy and the
+        # pictured file (a gallery snapshot) stays where it was.
+        src = self.frame("uncertain_20261024-113000_0.30.jpg")
+        stored = record_verdict(src, "yes", self.root,
+                                remove_source=False)
+        self.assertTrue(os.path.exists(stored))
+        self.assertTrue(os.path.exists(src))
 
     def test_each_answer_appends_one_index_line(self):
         first = self.frame("uncertain_20261024-113000_0.30.jpg")
@@ -198,6 +234,187 @@ class TestRecordVerdict(FeedbackCase):
         self.assertEqual(self.filed("yes"), [])
 
 
+def parse_yolo_label(path):
+    """Parse a YOLO label file back: [(class, xc, yc, w, h)]."""
+    with open(path, encoding="utf-8") as fh:
+        lines = [line.split() for line in fh if line.strip()]
+    return [(int(p[0]),) + tuple(float(v) for v in p[1:]) for p in lines]
+
+
+class TestRecordBoxed(FeedbackCase):
+    """Draw-the-box lessons (v1.6.0): image + YOLO label in
+    boxed/, the index line gains the box, formats round-trip."""
+
+    BOX = [0.10, 0.20, 0.50, 0.60]  # xc .30, yc .40, w .40, h .40
+
+    def test_boxed_files_image_label_index_and_removes_original(self):
+        from feedback import record_boxed
+
+        src = self.frame("uncertain_20261024-113000_0.30.jpg")
+        stored = record_boxed(src, self.BOX, self.root)
+        self.assertEqual(
+            stored,
+            os.path.join(self.root, "boxed",
+                         "uncertain_20261024-113000_0.30.jpg"))
+        with open(stored, "rb") as fh:
+            self.assertEqual(fh.read(), JPEG)
+        self.assertFalse(os.path.exists(src))  # never asked twice
+        label = os.path.join(
+            self.root, "boxed", "uncertain_20261024-113000_0.30.txt")
+        (parsed,) = parse_yolo_label(label)
+        self.assertEqual(parsed[0], 0)  # the labelmap's primary class
+        self.assertAlmostEqual(parsed[1], 0.30)
+        self.assertAlmostEqual(parsed[2], 0.40)
+        self.assertAlmostEqual(parsed[3], 0.40)
+        self.assertAlmostEqual(parsed[4], 0.40)
+        (line,) = self.index_lines()
+        self.assertEqual(line["verdict"], "boxed")
+        self.assertEqual(line["stored_as"], stored)
+        self.assertEqual(line["label_file"], label)
+        self.assertEqual(line["box"], self.BOX)
+        self.assertEqual(line["source_frame"], src)
+
+    def test_boxed_label_line_round_trips_through_yolo_format(self):
+        from feedback import record_boxed, yolo_label_line
+
+        line = yolo_label_line([0.0, 0.0, 1.0, 1.0])
+        parts = line.split()
+        self.assertEqual(len(parts), 5)
+        self.assertEqual(parts[0], "0")
+        self.assertEqual([float(v) for v in parts[1:]],
+                         [0.5, 0.5, 1.0, 1.0])
+        src = self.frame("uncertain_20261024-113000_0.30.jpg")
+        record_boxed(src, [0.25, 0.25, 0.75, 0.75], self.root)
+        label = os.path.join(
+            self.root, "boxed", "uncertain_20261024-113000_0.30.txt")
+        with open(label, encoding="utf-8") as fh:
+            self.assertEqual(fh.read().strip(),
+                             yolo_label_line([0.25, 0.25, 0.75, 0.75]))
+
+    def test_boxed_normalizes_reversed_and_out_of_frame_drags(self):
+        from feedback import record_boxed
+
+        src = self.frame("uncertain_20261024-113000_0.30.jpg")
+        # Dragged bottom-right to top-left, past the frame edges:
+        # clamped to 0..1 and corner-ordered server-side.
+        stored = record_boxed(src, [1.20, 0.90, 0.30, -0.05], self.root)
+        label = os.path.splitext(stored)[0] + ".txt"
+        (parsed,) = parse_yolo_label(label)
+        self.assertAlmostEqual(parsed[1], 0.65)   # (0.30+1.00)/2
+        self.assertAlmostEqual(parsed[2], 0.45)   # (0.00+0.90)/2
+        self.assertAlmostEqual(parsed[3], 0.70)
+        self.assertAlmostEqual(parsed[4], 0.90)
+        (line,) = self.index_lines()
+        self.assertEqual(line["box"], [0.30, 0.0, 1.0, 0.90])
+
+    def test_boxed_too_small_rejected_and_files_nothing(self):
+        from feedback import record_boxed
+
+        src = self.frame("uncertain_20261024-113000_0.30.jpg")
+        for bad in ([0.40, 0.40, 0.405, 0.60],   # too narrow
+                    [0.40, 0.40, 0.60, 0.405],   # too short
+                    [0.40, 0.40, 0.40, 0.40],    # a point
+                    "not-a-box",
+                    [0.1, 0.2, 0.3]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                record_boxed(src, bad, self.root)
+        self.assertTrue(os.path.exists(src))
+        self.assertEqual(self.filed("boxed"), [])
+        self.assertEqual(self.index_lines(), [])
+
+    def test_boxed_missing_frame_raises_and_files_nothing(self):
+        from feedback import record_boxed
+
+        missing = os.path.join(self.uncertain,
+                               "uncertain_20261024-113000_0.30.jpg")
+        with self.assertRaises(FileNotFoundError):
+            record_boxed(missing, self.BOX, self.root)
+        self.assertEqual(self.filed("boxed"), [])
+        self.assertEqual(self.index_lines(), [])
+
+    def test_boxed_index_failure_rolls_back_image_and_label(self):
+        from feedback import record_boxed
+
+        src = self.frame("uncertain_20261024-113000_0.30.jpg")
+        os.makedirs(self.root)
+        os.makedirs(os.path.join(self.root, "verdicts.jsonl"))
+        with self.assertRaises(OSError):
+            record_boxed(src, self.BOX, self.root)
+        self.assertTrue(os.path.exists(src))
+        self.assertEqual(self.filed("boxed"), [])
+
+    def test_boxed_collision_never_overwrites_a_lesson_pair(self):
+        from feedback import record_boxed
+
+        first = self.frame("uncertain_20261024-113000_0.30.jpg",
+                           content=b"first")
+        record_boxed(first, self.BOX, self.root)
+        second = self.frame("uncertain_20261024-113000_0.30.jpg",
+                            content=b"second")
+        stored = record_boxed(second, self.BOX, self.root)
+        self.assertTrue(stored.endswith("_1.jpg"))
+        self.assertTrue(os.path.exists(os.path.splitext(stored)[0] + ".txt"))
+        with open(stored, "rb") as fh:
+            self.assertEqual(fh.read(), b"second")
+
+
+class TestRecordBytes(FeedbackCase):
+    """Lessons from a frozen live frame (bytes, no source file)."""
+
+    NAME = "live_20261024-120000.jpg"
+
+    def test_verdict_bytes_yes(self):
+        from feedback import record_verdict_bytes
+
+        stored = record_verdict_bytes(JPEG, self.NAME, "yes", self.root)
+        self.assertEqual(stored, os.path.join(self.root, "yes", self.NAME))
+        with open(stored, "rb") as fh:
+            self.assertEqual(fh.read(), JPEG)
+        (line,) = self.index_lines()
+        self.assertEqual(line["verdict"], "yes")
+        self.assertEqual(line["source_frame"], self.NAME)
+
+    def test_verdict_bytes_no_gets_empty_label(self):
+        from feedback import record_verdict_bytes
+
+        stored = record_verdict_bytes(JPEG, self.NAME, "no", self.root)
+        label = os.path.splitext(stored)[0] + ".txt"
+        self.assertTrue(os.path.exists(label))
+        with open(label, "rb") as fh:
+            self.assertEqual(fh.read(), b"")
+
+    def test_boxed_bytes_files_pair_and_box(self):
+        from feedback import record_boxed_bytes
+
+        stored = record_boxed_bytes(
+            JPEG, self.NAME, [0.10, 0.20, 0.50, 0.60], self.root)
+        self.assertEqual(os.path.dirname(stored),
+                         os.path.join(self.root, "boxed"))
+        (parsed,) = parse_yolo_label(os.path.splitext(stored)[0] + ".txt")
+        self.assertEqual(parsed[0], 0)
+        self.assertAlmostEqual(parsed[1], 0.30)
+        (line,) = self.index_lines()
+        self.assertEqual(line["verdict"], "boxed")
+        self.assertEqual(line["box"], [0.10, 0.20, 0.50, 0.60])
+
+    def test_bytes_reject_bad_names_and_empty_data(self):
+        from feedback import record_boxed_bytes, record_verdict_bytes
+
+        for bad_name in ("../evil.jpg", "sub/dir.jpg", "", ".."):
+            with self.assertRaises(ValueError, msg=bad_name):
+                record_verdict_bytes(JPEG, bad_name, "yes", self.root)
+        with self.assertRaises(ValueError):
+            record_verdict_bytes(b"", self.NAME, "yes", self.root)
+        with self.assertRaises(ValueError):
+            record_verdict_bytes(JPEG, self.NAME, "maybe", self.root)
+        with self.assertRaises(ValueError):
+            record_boxed_bytes(JPEG, self.NAME, [0.1, 0.1, 0.105, 0.5],
+                               self.root)
+        self.assertEqual(self.index_lines(), [])
+        self.assertEqual(self.filed("yes"), [])
+        self.assertEqual(self.filed("boxed"), [])
+
+
 class TestSummary(FeedbackCase):
     def test_counts_awaiting_yes_and_no(self):
         self.frame("uncertain_20261024-113000_0.30.jpg")
@@ -207,12 +424,20 @@ class TestSummary(FeedbackCase):
         other = self.frame("uncertain_20261024-113300_0.33.jpg")
         record_verdict(other, "no", self.root)
         out = summary(self.root, self.uncertain)
-        self.assertEqual(out, {"awaiting": 2, "yes": 1, "no": 1})
+        self.assertEqual(out, {"awaiting": 2, "yes": 1, "no": 1, "boxed": 0})
 
     def test_missing_dirs_count_as_zero(self):
         out = summary(os.path.join(self._tmp.name, "no-feedback"),
                       os.path.join(self._tmp.name, "no-uncertain"))
-        self.assertEqual(out, {"awaiting": 0, "yes": 0, "no": 0})
+        self.assertEqual(out, {"awaiting": 0, "yes": 0, "no": 0, "boxed": 0})
+
+    def test_counts_boxed_lessons(self):
+        from feedback import record_boxed
+
+        boxed = self.frame("uncertain_20261024-113200_0.32.jpg")
+        record_boxed(boxed, [0.1, 0.1, 0.5, 0.5], self.root)
+        out = summary(self.root, self.uncertain)
+        self.assertEqual(out["boxed"], 1)
 
     def test_default_roots_are_the_live_ones(self):
         # The brief's defaults: lessons under /share, unanswered

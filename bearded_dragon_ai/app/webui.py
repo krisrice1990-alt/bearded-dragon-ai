@@ -15,14 +15,22 @@ module exists, in the narrowest shape that delivers it:
   the latest frame, presence per class, the event list, saved
   snapshots, and health counters. The writes it accepts are
   exactly THREE, all fenced by the per-boot form token the page
-  itself was served with (anything else, any verb, gets 403/405):
+  itself was served with (anything else, any verb, gets 403/405).
+  Since v1.5.5 the status JSON also carries the current token —
+  the same Ingress-authenticated channel as the page — because
+  the token dies at every restart (and every settings save
+  restarts the app): an open page refreshes its token from each
+  status tick instead of losing every button. The fence is
+  unchanged; only the current token is ever accepted:
   POST /settings — the settings form, whose parsed values go to
   ONE callback the caller supplies, which saves this add-on's
   OWN options through the Supervisor (app/selfconfig.py);
-  POST /answer — one Yes/No verdict on one uncertain frame,
-  filed with its picture as a training lesson by
-  app/feedback.py, which also removes the answered frame from
-  the uncertain dir so it is never asked twice; and
+  POST /answer — one verdict (Yes / No / drawn box) on one
+  picture (an uncertain frame, the latest snapshot, or a
+  frozen live frame), filed with its picture as a training
+  lesson by app/feedback.py, which also removes an answered
+  uncertain frame from the uncertain dir so it is never
+  asked twice; and
   POST /model/download — fetch the pinned profile-#1 model
   (app/model_download.py: one fixed GitHub-release URL,
   SHA-256-verified before it lands, into the app's own share
@@ -82,21 +90,68 @@ module exists, in the narrowest shape that delivers it:
   "AI model" settings menu keeps only the advanced
   model_sha256 / labelmap_path text fields. The scan and the
   labelmap read write nothing.
-- Ask spot (v1.5.4). In the same bottom "Teach the AI"
-  section, a card titled "Is this Spike?" shows the newest
-  unanswered uncertain frame (app/feedback.py over the
-  collector's dir): its picture, its time, the confidence the
-  AI had, and Yes/No buttons, with the lesson counts beneath.
-  The picture is served at /uncertain/<name> under the same
-  traversal discipline as snapshots (basename only, resolved
-  inside the uncertain dir, 404 otherwise). Answers post to
-  POST /answer under the same per-boot form token as
-  /settings; app/feedback.py files them as training lessons.
-  Honest empty states: no unanswered frames says so, and with
-  AI detection off the card says the ask spot needs it on —
+- Ask spot (v1.5.4; live-first since v1.6.0). In the same
+  bottom "Teach the AI" section, a card titled "Is this
+  Spike?" asks about a picture, with the lesson counts
+  beneath. Since v1.6.0 the section OPENS with the live view
+  (below) and the ask sits directly under the live picture,
+  about what is in the live view right now when the running
+  detector's current best candidate is in the unsure band
+  (the worker hands the panel that candidate — box, label,
+  confidence — through PanelState each cycle, the same way
+  it hands presence; no candidate, no box and no question —
+  nothing is faked). The unanswered uncertain stills are a
+  review strip under the live card (thumbnails + count);
+  tapping one focuses the same ask on that photo, and the
+  latest snapshot can be asked about too ("Ask about this
+  picture"). Still pictures are served at /uncertain/<name>
+  (and snapshots at /snapshots/<name>) under the same
+  traversal discipline (basename only, resolved inside the
+  dir, 404 otherwise). Answers post to POST /answer under
+  the same per-boot form token as /settings;
+  app/feedback.py files them as training lessons. Honest
+  empty states: nothing to ask says so, and with AI
+  detection off the card says the ask spot needs it on —
   the page never fakes a question. The card is rebuilt only
-  when the frame it shows changes, so the 3-second refresh
+  when what it shows changes, so the 3-second refresh
   cannot yank a picture mid-answer.
+- Draw the box (v1.6.0). The ask's third answer — "He's
+  there — draw the box" — opens a draw mode on a STILL:
+  for a live question the current live frame is frozen
+  server-side (GET /liveframe.jpg hands out that one frozen
+  frame and its freeze id; the save must present the same
+  id, so a lesson can never be filed against a different
+  moment than the one drawn on), for a still the photo
+  itself. The owner drags a rectangle (mouse or touch),
+  can redraw, then saves; app/feedback.py files the picture
+  under feedback/boxed/ with a YOLO label file holding the
+  box (class 0, centre/size fractions). A plain "No" files
+  an empty label file beside the picture, so negatives are
+  training-ready too. Snapshot lessons are COPIES — the
+  snapshot itself stays in the gallery. Training data
+  only, exactly like Yes/No: nothing here reaches live
+  detection.
+- Zones drawer (v1.6.0). Its OWN section, "Zones" — not
+  inside Settings. The newest live frame (a frozen grab
+  from the same live view; the section's hint says so) or,
+  when no live frame is available, the newest snapshot is
+  shown large with the three zone rectangles (basking /
+  hide / feed) drawn over it in labelled colours. Tapping a
+  zone's name chip and dragging draws that zone's new
+  rectangle; "Save zones" posts through the EXISTING
+  POST /settings endpoint as its own scoped form
+  (_form=zones, only the three zone keys — no new endpoint,
+  no new write). The settings form in turn does not render
+  the zone keys at all (the owner's draw-only ruling: no
+  numbers for zones are shown or typed in the settings
+  menus) and the server-side parse skips them when absent,
+  the same fabrication fence as model_path: neither form
+  can wipe the other's values, and a stored calibration
+  loads into the drawer intact. With no picture at all the
+  section says so plainly and offers no drawing. Zone
+  values are clamped/ordered server-side when parsed, and
+  the writer's usual validation (config.validate_config)
+  is the final check, exactly as for any settings save.
 - Model download (v1.5.4). When the model folder holds no
   model files, the Teach the AI spot offers one button —
   "Download Spike's model" — instead of asking the owner to
@@ -388,6 +443,58 @@ _PAGE_HTML = r"""
   .askbtn.no { background: #2a2118; color: var(--amber);
         border-color: #57471f; }
   .askcounts { color: var(--dim); font-size: 13px; margin-top: 12px; }
+  .askbtn.draw { background: #173325; color: var(--mint);
+        border-color: #2f9e68; }
+  .livewrap { position: relative; border-radius: 16px; overflow: hidden;
+        background: #000; border: 1px solid var(--line); }
+  .livewrap img { width: 100%; display: block; }
+  .livewrap .noframe { padding: 44px 16px; text-align: center;
+        color: var(--dim); background: #131a16; font-size: 14px; }
+  .detbox { position: absolute; border: 2px solid var(--mint);
+        border-radius: 6px; pointer-events: none;
+        box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+  .detlabel { position: absolute; top: -25px; left: -2px;
+        background: var(--mint); color: #08130c; font-size: 11.5px;
+        font-weight: 700; padding: 2px 9px; border-radius: 999px;
+        white-space: nowrap; }
+  .striplabel { font-size: 13px; color: var(--dim); margin: 14px 0 6px; }
+  .strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 8px; }
+  .strip img { width: 96px; height: 64px; object-fit: cover;
+        border-radius: 10px; border: 2px solid var(--line);
+        cursor: pointer; flex: none; }
+  .strip img.focused { border-color: var(--mint); }
+  .snapask { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+  .snapask img { width: 96px; height: 64px; object-fit: cover;
+        border-radius: 10px; border: 1px solid var(--line); }
+  .drawwrap { position: relative; border-radius: 12px; overflow: hidden;
+        border: 1px solid var(--line); background: #000;
+        touch-action: none; }
+  .drawwrap img { width: 100%; display: block; }
+  .drawrect { position: absolute; border: 2px dashed var(--mint);
+        background: rgba(99,230,164,.14); display: none;
+        pointer-events: none; }
+  .handle { position: absolute; width: 15px; height: 15px;
+        border-radius: 50%; background: var(--mint);
+        border: 2px solid #08130c; transform: translate(-50%, -50%);
+        display: none; pointer-events: none; }
+  .zonewrap { position: relative; border-radius: 16px; overflow: hidden;
+        background: #000; border: 1px solid var(--line);
+        touch-action: none; }
+  .zonewrap img { width: 100%; display: block; }
+  .zonebox { position: absolute; border: 3px solid; border-radius: 8px;
+        pointer-events: none; }
+  .zonebox .zonechip { position: absolute; top: 4px; left: 4px;
+        padding: 2px 9px; border-radius: 999px; font-size: 11.5px;
+        font-weight: 700; color: #08130c; white-space: nowrap; }
+  .zonechips { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
+  .zonechipbtn { padding: 9px 16px; border-radius: 999px; cursor: pointer;
+        border: 1px solid var(--line); background: #1a2820;
+        color: var(--ink); font-weight: 700; font-size: 13.5px;
+        font-family: inherit; }
+  .zonechipbtn.active { outline: 2px solid currentColor;
+        background: #22392c; }
+  #zonesmsg { margin-top: 10px; font-size: 13.5px; }
+  #zonesmsg.ok { color: var(--mint); } #zonesmsg.err { color: #f0a3a3; }
   .foot { color: #6f8577; font-size: 12.5px; margin-top: 22px; line-height: 1.5; }
 </style>
 </head>
@@ -425,14 +532,23 @@ _PAGE_HTML = r"""
 
   <h2>Teach the AI</h2>
   <div class="panelbox">
-    <div id="teach"><span class="sub">…</span></div>
+    <div id="teachlive"></div>
     <div class="askspot" id="askspot"></div>
+    <div id="reviewstrip"></div>
+    <div id="teach"><span class="sub">…</span></div>
+  </div>
+
+  <h2>Zones</h2>
+  <div class="panelbox">
+    <div id="zones"><span class="sub">…</span></div>
+    <div id="zonesmsg"></div>
   </div>
 
   <p class="foot">This page shows what the detector sees. Its controls
     do two things only: edit this app's own settings (saved through
-    Home Assistant and applied when the app restarts), and save your
-    Yes/No answers in the Teach the AI spot — with the picture, as
+    Home Assistant and applied when the app restarts; the Zones
+    section edits the same zone settings by drawing them), and save
+    your answers in the Teach the AI spot — with the picture, as
     lessons for the next training. Answers never change the running
     detector. Detection only toward your home — it never controls
     lights, heating, or anything else. Password-type settings are
@@ -441,7 +557,13 @@ _PAGE_HTML = r"""
 </div>
 <script>
 const $ = id => document.getElementById(id);
-const FORM_TOKEN = "__PANEL_TOKEN__";
+// The form token is MUTABLE (v1.5.5 hotfix): every app
+// restart mints a new one — and every settings save restarts
+// the app — so the page refreshes this from each status tick
+// and every post (settings, teach, zones, answer, download)
+// uses the latest value, never the one baked into the HTML
+// when the page was first served.
+let FORM_TOKEN = "__PANEL_TOKEN__";
 let lastSnaps = "", lastFrameAt = "", formBuilt = false;
 let teachBuilt = false, askKey = "";
 function esc(s){ const d = document.createElement("div");
@@ -485,6 +607,10 @@ function setHero(s){
   if (s.frame_at !== lastFrameAt){ lastFrameAt = s.frame_at; img.src = "frame.jpg?t=" + Date.now(); }
 }
 function render(s){
+  // Pick up the current form token first (v1.5.5): if the app
+  // restarted since this page loaded, this is a new boot's
+  // token and every button below depends on it.
+  if (s.form_token) FORM_TOKEN = s.form_token;
   const ub = $("updatebanner");
   if (s.update && s.update.latest){
     ub.style.display = "flex";
@@ -556,12 +682,15 @@ function render(s){
     '<div class="v ' + t[2] + '">' + esc(t[1]) + '</div></div>').join("");
   renderSettings(s);
   renderTeach(s);
+  renderTeachLive(s);
   renderAsk(s);
+  renderReview(s);
+  renderZones(s);
 }
 const SETTINGS_GROUPS = [
   {title: "Camera & scanning", keys: ["camera_entity", "scan_interval", "analysis_width"]},
   {title: "Detection", keys: ["motion_threshold", "min_blob_area", "confidence_threshold", "moving_motion_threshold"]},
-  {title: "Zones & behaviour", keys: ["basking_zone", "hide_zone", "feed_zone", "basking_settle_seconds", "hide_timeout_minutes", "activity_enabled", "activity_gap_seconds"]},
+  {title: "Zones & behaviour", keys: ["basking_settle_seconds", "hide_timeout_minutes", "activity_enabled", "activity_gap_seconds"]},
   {title: "AI model", keys: ["model_sha256", "labelmap_path"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Live view & panel", keys: ["panel_enabled", "live_stream_url"]},
@@ -596,10 +725,17 @@ function fieldHtmlFor(f, st){
       '" id="f_' + k + '" name="' + k + '" value="' +
       esc(v === null || v === undefined ? "" : v) + '"></div>';
   } else if (f.kind === "zone"){
+    // Not rendered anywhere since v1.6.0 (the owner's
+    // draw-only ruling): zone values are drawn in the Zones
+    // section, whose form submits only the three zone keys,
+    // and the settings menus show no zone numbers at all.
+    // This branch stays only so a zone field can never render
+    // as a bare text box by accident — it renders disabled.
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
       '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
-      esc(Array.isArray(v) ? v.join(",") : "") + '">' +
-      '<div class="hint">x1,y1,x2,y2 — fractions of the frame, 0 to 1.</div></div>';
+      esc(Array.isArray(v) ? v.join(",") : "") + '" disabled data-zone-field="1">' +
+      '<div class="hint">x1,y1,x2,y2 — fractions of the frame, 0 to 1.</div>' +
+      '<div class="hint">Draw these in the Zones section below.</div></div>';
   } else if (f.kind === "strlist"){
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
       '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
@@ -657,7 +793,67 @@ function modelChooserHtml(s, st, byKey){
   return '<div class="field"><label for="f_model_path">' +
     'What to look for</label>' +
     '<select id="f_model_path" name="model_path">' + opts.join("") +
-    '</select>' + statusLines + '</div>';
+    '</select>' +
+    // Next-step hint (v1.5.5 hotfix): a downloaded model just
+    // sits on "None" otherwise and the owner cannot tell it
+    // arrived or what to do with it.
+    (current ? "" :
+      '<div class="hint">Model downloaded — pick it here and ' +
+      'tap Save choice.</div>') +
+    statusLines + '</div>';
+}
+// Save-recovery helpers (v1.5.5 hotfix). A settings save
+// restarts the app; if the save's own answer is cut off by
+// that restart (the browser sees a broken or non-JSON reply),
+// the page must NOT print the raw exception. Instead it polls
+// status until the app answers again and checks whether the
+// submitted values actually landed; only then does it claim
+// the save. The restart itself is deferred server-side so
+// this stays a rare path, not the normal one.
+function sleepMs(ms){ return new Promise(r => setTimeout(r, ms)); }
+function settingsLanded(s, pairs){
+  const st = s.settings || {};
+  for (const [k, v] of pairs){
+    if (k === "token" || k === "_form") continue;
+    // Password-kind values are masked in status ("set"), so
+    // they cannot be compared — they are not proof either way.
+    if (k === "mqtt_password" || k === "live_stream_url") continue;
+    if (!(k in st)) continue;
+    const cur = st[k];
+    if (Array.isArray(cur)){
+      const want = String(v).split(",").map(x => parseFloat(x));
+      if (cur.length !== want.length) return false;
+      for (let i = 0; i < cur.length; i++)
+        if (Math.abs(Number(cur[i]) - want[i]) > 0.001) return false;
+    } else if (typeof cur === "boolean"){
+      if (cur !== (v === "on" || v === "true")) return false;
+    } else if (typeof cur === "number"){
+      if (isNaN(Number(v)) || Math.abs(cur - Number(v)) > 1e-9)
+        return false;
+    } else if (String(cur) !== String(v)) return false;
+  }
+  return true;
+}
+async function recoverSave(msg, pairs){
+  if (msg){ msg.className = "";
+    msg.textContent = "The app is restarting — checking your save…"; }
+  for (let i = 0; i < 24; i++){
+    await sleepMs(1000);
+    try {
+      const r = await fetch("api/status", {cache: "no-store"});
+      if (!r.ok) continue;
+      const s = await r.json();
+      if (s.form_token) FORM_TOKEN = s.form_token;
+      if (settingsLanded(s, pairs)){
+        if (msg){ msg.className = "ok";
+          msg.textContent = "Saved — the app restarted to apply it"; }
+        return;
+      }
+    } catch (e) { /* still restarting — keep polling */ }
+  }
+  if (msg){ msg.className = "err";
+    msg.textContent = "Save didn't finish — reload the page and " +
+      "check the setting before trying again."; }
 }
 function renderSettings(s){
   const st = s.settings || {};
@@ -686,6 +882,17 @@ function renderSettings(s){
   // a settings post does not carry it — a settings save can
   // never clear the chooser's value.
   if (byKey["model_path"]) rendered.add("model_path");
+  // The three zone keys are NOT settings-menu fields either
+  // (v1.6.0, the owner's draw-only ruling): zones are drawn
+  // in the Zones section and saved through its own scoped
+  // form — no numbers for zones are shown or typed anywhere
+  // in the settings menus. Marking them rendered keeps them
+  // out of the leftover "Other" menu; the save handler skips
+  // them when absent, so a settings save can never clear a
+  // drawn zone. Their stored values are unchanged — the
+  // drawer reads and produces them.
+  for (const zk of ["basking_zone", "hide_zone", "feed_zone"])
+    if (byKey[zk]) rendered.add(zk);
   const parts = ['<form id="settingsform">',
     '<input type="hidden" name="_form" value="settings">'];
   SETTINGS_GROUPS.forEach((group, gi) => {
@@ -746,14 +953,21 @@ function renderSettings(s){
     ev.preventDefault();
     const msg = $("savemsg");
     msg.className = ""; msg.textContent = "Saving…";
+    const fd = new FormData(ev.target);
+    const params = new URLSearchParams(fd);
+    // The CURRENT token (v1.5.5): the hidden field in this
+    // build-once form holds the token from when the page was
+    // served, which dies at the first restart.
+    params.set("token", FORM_TOKEN);
     try {
-      const r = await fetch("settings", {method: "POST",
-        body: new URLSearchParams(new FormData(ev.target))});
+      const r = await fetch("settings", {method: "POST", body: params});
       const out = await r.json();
       msg.className = out.ok ? "ok" : "err";
       msg.textContent = out.message || (out.ok ? "Saved." : "Save failed.");
     } catch (e) {
-      msg.className = "err"; msg.textContent = "Save failed: " + e;
+      // Never print the raw exception (v1.5.5): a cut-off
+      // answer usually means the restart — poll and verify.
+      await recoverSave(msg, [...fd.entries()]);
     }
   });
 }
@@ -784,14 +998,16 @@ function renderTeach(s){
       ev.preventDefault();
       const msg = $("teachmsg");
       msg.className = ""; msg.textContent = "Saving…";
+      const fd = new FormData(ev.target);
+      const params = new URLSearchParams(fd);
+      params.set("token", FORM_TOKEN);  // current token (v1.5.5)
       try {
-        const r = await fetch("settings", {method: "POST",
-          body: new URLSearchParams(new FormData(ev.target))});
+        const r = await fetch("settings", {method: "POST", body: params});
         const out = await r.json();
         msg.className = out.ok ? "ok" : "err";
         msg.textContent = out.message || (out.ok ? "Saved." : "Save failed.");
       } catch (e) {
-        msg.className = "err"; msg.textContent = "Save failed: " + e;
+        await recoverSave(msg, [...fd.entries()]);  // v1.5.5
       }
     });
     // One-tap model download (v1.5.4): present only when the
@@ -843,19 +1059,172 @@ function renderTeach(s){
       '</div>';
   }
 }
-// Ask spot (v1.5.4): "Is this Spike?" — the newest unanswered
-// uncertain frame, its time and the confidence the AI had, and
-// Yes/No buttons. Rebuilt ONLY when what it shows changes
-// (askKey): the 3-second refresh must not yank a picture
-// mid-answer, so while the same frame is up only the counts
-// line is refreshed in place.
+// Teach live card (v1.6.0): the Teach the AI section OPENS
+// with the live view — the same live.mjpg stream the hero
+// uses (the panel's one live plumbing; no second stream
+// path). The detector's current best candidate is drawn over
+// it as a box with a label + confidence chip when PanelState
+// has one; without one the feed simply shows with no box. No
+// live stream configured means a plain, honest state — never
+// a faked feed. The skeleton is built once per live-mode
+// change; the overlay is updated in place each refresh.
+let teachLiveMode = "";
+function renderTeachLive(s){
+  const mode = s.live ? "live" : "nolive";
+  if (mode !== teachLiveMode){
+    teachLiveMode = mode;
+    if (s.live){
+      $("teachlive").innerHTML =
+        '<div class="livewrap"><img id="teachliveimg" src="live.mjpg" ' +
+        'alt="Live camera view">' +
+        '<div class="detbox" id="teachdetbox" hidden>' +
+        '<span class="detlabel" id="teachdetlabel"></span></div></div>' +
+        '<div class="hint">Live view — when the AI has a candidate, ' +
+        'its box is drawn on the picture.</div>';
+    } else {
+      $("teachlive").innerHTML =
+        '<div class="livewrap"><div class="noframe">' +
+        'Live view isn\'t set up — add the camera\'s stream address ' +
+        'in the Live view & panel menu</div></div>' +
+        '<div class="hint">You can still teach from the photos below.</div>';
+    }
+  }
+  if (!s.live || drawState) return;
+  const box = $("teachdetbox"), chip = $("teachdetlabel");
+  if (!box || !chip) return;
+  const cand = s.live_candidate;
+  if (cand && cand.box){
+    const b = cand.box;
+    box.hidden = false;
+    box.style.left = (b[0] * 100) + "%";
+    box.style.top = (b[1] * 100) + "%";
+    box.style.width = Math.max(0, (b[2] - b[0]) * 100) + "%";
+    box.style.height = Math.max(0, (b[3] - b[1]) * 100) + "%";
+    chip.textContent = String(cand.label || "candidate").replace(/_/g, " ") +
+      " · " + Math.round(cand.confidence * 100) + "%";
+  } else {
+    box.hidden = true;
+  }
+}
+// The ask's focused picture (v1.6.0). One ask, three kinds of
+// picture: the live moment, an uncertain still from the review
+// strip, or the latest snapshot. focusedAsk is what the owner
+// tapped; when it is null (or its picture has gone away) the
+// ask defaults to the live moment when the detector is unsure
+// about it, else the newest uncertain still — the v1.5.4
+// behaviour. drawState is set while the owner is drawing a
+// box: renders must not rebuild under the drawing.
+let focusedAsk = null;  // {kind, filename} | null
+let drawState = null;   // {target, box, freezeId} while drawing
+function liveTarget(s){
+  const cand = s.live_candidate;
+  if (s.live && cand && cand.uncertain){
+    return {kind: "live", filename: "live", timestamp: null,
+            confidence: cand.confidence, label: cand.label};
+  }
+  return null;
+}
+function askTarget(s){
+  const ask = s.ask || {frames: [], next: null};
+  const frames = ask.frames || [];
+  if (focusedAsk){
+    if (focusedAsk.kind === "uncertain"){
+      const f = frames.find(fr => fr.filename === focusedAsk.filename);
+      if (f) return {kind: "uncertain", filename: f.filename,
+                     timestamp: f.timestamp, confidence: f.confidence};
+    }
+    if (focusedAsk.kind === "snapshot" &&
+        s.snapshots && s.snapshots[0] === focusedAsk.filename){
+      return {kind: "snapshot", filename: focusedAsk.filename,
+              timestamp: null, confidence: null};
+    }
+    focusedAsk = null;  // the tapped picture is gone; fall back
+  }
+  const live = liveTarget(s);
+  if (live) return live;
+  if (ask.next){
+    return {kind: "uncertain", filename: ask.next.filename,
+            timestamp: ask.next.timestamp,
+            confidence: ask.next.confidence};
+  }
+  return null;
+}
+function normRect(r){
+  const cx = v => Math.min(1, Math.max(0, v));
+  const x1 = cx(Math.min(r[0], r[2])), x2 = cx(Math.max(r[0], r[2]));
+  const y1 = cx(Math.min(r[1], r[3])), y2 = cx(Math.max(r[1], r[3]));
+  return [x1, y1, x2, y2];
+}
+function wrapFrac(wrap, ev){
+  const r = wrap.getBoundingClientRect();
+  const cx = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+  const cy = Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height));
+  return [cx, cy];
+}
+// Ask spot: "Is this Spike?" — since v1.6.0 the question sits
+// directly under the live picture and is about the live view
+// when the detector is unsure about it right now; the review
+// strip's stills and the latest snapshot open the same ask on
+// that photo. Three answers: Yes / No / draw the box. Rebuilt
+// ONLY when what it shows changes (askKey): the 3-second
+// refresh must not yank a picture mid-answer, so while the
+// same question is up only the counts line is refreshed.
 function renderAsk(s){
-  const ask = s.ask || {awaiting: 0, yes: 0, no: 0, next: null};
+  if (drawState) return;  // never rebuild under a drawing owner
+  const ask = s.ask || {awaiting: 0, yes: 0, no: 0, boxed: 0, next: null};
   const ai = s.ai_status || {};
   const countsText = "Waiting to ask: " + ask.awaiting +
-    " · Lessons saved: " + ask.yes + " yes, " + ask.no + " no";
-  let key, html;
-  if (!ai.ai_on){
+    " · Lessons saved: " + ask.yes + " yes, " + ask.no + " no, " +
+    (ask.boxed || 0) + " boxed";
+  let key, html, target = askTarget(s);
+  if (target){
+    // One card, two honest captions (v1.5.5 hotfix): with the
+    // AI on, the frame's score is the AI's and the caption says
+    // so. With the AI OFF the frame was set aside by MOVEMENT
+    // (the queue files motion-scored frames too) — the card
+    // must never claim an AI verdict that does not exist. The
+    // question and answers work the same either way: answers
+    // save as lessons for the next training.
+    key = (ai.ai_on ? "ask:" : "ask-motion:") + target.kind +
+      ":" + target.filename;
+    const meta = [];
+    let imgHtml = "";
+    if (target.kind === "uncertain"){
+      imgHtml = '<img class="askimg" src="uncertain/' +
+        encodeURIComponent(target.filename) +
+        '" alt="A picture waiting for an answer">';
+      if (target.timestamp) meta.push(fmtTime(target.timestamp));
+    } else if (target.kind === "snapshot"){
+      imgHtml = '<img class="askimg" src="snapshots/' +
+        encodeURIComponent(target.filename) +
+        '" alt="The latest snapshot">';
+      meta.push("The latest snapshot");
+    } else {
+      meta.push("In the live view right now");
+    }
+    if (ai.ai_on){
+      if (target.confidence !== null && target.confidence !== undefined)
+        meta.push("the AI was " + Math.round(target.confidence * 100) +
+                  "% sure — not sure enough");
+    } else {
+      meta.push("Movement set this one aside — the AI isn't on yet");
+    }
+    html = '<div class="asktitle">Is this Spike?</div>' + imgHtml +
+      (meta.length ? '<div class="askmeta">' + esc(meta.join(" · ")) +
+                     '</div>' : "") +
+      (ai.ai_on ? "" :
+        '<div class="sub">Your answers still save as lessons ' +
+        'for the next training.</div>') +
+      '<div class="askbtns">' +
+      '<button type="button" class="askbtn" id="askyes">' +
+      (target.kind === "live" ? 'That\'s Spike' : 'Yes — that\'s Spike') +
+      '</button>' +
+      '<button type="button" class="askbtn no" id="askno">No</button>' +
+      '<button type="button" class="askbtn draw" id="askdraw">' +
+      'He\'s there — draw the box</button>' +
+      '</div><div id="askmsg"></div>' +
+      '<div class="askcounts">' + esc(countsText) + '</div>';
+  } else if (!ai.ai_on){
     key = "off";
     html = '<div class="asktitle">Is this Spike?</div>' +
       '<div class="sub">The ask spot needs AI detection on. Right ' +
@@ -863,25 +1232,6 @@ function renderAsk(s){
       'about a picture. Pick a model above and, once the AI is ' +
       'running, the pictures it is not sure about will show up ' +
       'here.</div>' +
-      '<div class="askcounts">' + esc(countsText) + '</div>';
-  } else if (ask.next){
-    key = "ask:" + ask.next.filename;
-    const meta = [];
-    if (ask.next.timestamp) meta.push(fmtTime(ask.next.timestamp));
-    if (ask.next.confidence !== null && ask.next.confidence !== undefined)
-      meta.push("the AI was " + Math.round(ask.next.confidence * 100) +
-                "% sure — not sure enough");
-    html = '<div class="asktitle">Is this Spike?</div>' +
-      '<img class="askimg" src="uncertain/' +
-      encodeURIComponent(ask.next.filename) +
-      '" alt="A picture the AI is not sure about">' +
-      (meta.length ? '<div class="askmeta">' + esc(meta.join(" · ")) +
-                     '</div>' : "") +
-      '<div class="askbtns">' +
-      '<button type="button" class="askbtn" id="askyes">' +
-      'Yes — that\'s Spike</button>' +
-      '<button type="button" class="askbtn no" id="askno">No</button>' +
-      '</div><div id="askmsg"></div>' +
       '<div class="askcounts">' + esc(countsText) + '</div>';
   } else {
     key = "empty";
@@ -893,36 +1243,313 @@ function renderAsk(s){
   if (key !== askKey){
     askKey = key;
     $("askspot").innerHTML = html;
-    const yes = $("askyes"), no = $("askno");
-    if (yes && ask.next)
-      yes.addEventListener("click", () => answerAsk(ask.next.filename, "yes"));
-    if (no && ask.next)
-      no.addEventListener("click", () => answerAsk(ask.next.filename, "no"));
+    const yes = $("askyes"), no = $("askno"), draw = $("askdraw");
+    if (yes && target)
+      yes.addEventListener("click", () => answerAsk(target, "yes"));
+    if (no && target)
+      no.addEventListener("click", () => answerAsk(target, "no"));
+    if (draw && target)
+      draw.addEventListener("click", () => startDraw(target));
   } else {
     const box = $("askspot").querySelector(".askcounts");
     if (box) box.textContent = countsText;
   }
 }
-async function answerAsk(filename, verdict){
+// Review strip (v1.6.0): the uncertain-stills queue under the
+// live card — thumbnails with a count; tapping one focuses
+// the ask on that photo. Under it, the latest snapshot with
+// its own "Ask about this picture" button. Rebuilt only when
+// the queue or the latest snapshot changes.
+let reviewKey = "";
+function renderReview(s){
+  const ask = s.ask || {frames: []};
+  const frames = ask.frames || [];
+  const latestSnap = (s.snapshots && s.snapshots.length)
+    ? s.snapshots[0] : null;
+  const key = frames.map(f => f.filename).join(",") + "|" +
+    (latestSnap || "");
+  if (key === reviewKey) return;
+  reviewKey = key;
+  let html = "";
+  if (frames.length){
+    html += '<div class="striplabel">Still to answer (' +
+      frames.length + ')</div><div class="strip">' +
+      frames.map(f => '<img src="uncertain/' +
+        encodeURIComponent(f.filename) + '" data-review="' +
+        esc(f.filename) +
+        '" alt="A picture waiting for an answer" ' +
+        'title="Tap to answer about this picture">').join("") +
+      '</div>';
+  }
+  if (latestSnap){
+    html += '<div class="snapask"><img src="snapshots/' +
+      encodeURIComponent(latestSnap) + '" alt="The latest snapshot">' +
+      '<button type="button" class="askbtn" id="snapaskbtn">' +
+      'Ask about this picture</button>' +
+      '<span class="sub">the latest snapshot</span></div>';
+  }
+  $("reviewstrip").innerHTML = html;
+  document.querySelectorAll("[data-review]").forEach(imgEl => {
+    imgEl.addEventListener("click", () => {
+      focusedAsk = {kind: "uncertain",
+                    filename: imgEl.getAttribute("data-review")};
+      askKey = ""; tick();
+    });
+  });
+  const btn = $("snapaskbtn");
+  if (btn) btn.addEventListener("click", () => {
+    focusedAsk = {kind: "snapshot", filename: latestSnap};
+    askKey = ""; tick();
+  });
+}
+// Draw the box (v1.6.0): the third answer. Drawing happens on
+// a STILL — for a live question the current live frame is
+// frozen first (the server hands out that one frame plus its
+// freeze id, and the save must present the same id, so the
+// lesson is the moment that was drawn on, never a later one).
+// Drag with mouse or touch; drag again to redo; then Save.
+async function startDraw(target){
+  drawState = {target: target, box: null, freezeId: null};
+  let src;
+  if (target.kind === "live"){
+    try {
+      const r = await fetch("liveframe.jpg", {cache: "no-store"});
+      if (!r.ok) throw new Error("no live frame");
+      drawState.freezeId = r.headers.get("X-Freeze-Id");
+      src = URL.createObjectURL(await r.blob());
+    } catch (e) {
+      drawState = null;
+      const msg = $("askmsg");
+      if (msg){
+        msg.className = "err";
+        msg.textContent = "Could not freeze the live view — try again.";
+      }
+      return;
+    }
+  } else if (target.kind === "snapshot"){
+    src = "snapshots/" + encodeURIComponent(target.filename);
+  } else {
+    src = "uncertain/" + encodeURIComponent(target.filename);
+  }
+  askKey = "draw:" + target.kind + ":" + target.filename;
+  $("askspot").innerHTML =
+    '<div class="asktitle">Draw a box around him</div>' +
+    '<div class="drawwrap" id="drawwrap">' +
+    '<img id="drawimg" src="' + src + '" alt="Draw on this picture">' +
+    '<div class="drawrect" id="drawrect"></div>' +
+    '<span class="handle" id="drawh0"></span>' +
+    '<span class="handle" id="drawh1"></span>' +
+    '<span class="handle" id="drawh2"></span>' +
+    '<span class="handle" id="drawh3"></span></div>' +
+    '<div class="askmeta">' +
+    (target.kind === "live"
+      ? 'This is a frozen frame from the live view — nobody can ' +
+        'draw on moving video. Drag a rectangle around him; ' +
+        'drag again to redo it.'
+      : 'Drag a rectangle around him; drag again to redo it.') +
+    '</div>' +
+    '<div class="askbtns">' +
+    '<button type="button" class="askbtn" id="drawsave" disabled>' +
+    'Save the box</button>' +
+    '<button type="button" class="askbtn no" id="drawcancel">' +
+    'Cancel</button></div><div id="askmsg"></div>';
+  const wrap = $("drawwrap"), rect = $("drawrect");
+  const save = $("drawsave");
+  const paint = () => {
+    if (!drawState.box){ rect.style.display = "none"; return; }
+    const b = normRect(drawState.box);
+    rect.style.display = "block";
+    rect.style.left = (b[0] * 100) + "%";
+    rect.style.top = (b[1] * 100) + "%";
+    rect.style.width = ((b[2] - b[0]) * 100) + "%";
+    rect.style.height = ((b[3] - b[1]) * 100) + "%";
+    const corners = [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]];
+    corners.forEach((c, i) => {
+      const h = $("drawh" + i);
+      h.style.display = "block";
+      h.style.left = (c[0] * 100) + "%";
+      h.style.top = (c[1] * 100) + "%";
+    });
+    const nb = normRect(drawState.box);
+    save.disabled = (nb[2] - nb[0]) < 0.01 || (nb[3] - nb[1]) < 0.01;
+  };
+  let dragStart = null;
+  wrap.addEventListener("pointerdown", ev => {
+    ev.preventDefault();
+    try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
+    dragStart = wrapFrac(wrap, ev);
+    drawState.box = [dragStart[0], dragStart[1], dragStart[0], dragStart[1]];
+    paint();
+  });
+  wrap.addEventListener("pointermove", ev => {
+    if (!dragStart) return;
+    const p = wrapFrac(wrap, ev);
+    drawState.box = [dragStart[0], dragStart[1], p[0], p[1]];
+    paint();
+  });
+  wrap.addEventListener("pointerup", () => { dragStart = null; });
+  save.addEventListener("click", () => {
+    if (drawState && drawState.box)
+      answerAsk(drawState.target, "boxed",
+                normRect(drawState.box), drawState.freezeId);
+  });
+  $("drawcancel").addEventListener("click", () => {
+    drawState = null; askKey = ""; tick();
+  });
+}
+async function answerAsk(target, verdict, box, freezeId){
   const msg = $("askmsg");
   if (msg){ msg.className = ""; msg.textContent = "Saving…"; }
+  const params = {token: FORM_TOKEN, verdict: verdict,
+                  source: target.kind, frame: target.filename};
+  if (box) params.box = box.map(v => v.toFixed(4)).join(",");
+  if (freezeId) params.freeze_id = freezeId;
   try {
     const r = await fetch("answer", {method: "POST",
-      body: new URLSearchParams(
-        {token: FORM_TOKEN, frame: filename, verdict: verdict})});
+      body: new URLSearchParams(params)});
     const out = await r.json();
     if (out.ok){
-      if (msg){
-        msg.className = "ok";
-        msg.textContent = "Saved — that's a lesson for the next training.";
-      }
+      drawState = null; focusedAsk = null; askKey = "";
       tick();  // pull the next question (or the empty state) now
     } else if (msg){
       msg.className = "err";
       msg.textContent = out.message || "Could not save that answer.";
     }
   } catch (e) {
-    if (msg){ msg.className = "err"; msg.textContent = "Could not save that answer: " + e; }
+    // No raw exception text (v1.5.5): if the app was mid-
+    // restart the answer may still have landed — say so.
+    if (msg){ msg.className = "err";
+      msg.textContent = "Could not save that answer — if the " +
+        "app just restarted, check the counts before tapping again."; }
+  }
+}
+// Zones drawer (v1.6.0): its own section, NOT inside Settings.
+// The canvas is a frozen frame from the live view when one is
+// available, else the newest snapshot — the hint line says
+// which. Tap a zone's name chip, drag its new rectangle, then
+// Save zones: the three values ride the existing settings
+// endpoint as their own scoped form (_form=zones, only the
+// three zone keys). Built once per picture/values key so the
+// 3-second refresh never yanks a drag.
+const ZONE_META = [
+  {key: "basking_zone", name: "Basking", color: "#f0b95c"},
+  {key: "hide_zone", name: "Hide", color: "#56b6f5"},
+  {key: "feed_zone", name: "Feed", color: "#63e6a4"},
+];
+const ZONE_DEFAULTS = {basking_zone: [0.55, 0.05, 0.95, 0.45],
+  hide_zone: [0.02, 0.55, 0.30, 0.95],
+  feed_zone: [0.40, 0.60, 0.60, 0.95]};
+let zonesKey = "", zonesRects = null, zonesActive = "basking_zone";
+let zonesDragging = false;
+function paintZones(){
+  if (!zonesRects) return;
+  document.querySelectorAll("[data-zonebox]").forEach(el => {
+    const r = zonesRects[el.getAttribute("data-zonebox")];
+    if (!r) return;
+    const b = normRect(r);
+    el.style.left = (b[0] * 100) + "%";
+    el.style.top = (b[1] * 100) + "%";
+    el.style.width = ((b[2] - b[0]) * 100) + "%";
+    el.style.height = ((b[3] - b[1]) * 100) + "%";
+  });
+}
+function renderZones(s){
+  if (zonesDragging) return;  // never rebuild mid-drag
+  const st = s.settings || {};
+  const zc = s.zones_canvas || {source: null, snapshot: null};
+  const vals = {};
+  for (const m of ZONE_META){
+    const v = st[m.key];
+    vals[m.key] = (Array.isArray(v) && v.length === 4)
+      ? v.map(Number) : ZONE_DEFAULTS[m.key].slice();
+  }
+  const key = (zc.source || "none") + "|" + (zc.snapshot || "") +
+    "|" + ZONE_META.map(m => vals[m.key].join(",")).join("|");
+  if (key === zonesKey) return;
+  zonesKey = key; zonesRects = vals;
+  if (!zc.source){
+    $("zones").innerHTML =
+      '<div class="sub">No picture yet — once the camera has ' +
+      'taken a snapshot, you can draw the cage zones here.</div>';
+    return;
+  }
+  const src = zc.source === "live"
+    ? "liveframe.jpg?t=" + Date.now()
+    : "snapshots/" + encodeURIComponent(zc.snapshot);
+  const hint = zc.source === "live"
+    ? "Zones are drawn on a frozen frame from the live view."
+    : "Zones are drawn on the newest snapshot — no live frame was available.";
+  $("zones").innerHTML =
+    '<div class="hint">' + esc(hint) + '</div>' +
+    '<div class="zonechips">' + ZONE_META.map(m =>
+      '<button type="button" class="zonechipbtn' +
+      (m.key === zonesActive ? " active" : "") +
+      '" data-zonechip="' + m.key + '" style="color:' + m.color +
+      '">' + m.name + '</button>').join("") + '</div>' +
+    '<div class="zonewrap" id="zonewrap"><img src="' + src +
+    '" alt="Picture for drawing the cage zones">' +
+    ZONE_META.map(m =>
+      '<div class="zonebox" data-zonebox="' + m.key +
+      '" style="border-color:' + m.color + ';background:' +
+      m.color + '22"><span class="zonechip" style="background:' +
+      m.color + '">' + m.name + '</span></div>').join("") +
+    '</div>' +
+    '<div class="hint">Tap a zone name, then drag a new rectangle ' +
+    'for it on the picture. Repeat for each zone, then save.</div>' +
+    '<button type="button" class="savebtn" id="zonessave">' +
+    'Save zones</button>';
+  paintZones();
+  document.querySelectorAll("[data-zonechip]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      zonesActive = btn.getAttribute("data-zonechip");
+      document.querySelectorAll("[data-zonechip]").forEach(b =>
+        b.classList.toggle("active",
+          b.getAttribute("data-zonechip") === zonesActive));
+    });
+  });
+  const wrap = $("zonewrap");
+  let dragStart = null;
+  wrap.addEventListener("pointerdown", ev => {
+    ev.preventDefault();
+    try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
+    zonesDragging = true;
+    dragStart = wrapFrac(wrap, ev);
+    zonesRects[zonesActive] =
+      [dragStart[0], dragStart[1], dragStart[0], dragStart[1]];
+    paintZones();
+  });
+  wrap.addEventListener("pointermove", ev => {
+    if (!dragStart) return;
+    const p = wrapFrac(wrap, ev);
+    zonesRects[zonesActive] =
+      [dragStart[0], dragStart[1], p[0], p[1]];
+    paintZones();
+  });
+  wrap.addEventListener("pointerup", () => {
+    dragStart = null; zonesDragging = false;
+  });
+  $("zonessave").addEventListener("click", saveZones);
+}
+async function saveZones(){
+  const msg = $("zonesmsg");
+  if (msg){ msg.className = ""; msg.textContent = "Saving…"; }
+  const params = {token: FORM_TOKEN, _form: "zones"};
+  for (const m of ZONE_META)
+    params[m.key] = normRect(zonesRects[m.key])
+      .map(v => v.toFixed(4)).join(",");
+  try {
+    const r = await fetch("settings", {method: "POST",
+      body: new URLSearchParams(params)});
+    const out = await r.json();
+    if (msg){
+      msg.className = out.ok ? "ok" : "err";
+      msg.textContent = out.message ||
+        (out.ok ? "Saved." : "Save failed.");
+    }
+  } catch (e) {
+    // Same v1.5.5 rule as the two form saves: no raw exception
+    // text — poll status and verify the zones landed.
+    await recoverSave(msg, Object.entries(params));
   }
 }
 async function tick(){
@@ -1000,6 +1627,19 @@ class PanelState:
         self._meta: dict = {}
         self._events: deque = deque(maxlen=60)
         self._live = None  # LiveView-like source (app/liveview.py)
+        # Teach-live overlay (v1.6.0): the worker's current best
+        # detection candidate {"label", "confidence", "box"} as
+        # handed in via update(candidate=...), or None when the
+        # last cycle had no candidate at all. Plain data the
+        # worker measured — the panel never invents one.
+        self._candidate: dict | None = None
+        # The last frame frozen via freeze_live_frame(), with
+        # its freeze id: a draw-the-box save for the live moment
+        # must present the id, so the lesson filed is the exact
+        # frame the owner drew on.
+        self._frozen_live: bytes | None = None
+        self._frozen_live_id = 0
+        self._freeze_counter = 0
 
     def attach_live(self, source) -> None:
         """Attach the optional live-view source (latest()/ok()).
@@ -1074,7 +1714,28 @@ class PanelState:
                     submitted[key] = float(str(raw).strip())
                 elif kind == "zone":
                     parts = [p.strip() for p in str(raw).split(",")]
-                    submitted[key] = [float(p) for p in parts if p != ""]
+                    values = [float(p) for p in parts if p != ""]
+                    if len(values) == 4:
+                        # Normalise at parse (v1.6.0, for the
+                        # Zones drawer's drags): clamp every
+                        # value to the frame and order the
+                        # corners, so a drag in any direction —
+                        # or a hand-typed field — lands as a
+                        # valid rectangle. The writer still runs
+                        # config.validate_config over the result:
+                        # this is preprocessing, not a parallel
+                        # validation. A sliver under 1% of the
+                        # frame per side is not a zone.
+                        values = [
+                            min(1.0, max(0.0, v)) for v in values]
+                        x1, x2 = sorted((values[0], values[2]))
+                        y1, y2 = sorted((values[1], values[3]))
+                        if x2 - x1 < 0.01 or y2 - y1 < 0.01:
+                            return None, (
+                                f"{key}: zone is too small "
+                                "(min 0.01 of the frame per side)")
+                        values = [x1, y1, x2, y2]
+                    submitted[key] = values
                 elif kind == "strlist":
                     submitted[key] = [
                         p.strip() for p in str(raw or "").split(",")
@@ -1101,9 +1762,16 @@ class PanelState:
                 "snapshot": os.path.basename(snapshot) if snapshot else None,
             })
 
+    # Sentinel for update(candidate=...): "not passed" must not
+    # clear the candidate a previous cycle set, while an explicit
+    # candidate=None (a cycle with no candidate, or a failed
+    # fetch) must.
+    _CANDIDATE_UNSET = object()
+
     def update(self, *, frame=None, frame_at=None, present=None,
                confidence=None, last_seen=None, camera_ok=None,
-               stale=None, failures_today=None) -> None:
+               stale=None, failures_today=None,
+               candidate=_CANDIDATE_UNSET) -> None:
         with self._lock:
             if frame is not None:
                 self._frame = frame
@@ -1120,6 +1788,54 @@ class PanelState:
                 self._stale = bool(stale)
             if failures_today is not None:
                 self._failures_today = int(failures_today)
+            if candidate is not PanelState._CANDIDATE_UNSET:
+                if candidate is None:
+                    self._candidate = None
+                else:
+                    self._candidate = {
+                        "label": str(candidate.get("label", "")),
+                        "confidence": float(
+                            candidate.get("confidence", 0.0)),
+                        "box": [float(v) for v in candidate["box"]],
+                    }
+
+    def live_frame_bytes(self) -> bytes | None:
+        """The live view's newest frame right now, or None."""
+        data, _seq = self.live_latest()
+        return data
+
+    def freeze_live_frame(self) -> tuple[bytes | None, int]:
+        """Freeze the live view's current frame for drawing on.
+
+        Stores the frame with a fresh freeze id and returns
+        (frame, freeze_id); (None, 0) when there is no live
+        frame. A draw-the-box save for the live moment must
+        present this id (see frozen_live_frame), so the lesson
+        filed is the exact frame the owner drew on — if a newer
+        freeze has replaced it, the save is refused instead of
+        filing a different moment.
+        """
+        data, _seq = self.live_latest()
+        if data is None:
+            return None, 0
+        with self._lock:
+            self._freeze_counter += 1
+            self._frozen_live = data
+            self._frozen_live_id = self._freeze_counter
+            return data, self._frozen_live_id
+
+    def frozen_live_frame(self, freeze_id) -> bytes | None:
+        """The frozen live frame for `freeze_id`, or None when
+        that freeze is not the one currently held."""
+        try:
+            freeze_id = int(freeze_id)
+        except (TypeError, ValueError):
+            return None
+        with self._lock:
+            if self._frozen_live is not None \
+                    and freeze_id == self._frozen_live_id:
+                return self._frozen_live
+        return None
 
     def frame(self) -> bytes | None:
         with self._lock:
@@ -1139,6 +1855,7 @@ class PanelState:
             events = list(reversed(self._events))
             meta = dict(self._meta)
             live_source = self._live
+            candidate = dict(self._candidate) if self._candidate else None
             base = {
                 "camera_entity": self.camera_entity,
                 "mode": self.mode,
@@ -1157,6 +1874,14 @@ class PanelState:
         base["snapshot_count"] = len(all_snaps)
         base["uncertain_waiting"] = self._uncertain_count()
         base["ask"] = self.ask_status()
+        # Form token (v1.5.5 hotfix): status carries the CURRENT
+        # token on the same Ingress-authenticated channel the
+        # page itself arrives on, so a page left open across an
+        # app restart (every settings save restarts the app)
+        # picks up the new boot's token on its next tick instead
+        # of dying with "invalid form token". The server fence
+        # is unchanged: only the current token is ever accepted.
+        base["form_token"] = self.form_token
         base["settings"] = dict(self._settings)
         base["settings_form"] = {
             "enabled": self._on_save is not None,
@@ -1197,6 +1922,30 @@ class PanelState:
         base["live"] = live_source is not None
         base["live_ok"] = (
             bool(live_source.ok()) if live_source is not None else False)
+        # Teach-live overlay (v1.6.0): the worker's current best
+        # candidate, or None. "uncertain" is computed against the
+        # same band the uncertain-frame collector uses — the
+        # uncertainty floor and the presence threshold from the
+        # app's meta — so the live ask appears exactly when a
+        # still of this moment would have been saved to ask
+        # about. No candidate is reported as None, never invented.
+        if candidate is not None:
+            low = float(meta.get("uncertainty_low", 0.20))
+            high = float(meta.get("confidence_threshold", 0.45))
+            candidate["uncertain"] = bool(
+                low <= candidate["confidence"] < high)
+        base["live_candidate"] = candidate
+        # Zones drawer canvas (v1.6.0): a frozen live frame when
+        # the live view is actually delivering frames, else the
+        # newest snapshot, else nothing — the page says which,
+        # and offers no drawing when there is no picture.
+        if live_source is not None and base["live_ok"]:
+            base["zones_canvas"] = {"source": "live", "snapshot": None}
+        elif all_snaps:
+            base["zones_canvas"] = {
+                "source": "snapshot", "snapshot": all_snaps[0]}
+        else:
+            base["zones_canvas"] = {"source": None, "snapshot": None}
         return base
 
     def _all_snapshots(self) -> list[str]:
@@ -1221,36 +1970,43 @@ class PanelState:
         return len(glob.glob(os.path.join(self.uncertain_dir, "uncertain_*.jpg")))
 
     def ask_status(self) -> dict:
-        """The ask spot's data (v1.5.4): lesson counts plus the
-        newest unanswered frame, from app/feedback.py.
+        """The ask spot's data (v1.5.4; review strip v1.6.0):
+        lesson counts plus the unanswered frames, from
+        app/feedback.py.
 
-        {"awaiting", "yes", "no", "next"} where next is
-        {"filename", "timestamp", "confidence"} for the frame the
-        card asks about, or None when there is nothing to ask.
-        feedback.py reports only metadata the collector actually
-        recorded (timestamp/confidence parsed from the filename,
-        None when unparseable) — nothing is invented here either.
-        A feedback failure must never break the panel's status,
-        so any error degrades to all-zeros with next None.
+        {"awaiting", "yes", "no", "boxed", "next", "frames"}
+        where next is {"filename", "timestamp", "confidence"}
+        for the newest unanswered frame, or None when there is
+        nothing to ask, and frames is that same metadata for
+        EVERY unanswered frame, newest first — the review
+        strip's thumbnails. feedback.py reports only metadata
+        the collector actually recorded (timestamp/confidence
+        parsed from the filename, None when unparseable) —
+        nothing is invented here either. A feedback failure
+        must never break the panel's status, so any error
+        degrades to all-zeros with next None and no frames.
         """
         try:
             counts = feedback.summary(self.feedback_root, self.uncertain_dir)
             frames = feedback.list_unanswered(self.uncertain_dir)
         except Exception:  # the ask spot is an extra, never a fault
-            return {"awaiting": 0, "yes": 0, "no": 0, "next": None}
-        nxt = None
-        if frames:
-            first = frames[0]
-            nxt = {
-                "filename": first["filename"],
-                "timestamp": first["timestamp"],
-                "confidence": first["confidence"],
+            return {"awaiting": 0, "yes": 0, "no": 0, "boxed": 0,
+                    "next": None, "frames": []}
+        slim = [
+            {
+                "filename": entry["filename"],
+                "timestamp": entry["timestamp"],
+                "confidence": entry["confidence"],
             }
+            for entry in frames
+        ]
         return {
             "awaiting": counts["awaiting"],
             "yes": counts["yes"],
             "no": counts["no"],
-            "next": nxt,
+            "boxed": counts.get("boxed", 0),
+            "next": slim[0] if slim else None,
+            "frames": slim,
         }
 
     def download_model(self) -> tuple[bool, str]:
@@ -1326,6 +2082,21 @@ def _make_handler(state: PanelState):
                     self._send(200, data, "image/jpeg")
             elif path == "/live.mjpg":
                 self._stream_live()
+            elif path == "/liveframe.jpg":
+                # One frozen live frame (v1.6.0): the draw-the-
+                # box canvas for the live moment, and the Zones
+                # drawer's canvas. Serving it freezes the frame
+                # in PanelState with a freeze id, sent back as a
+                # header so a later save can prove it is filing
+                # the exact frame that was drawn on. 404 when
+                # there is no live frame — never a faked picture.
+                data, freeze_id = state.freeze_live_frame()
+                if data is None:
+                    self._send(404, b"no live frame yet", "text/plain")
+                else:
+                    self._send(200, data, "image/jpeg",
+                               extra_headers={
+                                   "X-Freeze-Id": str(freeze_id)})
             elif path.startswith("/snapshots/"):
                 data = state.snapshot_bytes(unquote(path[len("/snapshots/"):]))
                 if data is None:
@@ -1436,16 +2207,31 @@ def _make_handler(state: PanelState):
             form = self._read_form()
             if form is None or not self._token_ok(form):
                 return
-            # Two forms post here (v1.5.4): the settings form and
-            # the Teach-the-AI chooser's mini-form. Each is parsed
-            # scoped to its own fields, so neither can wipe the
-            # other's values — see PanelState.parse_settings_form.
-            if form.pop("_form", "") == "teach":
+            # Three forms post here (v1.5.4, +zones v1.6.0): the
+            # settings form, the Teach-the-AI chooser's mini-form,
+            # and the Zones drawer's form. Each is parsed scoped
+            # to its own fields, so none can wipe the others'
+            # values — see PanelState.parse_settings_form.
+            marker = form.pop("_form", "")
+            if marker == "teach":
                 submitted, error = state.parse_settings_form(
                     form, only={"model_path"})
-            else:
+            elif marker == "zones":
+                # The Zones drawer submits ONLY the three zone
+                # keys; everything else in the merged options —
+                # model_path included — survives untouched.
                 submitted, error = state.parse_settings_form(
-                    form, skip_absent={"model_path"})
+                    form, only={"basking_zone", "hide_zone", "feed_zone"})
+            else:
+                # The settings form renders neither model_path
+                # (the Teach chooser's field) nor the zone keys
+                # (the Zones drawer's — no zone numbers appear
+                # in the settings menus at all), so both are
+                # skipped when absent rather than fabricated.
+                submitted, error = state.parse_settings_form(
+                    form, skip_absent={
+                        "model_path", "basking_zone", "hide_zone",
+                        "feed_zone"})
             if error is not None:
                 self._send_json(400, {"ok": False, "message": error})
                 return
@@ -1479,48 +2265,98 @@ def _make_handler(state: PanelState):
             })
 
         def _answer(self):
-            """POST /answer (v1.5.4): one verdict on one frame.
+            """POST /answer (v1.5.4; three answers + three picture
+            sources since v1.6.0): one verdict on one picture.
 
             Token-guarded exactly like /settings. The body names
-            the frame by FILENAME (a basename that must resolve
-            inside the configured uncertain dir and exist there)
-            plus verdict yes|no; app/feedback.py does the filing
-            (copy + index, then the original is removed). 200
-            returns the updated lesson counts; a malformed name
-            or verdict is a 400; a well-formed name for a frame
-            that is not there is a 404. Nothing here touches
-            detection, presence, or the model — a verdict is a
-            training lesson, full stop.
+            the picture — source "uncertain" (the default) with
+            frame = a basename resolving inside the uncertain
+            dir; source "snapshot" with frame = a snapshot
+            basename the gallery lists; source "live" for the
+            live moment (the newest live frame, or the frozen
+            frame when a freeze_id is presented) — plus verdict
+            yes|no|boxed, and for boxed the drawn rectangle as
+            box=x1,y1,x2,y2 frame fractions. app/feedback.py
+            does the filing: uncertain frames are removed once
+            answered (never asked twice), snapshot lessons are
+            copies (the gallery keeps its picture), a "no"
+            gains an empty label file, a boxed lesson lands in
+            boxed/ with its YOLO label. 200 returns the updated
+            lesson counts; a malformed name, verdict or box is
+            a 400; a well-formed name for a picture that is not
+            there is a 404. Nothing here touches detection,
+            presence, or the model — a verdict is a training
+            lesson, full stop.
             """
             form = self._read_form()
             if form is None or not self._token_ok(form):
                 return
             verdict = str(form.get("verdict", "")).strip().lower()
-            if verdict not in feedback.VERDICTS:
+            if verdict not in feedback.VERDICTS \
+                    and verdict != feedback.BOXED_VERDICT:
                 self._send_json(
                     400, {"ok": False,
-                          "message": "verdict must be yes or no"})
+                          "message": "verdict must be yes, no or boxed"})
                 return
-            filename = str(form.get("frame", ""))
-            if not filename or filename in (".", "..") \
-                    or filename != os.path.basename(filename):
+            box = None
+            if verdict == feedback.BOXED_VERDICT:
+                try:
+                    box = [float(p) for p in
+                           str(form.get("box", "")).split(",")
+                           if p.strip() != ""]
+                    if len(box) != 4:
+                        raise ValueError("box needs 4 numbers")
+                except ValueError:
+                    self._send_json(
+                        400, {"ok": False, "message": "bad box"})
+                    return
+            source_kind = str(form.get("source", "uncertain")) \
+                .strip().lower()
+            if source_kind not in ("uncertain", "snapshot", "live"):
                 self._send_json(
-                    400, {"ok": False, "message": "bad frame name"})
-                return
-            if not state.uncertain_dir:
-                self._send_json(
-                    404, {"ok": False, "message": "frame not found"})
-                return
-            root = os.path.abspath(state.uncertain_dir)
-            frame_path = os.path.join(root, filename)
-            if os.path.dirname(os.path.abspath(frame_path)) != root \
-                    or not os.path.isfile(frame_path):
-                self._send_json(
-                    404, {"ok": False, "message": "frame not found"})
+                    400, {"ok": False, "message": "bad picture source"})
                 return
             try:
-                feedback.record_verdict(
-                    frame_path, verdict, state.feedback_root)
+                if source_kind == "live":
+                    self._answer_live(form, verdict, box)
+                    return
+                filename = str(form.get("frame", ""))
+                if not filename or filename in (".", "..") \
+                        or filename != os.path.basename(filename):
+                    self._send_json(
+                        400, {"ok": False, "message": "bad frame name"})
+                    return
+                if source_kind == "snapshot":
+                    if filename not in state._all_snapshots():
+                        self._send_json(
+                            404, {"ok": False,
+                                  "message": "frame not found"})
+                        return
+                    root = os.path.abspath(state.snapshot_dir)
+                    frame_path = os.path.join(root, filename)
+                    keep_source = True
+                else:
+                    if not state.uncertain_dir:
+                        self._send_json(
+                            404, {"ok": False,
+                                  "message": "frame not found"})
+                        return
+                    root = os.path.abspath(state.uncertain_dir)
+                    frame_path = os.path.join(root, filename)
+                    keep_source = False
+                if os.path.dirname(os.path.abspath(frame_path)) != root \
+                        or not os.path.isfile(frame_path):
+                    self._send_json(
+                        404, {"ok": False, "message": "frame not found"})
+                    return
+                if verdict == feedback.BOXED_VERDICT:
+                    feedback.record_boxed(
+                        frame_path, box, state.feedback_root,
+                        remove_source=not keep_source)
+                else:
+                    feedback.record_verdict(
+                        frame_path, verdict, state.feedback_root,
+                        remove_source=not keep_source)
             except ValueError as exc:
                 self._send_json(400, {"ok": False, "message": str(exc)})
                 return
@@ -1535,6 +2371,51 @@ def _make_handler(state: PanelState):
                     500, {"ok": False,
                           "message": "could not save that answer"})
                 return
+            self._answer_done()
+
+        def _answer_live(self, form, verdict, box):
+            """The live-moment branch of _answer: the picture is
+            a live frame. A boxed answer carrying a freeze_id
+            files THE frozen frame the owner drew on — a stale
+            freeze id is a 400, never a silent swap for a newer
+            frame; any other live answer files the live view's
+            newest frame. No live frame at all is a 404."""
+            data = None
+            freeze_id = form.get("freeze_id")
+            if verdict == feedback.BOXED_VERDICT and freeze_id:
+                data = state.frozen_live_frame(freeze_id)
+                if data is None:
+                    self._send_json(
+                        400, {"ok": False,
+                              "message": "that frozen frame is gone "
+                                         "— draw the box again"})
+                    return
+            if data is None:
+                data = state.live_frame_bytes()
+            if data is None:
+                self._send_json(
+                    404, {"ok": False, "message": "no live frame yet"})
+                return
+            filename = "live_" + time.strftime(
+                "%Y%m%d-%H%M%S", time.localtime()) + ".jpg"
+            try:
+                if verdict == feedback.BOXED_VERDICT:
+                    feedback.record_boxed_bytes(
+                        data, filename, box, state.feedback_root)
+                else:
+                    feedback.record_verdict_bytes(
+                        data, filename, verdict, state.feedback_root)
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "message": str(exc)})
+                return
+            except OSError:
+                self._send_json(
+                    500, {"ok": False,
+                          "message": "could not save that answer"})
+                return
+            self._answer_done()
+
+        def _answer_done(self):
             ask = state.ask_status()
             self._send_json(200, {
                 "ok": True,
@@ -1542,6 +2423,7 @@ def _make_handler(state: PanelState):
                 "awaiting": ask["awaiting"],
                 "yes": ask["yes"],
                 "no": ask["no"],
+                "boxed": ask["boxed"],
                 "ask": ask,
             })
 
@@ -1549,11 +2431,14 @@ def _make_handler(state: PanelState):
             self._send(code, json.dumps(payload).encode("utf-8"),
                        "application/json")
 
-        def _send(self, code, body: bytes, content_type: str):
+        def _send(self, code, body: bytes, content_type: str,
+                  extra_headers: dict | None = None):
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            for name, value in (extra_headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)

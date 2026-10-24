@@ -27,10 +27,34 @@ before anything lands) into the app's own share folder, plus
 its labelmap after the model verifies. No user-supplied URL,
 no other hosts, no other files.
 
+Fifth note (v1.6.0, the owner's explicit choice): NO new
+write at all. The Zones drawer rides the existing POST
+/settings endpoint as a scoped form (_form=zones: only the
+three zone keys, parsed exactly like the teach form's scope,
+validated and written by the same writer) — the settings
+endpoint's nature is unchanged. POST /answer gains a third
+verdict (boxed: the owner draws a rectangle and
+app/feedback.py files the picture under boxed/ with a YOLO
+label file) and two more picture sources (the latest
+snapshot — filed as a COPY, the snapshot itself is never
+removed — and a frozen live frame, filed from its bytes),
+but it files exactly where it always filed: the feedback
+folder, as training data only. A "no" now also drops an
+empty label file beside the picture. The write COUNT is
+unchanged: three token-guarded POSTs, no others.
+
 The panel now has exactly THREE token-guarded writes — POST
 /settings (this app's own options), POST /answer (a verdict
 on an uncertain frame), and POST /model/download (the pinned
-model) — and no others. Everything else stands: no published
+model) — and no others. v1.5.5 hotfix note (NOT a new write
+and no fence change): /api/status also carries the current
+form token, because the token dies at every app restart and a
+page left open across one otherwise loses every button. The
+token travels the same Ingress-authenticated channel as the
+page HTML that already embeds it, the page refreshes its
+token from each status tick, and the server still accepts
+ONLY the current token — an old boot's token 403s on all
+three writes exactly as before. Everything else stands: no published
 host ports, no other listening/server code anywhere in the
 app (app/feedback.py and app/model_download.py introduce no
 server code), neither the panel module nor the view-only
@@ -180,6 +204,15 @@ class TestPanelWriteSurface(unittest.TestCase):
         self.assertIn("1 heating_lamp", src)
         self.assertNotIn("https://", self.panel_src)
 
+    def test_zones_ride_the_settings_endpoint(self):
+        # v1.6.0: the Zones drawer is a scoped form on the
+        # existing /settings endpoint — no new POST target, no
+        # new endpoint string anywhere in the panel.
+        src = self.panel_src
+        self.assertIn('== "zones"', src)
+        self.assertIn('"basking_zone", "hide_zone", "feed_zone"', src)
+        self.assertNotIn("/zones", src.replace("zones_canvas", ""))
+
     def test_answer_files_verdicts_through_feedback_only(self):
         # The panel's verdict write goes through app/feedback.py
         # and nowhere else: webui calls its record_verdict, and
@@ -187,6 +220,11 @@ class TestPanelWriteSurface(unittest.TestCase):
         # file work with no detector, MQTT, HA, or server code.
         src = self.panel_src
         self.assertIn("record_verdict", src)
+        # v1.6.0: the drawn-box verdict and the frozen-live-frame
+        # lessons file through the same module, nowhere else.
+        self.assertIn("record_boxed", src)
+        self.assertIn("record_boxed_bytes", src)
+        self.assertIn("record_verdict_bytes", src)
         feedback_path = os.path.join(APP, "feedback.py")
         self.assertTrue(os.path.isfile(feedback_path))
         with open(feedback_path, encoding="utf-8") as fh:

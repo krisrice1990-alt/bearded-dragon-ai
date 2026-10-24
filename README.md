@@ -78,6 +78,36 @@ control edits this add-on's own settings (below). It shows:
   so and links to the add-on's page in Home Assistant to install
   it — an add-on cannot update itself, so the update itself is
   still done by Home Assistant.
+- A Teach the AI section (its own section, not part of
+  Settings). It opens with the live view — the live feed with
+  the AI's current candidate drawn on it as a box with a label
+  and confidence chip when it has one — and a "What to look
+  for" chooser for the model, including a one-tap download of
+  profile #1's model. Under the live picture, when the AI is
+  unsure about what it sees right now, it asks "Is this
+  Spike?": answer Yes, No, or "He's there — draw the box",
+  which freezes the frame and lets you drag a rectangle
+  around the animal. Pictures the AI was unsure about earlier
+  wait in a review strip ("Still to answer") under the live
+  card, and the latest snapshot can be asked about too.
+  Every answer is filed with its picture under
+  `/share/animal_detector/feedback/` as a lesson for the next
+  training — boxed answers with a YOLO label file holding
+  the box, "No" answers with an empty label file, so both
+  are training-ready. Answers never change the running
+  detector.
+- A Zones section (also its own section, not part of
+  Settings): the basking, hide and feed zones drawn as
+  labelled outlines on a frozen live frame — or the newest
+  snapshot when no live frame is available; the section says
+  which. Tap a zone's name and drag its new rectangle
+  instead of typing coordinates, then "Save zones" (which
+  sends only the three zone values through the same settings
+  save as everything else). The numeric zone fields are gone
+  from the Settings menus entirely — zones are only ever
+  drawn. The stored values are unchanged by this: an
+  existing calibration loads into the drawer exactly as it
+  was.
 
 The page never calls a Home Assistant service and never controls
 anything in the home; its settings form changes only this add-on's
@@ -151,11 +181,15 @@ python3 simulated_live_test.py --photo <a photo of your animal>
 - **One inbound surface**: the sidebar panel (above) is served
   through Home Assistant's authenticated Ingress — reachable only
   by a user already logged in to Home Assistant, with no port
-  published on the host or network. Since 1.5.2 its one write is
-  a settings form for this add-on's own options, guarded by a
-  per-boot form token and validated before anything is written;
-  it holds no other control and cannot touch anything else in the
-  home. It can be turned off with the `panel_enabled` option.
+  published on the host or network. Its writes are exactly three,
+  all guarded by a per-boot form token: a settings form for this
+  add-on's own options (the drawn Zones save rides that same
+  form), verdicts on pictures in the Teach the AI section —
+  filed only as training lessons in the feedback folder — and
+  a one-tap download of the one pinned, fingerprint-verified
+  profile-#1 model. It holds no other control and cannot touch
+  anything else in the home. It can be turned off with the
+  `panel_enabled` option.
   Everything else is outbound only: frames in via the
   Supervisor-authenticated camera proxy; presence out via MQTT.
 - **Authenticated everywhere**: Supervisor token for the HA API;
