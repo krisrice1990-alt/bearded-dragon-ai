@@ -1,0 +1,6 @@
+# NEVER commit the signing keystore or build outputs.
+*.keystore
+build/
+*.apk
+.gradle/
+local.properties
