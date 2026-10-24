@@ -82,9 +82,12 @@ python3 simulated_live_test.py --photo <a photo of your animal>
 
 ## Profile #1 — bearded dragon (included model)
 
-`examples/profile_01_bearded_dragon/model/bearded_dragon.onnx` is the
-v1 model (YOLOv8n, 100 epochs at 320px): precision 0.84, recall 0.77,
-mAP50 0.81. SHA-256:
+The v1 model (YOLOv8n, 100 epochs at 320px — precision 0.84,
+recall 0.77, mAP50 0.81) is the `bearded_dragon.onnx` asset on the
+[v1.0.0 release](https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/tag/v1.0.0);
+in a local checkout it belongs at
+`examples/profile_01_bearded_dragon/model/bearded_dragon.onnx`.
+SHA-256:
 `147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688e58700d71d6d`.
 
 Verified results on the build machine: 0.698 confidence on the
