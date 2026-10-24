@@ -10,16 +10,26 @@ module exists, in the narrowest shape that delivers it:
   already be logged in to Home Assistant). The server binds the
   container interface because the Supervisor proxy connects to the
   container directly; nothing is exposed on the network.
-- Read-only, with ONE owner-approved exception (v1.5.2). The page
-  shows what the detector sees and has seen: the latest frame,
-  presence per class, the event list, saved snapshots, and health
-  counters. The single write it accepts is the settings form:
-  POST /settings, and only with the per-boot form token the page
-  itself was served with (anything else, any verb, gets 403/405).
-  The handler passes the parsed form to ONE callback the caller
-  supplies, which saves this add-on's OWN options through the
-  Supervisor (app/selfconfig.py) — nothing else can be written,
-  and detection-only toward the home is unchanged.
+- Read-only, with owner-approved exceptions (v1.5.2, amended
+  v1.5.4). The page shows what the detector sees and has seen:
+  the latest frame, presence per class, the event list, saved
+  snapshots, and health counters. The writes it accepts are
+  exactly THREE, all fenced by the per-boot form token the page
+  itself was served with (anything else, any verb, gets 403/405):
+  POST /settings — the settings form, whose parsed values go to
+  ONE callback the caller supplies, which saves this add-on's
+  OWN options through the Supervisor (app/selfconfig.py);
+  POST /answer — one Yes/No verdict on one uncertain frame,
+  filed with its picture as a training lesson by
+  app/feedback.py, which also removes the answered frame from
+  the uncertain dir so it is never asked twice; and
+  POST /model/download — fetch the pinned profile-#1 model
+  (app/model_download.py: one fixed GitHub-release URL,
+  SHA-256-verified before it lands, into the app's own share
+  folder — no user-supplied URL or filename, ever). Verdicts
+  are TRAINING DATA ONLY: they never reach detection, presence,
+  or the running model. Nothing else can be written, and
+  detection-only toward the home is unchanged.
 - No other path to action. Beyond that callback the handler is
   handed a PanelState (plain data the worker updates each cycle)
   and nothing else: no API client, no publisher, no config object.
@@ -41,28 +51,64 @@ module exists, in the narrowest shape that delivers it:
   the real Update button lives. An add-on cannot update itself —
   the Supervisor blocks it — so the panel never tries; the banner
   is a signpost, not an installer.
-- Grouped settings menus (v1.5.3). The settings form's fields are
-  grouped into collapsible menus purely for presentation: one
-  form, one Save button, pure client-side show/hide, and the
-  save flow, token, validation and Supervisor write are exactly
-  as in v1.5.2.
-- "What to look for" chooser (v1.5.3). In its own settings
-  menu, "Teach the AI" (Part C — the owner's dedicated spot for
-  teaching the app, not buried in a paths menu), model_path is
-  a dropdown of the model files actually present in the app's
-  model folder (PanelState's model_dir, scanned display-only
-  by _scan_model_files: *.onnx / *.ncnn.param in the folder
-  and one level of subfolders), plus "None — motion only";
-  with no files present the raw text field stays as a fallback
-  and the menu says plainly that there are none. Under it,
-  read-only plain-words status: the running app's real detector
-  mode and the class names read from the configured model's
-  labelmap (_model_class_names — explicit labelmap_path or
-  derived from the model path; unreadable means "class names
-  unavailable", never a guess). The "AI model" menu below it
-  keeps only the advanced model_sha256 / labelmap_path text
-  fields. The scan and the labelmap read write nothing; the
-  only write remains POST /settings.
+- Grouped settings menus (v1.5.3; nine menus since v1.5.4).
+  The settings form's fields are grouped into collapsible
+  menus purely for presentation: one form, one Save button,
+  pure client-side show/hide, and the save flow, token,
+  validation and Supervisor write are exactly as in v1.5.2.
+- "Teach the AI" spot (v1.5.3 as a settings menu; since
+  v1.5.4 its OWN section at the bottom of the page, on the
+  owner's placement ruling — not inside the settings menus
+  and not inside the settings form). It holds two things:
+  the "What to look for" chooser and the ask spot (below).
+  The chooser renders model_path as a dropdown of the model
+  files actually present in the app's model folder
+  (PanelState's model_dir, scanned display-only by
+  _scan_model_files: *.onnx / *.ncnn.param in the folder and
+  one level of subfolders), plus "None — motion only"; with
+  no files present the raw text field stays as a fallback and
+  the spot says plainly that there are none. Under it,
+  read-only plain-words status: the running app's real
+  detector mode and the class names read from the configured
+  model's labelmap (_model_class_names — explicit
+  labelmap_path or derived from the model path; unreadable
+  means "class names unavailable", never a guess). The
+  chooser is its own mini-form posting to the same
+  POST /settings with a scope marker: the handler then parses
+  ONLY model_path, and a settings-form save skips model_path
+  when it is absent — neither form can wipe the other's
+  values (the parser's fabricate-a-value-for-a-missing-field
+  behaviour is exactly what the markers fence off). The
+  "AI model" settings menu keeps only the advanced
+  model_sha256 / labelmap_path text fields. The scan and the
+  labelmap read write nothing.
+- Ask spot (v1.5.4). In the same bottom "Teach the AI"
+  section, a card titled "Is this Spike?" shows the newest
+  unanswered uncertain frame (app/feedback.py over the
+  collector's dir): its picture, its time, the confidence the
+  AI had, and Yes/No buttons, with the lesson counts beneath.
+  The picture is served at /uncertain/<name> under the same
+  traversal discipline as snapshots (basename only, resolved
+  inside the uncertain dir, 404 otherwise). Answers post to
+  POST /answer under the same per-boot form token as
+  /settings; app/feedback.py files them as training lessons.
+  Honest empty states: no unanswered frames says so, and with
+  AI detection off the card says the ask spot needs it on —
+  the page never fakes a question. The card is rebuilt only
+  when the frame it shows changes, so the 3-second refresh
+  cannot yank a picture mid-answer.
+- Model download (v1.5.4). When the model folder holds no
+  model files, the Teach the AI spot offers one button —
+  "Download Spike's model" — instead of asking the owner to
+  copy files by hand. It posts to POST /model/download under
+  the same form token; the caller-supplied downloader
+  (app/model_download.py) fetches the pinned release file,
+  verifies its SHA-256, and only then does the model (and its
+  labelmap) land in the share folder. The 200 response carries
+  the refreshed model-file list and the page rebuilds the spot
+  so the chooser appears with the model in it, no manual
+  reload. Failures return one honest message for the page;
+  the specific reason is logged server-side only.
 - Standard library only; no new dependencies.
 
 PanelState is updated by the worker in main.py; PanelServer runs it
@@ -84,6 +130,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+import feedback
 from sysstats import SysStats
 
 log = logging.getLogger("animal_detector.panel")
@@ -324,6 +371,23 @@ _PAGE_HTML = r"""
         font-weight: 700; font-size: 14px; cursor: pointer; }
   #savemsg { margin-top: 10px; font-size: 13.5px; }
   #savemsg.ok { color: var(--mint); } #savemsg.err { color: #f0a3a3; }
+  #teachmsg, #askmsg, #dlmsg { margin-top: 10px; font-size: 13.5px; }
+  #teachmsg.ok, #askmsg.ok, #dlmsg.ok { color: var(--mint); }
+  #teachmsg.err, #askmsg.err, #dlmsg.err { color: #f0a3a3; }
+  .askspot { border-top: 1px solid #1d2a21; margin-top: 14px;
+        padding-top: 12px; }
+  .asktitle { font-size: 17px; font-weight: 700; margin: 2px 0 8px; }
+  .askimg { width: 100%; display: block; border-radius: 12px;
+        border: 1px solid var(--line); }
+  .askmeta { color: var(--dim); font-size: 12.5px; margin-top: 7px; }
+  .askbtns { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+  .askbtn { padding: 10px 18px; border-radius: 999px; cursor: pointer;
+        border: 1px solid #2b4636; background: #1d2f24;
+        color: var(--mint); font-weight: 700; font-size: 14px;
+        font-family: inherit; }
+  .askbtn.no { background: #2a2118; color: var(--amber);
+        border-color: #57471f; }
+  .askcounts { color: var(--dim); font-size: 13px; margin-top: 12px; }
   .foot { color: #6f8577; font-size: 12.5px; margin-top: 22px; line-height: 1.5; }
 </style>
 </head>
@@ -359,18 +423,27 @@ _PAGE_HTML = r"""
     <div id="savemsg"></div>
   </div>
 
-  <p class="foot">This page shows what the detector sees, and its one
-    control edits ONLY this app's own settings (saved through Home
-    Assistant and applied when the app restarts). Detection only toward
-    your home — it never controls lights, heating, or anything else.
-    Frames the detector is unsure about are saved for labeling — that is
-    how it learns your animal. Password-type settings are never
-    displayed, only whether they are set; leave one blank to keep it.</p>
+  <h2>Teach the AI</h2>
+  <div class="panelbox">
+    <div id="teach"><span class="sub">…</span></div>
+    <div class="askspot" id="askspot"></div>
+  </div>
+
+  <p class="foot">This page shows what the detector sees. Its controls
+    do two things only: edit this app's own settings (saved through
+    Home Assistant and applied when the app restarts), and save your
+    Yes/No answers in the Teach the AI spot — with the picture, as
+    lessons for the next training. Answers never change the running
+    detector. Detection only toward your home — it never controls
+    lights, heating, or anything else. Password-type settings are
+    never displayed, only whether they are set; leave one blank to
+    keep it.</p>
 </div>
 <script>
 const $ = id => document.getElementById(id);
 const FORM_TOKEN = "__PANEL_TOKEN__";
 let lastSnaps = "", lastFrameAt = "", formBuilt = false;
+let teachBuilt = false, askKey = "";
 function esc(s){ const d = document.createElement("div");
   d.textContent = String(s); return d.innerHTML; }
 function fmtTime(iso){ return iso ? new Date(iso).toLocaleString() : "—"; }
@@ -482,12 +555,13 @@ function render(s){
     '<div class="tile"><div class="k">' + esc(t[0]) + '</div>' +
     '<div class="v ' + t[2] + '">' + esc(t[1]) + '</div></div>').join("");
   renderSettings(s);
+  renderTeach(s);
+  renderAsk(s);
 }
 const SETTINGS_GROUPS = [
   {title: "Camera & scanning", keys: ["camera_entity", "scan_interval", "analysis_width"]},
   {title: "Detection", keys: ["motion_threshold", "min_blob_area", "confidence_threshold", "moving_motion_threshold"]},
   {title: "Zones & behaviour", keys: ["basking_zone", "hide_zone", "feed_zone", "basking_settle_seconds", "hide_timeout_minutes", "activity_enabled", "activity_gap_seconds"]},
-  {title: "Teach the AI", keys: ["model_path"]},
   {title: "AI model", keys: ["model_sha256", "labelmap_path"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Live view & panel", keys: ["panel_enabled", "live_stream_url"]},
@@ -495,6 +569,96 @@ const SETTINGS_GROUPS = [
   {title: "Notifications", keys: ["notify_service", "notify_events"]},
   {title: "System", keys: ["log_level"]},
 ];
+function fieldHtmlFor(f, st){
+  const label = k => k.replace(/_/g, " ");
+  const k = f.key, v = st[k];
+  if (f.kind === "bool"){
+    return '<div class="field check"><input type="checkbox" id="f_' + k +
+      '" name="' + k + '"' + (v ? " checked" : "") + '><label for="f_' + k +
+      '">' + esc(label(k)) + '</label></div>';
+  } else if (f.kind === "password"){
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><input type="password" id="f_' + k + '" name="' + k +
+      '" autocomplete="new-password" placeholder="' +
+      (v === "set" ? "saved" : "not set") + '">' +
+      '<div class="hint">' + (v === "set" ? "Saved. " : "") +
+      'Leave blank to keep the current value.</div></div>';
+  } else if (f.kind === "log_level"){
+    const opts = (f.choices || []).map(c =>
+      '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") +
+      '>' + esc(c) + '</option>').join("");
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><select id="f_' + k + '" name="' + k + '">' + opts +
+      '</select></div>';
+  } else if (f.kind === "int" || f.kind === "float" || f.kind === "port"){
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><input type="number" step="' + (f.kind === "float" ? "any" : "1") +
+      '" id="f_' + k + '" name="' + k + '" value="' +
+      esc(v === null || v === undefined ? "" : v) + '"></div>';
+  } else if (f.kind === "zone"){
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
+      esc(Array.isArray(v) ? v.join(",") : "") + '">' +
+      '<div class="hint">x1,y1,x2,y2 — fractions of the frame, 0 to 1.</div></div>';
+  } else if (f.kind === "strlist"){
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
+      esc(Array.isArray(v) ? v.join(", ") : "") + '">' +
+      '<div class="hint">Comma-separated list.</div></div>';
+  } else {
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
+      esc(v === null || v === undefined ? "" : v) + '"></div>';
+  }
+}
+// "What to look for" chooser (v1.5.3; in the bottom "Teach the
+// AI" spot since v1.5.4): model_path as a dropdown of the model
+// files actually in the app's folder, or the plain text field as
+// fallback when there are none, plus the read-only AI status
+// lines. It renders inside the teach spot's own mini-form and
+// posts as model_path through the same POST /settings — no new
+// endpoint, no new write path.
+function modelChooserHtml(s, st, byKey){
+  const ai = s.ai_status || {};
+  const files = Array.isArray(s.model_files) ? s.model_files : [];
+  const current = st["model_path"] || "";
+  const statusLines =
+    '<div class="hint">AI detection: ' +
+    (ai.ai_on ? "ON — model" : "OFF — motion only") + '</div>' +
+    '<div class="hint">Looking for: ' +
+    (ai.classes && ai.classes.length
+      ? esc(ai.classes.join(", ")) : "class names unavailable") +
+    '</div>';
+  if (!files.length){
+    const fmp = byKey["model_path"];
+    return (fmp ? fieldHtmlFor(fmp, st) : "") +
+      '<div class="hint">No model files in the app folder yet — the AI has nothing to look for.</div>' +
+      (s.model_download_available
+        ? '<button type="button" class="savebtn" id="modeldownload">' +
+          'Download Spike\'s model</button><div id="dlmsg"></div>'
+        : "") +
+      statusLines;
+  }
+  const opts = ['<option value=""' + (current ? "" : " selected") +
+    '>None — motion only</option>'];
+  let matched = false;
+  for (const mf of files){
+    const sel = mf.path === current;
+    if (sel) matched = true;
+    opts.push('<option value="' + esc(mf.path) + '"' +
+      (sel ? " selected" : "") + '>' + esc(mf.name) + '</option>');
+  }
+  if (current && !matched){
+    // The saved model lives outside the scanned folder: keep it
+    // selectable so saving never silently drops it.
+    opts.push('<option value="' + esc(current) + '" selected>' +
+      esc(String(current).split("/").pop()) + ' (current)</option>');
+  }
+  return '<div class="field"><label for="f_model_path">' +
+    'What to look for</label>' +
+    '<select id="f_model_path" name="model_path">' + opts.join("") +
+    '</select>' + statusLines + '</div>';
+}
 function renderSettings(s){
   const st = s.settings || {};
   const form = s.settings_form || {};
@@ -510,96 +674,20 @@ function renderSettings(s){
   }
   if (formBuilt) return;  // never rebuild under the user's edits
   formBuilt = true;
-  const label = k => k.replace(/_/g, " ");
-  const cur = k => st[k];
-  const fieldHtml = f => {
-    const k = f.key, v = cur(k);
-    if (f.kind === "bool"){
-      return '<div class="field check"><input type="checkbox" id="f_' + k +
-        '" name="' + k + '"' + (v ? " checked" : "") + '><label for="f_' + k +
-        '">' + esc(label(k)) + '</label></div>';
-    } else if (f.kind === "password"){
-      return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
-        '</label><input type="password" id="f_' + k + '" name="' + k +
-        '" autocomplete="new-password" placeholder="' +
-        (v === "set" ? "saved" : "not set") + '">' +
-        '<div class="hint">' + (v === "set" ? "Saved. " : "") +
-        'Leave blank to keep the current value.</div></div>';
-    } else if (f.kind === "log_level"){
-      const opts = (f.choices || []).map(c =>
-        '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") +
-        '>' + esc(c) + '</option>').join("");
-      return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
-        '</label><select id="f_' + k + '" name="' + k + '">' + opts +
-        '</select></div>';
-    } else if (f.kind === "int" || f.kind === "float" || f.kind === "port"){
-      return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
-        '</label><input type="number" step="' + (f.kind === "float" ? "any" : "1") +
-        '" id="f_' + k + '" name="' + k + '" value="' +
-        esc(v === null || v === undefined ? "" : v) + '"></div>';
-    } else if (f.kind === "zone"){
-      return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
-        '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
-        esc(Array.isArray(v) ? v.join(",") : "") + '">' +
-        '<div class="hint">x1,y1,x2,y2 — fractions of the frame, 0 to 1.</div></div>';
-    } else if (f.kind === "strlist"){
-      return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
-        '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
-        esc(Array.isArray(v) ? v.join(", ") : "") + '">' +
-        '<div class="hint">Comma-separated list.</div></div>';
-    } else {
-      return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
-        '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
-        esc(v === null || v === undefined ? "" : v) + '"></div>';
-    }
-  };
+  const fieldHtml = f => fieldHtmlFor(f, st);
   const byKey = {};
   for (const f of form.fields) byKey[f.key] = f;
   const rendered = new Set();
-  // "What to look for" chooser (v1.5.3), the whole body of the
-  // "Teach the AI" menu: model_path as a dropdown of the model
-  // files actually in the app's folder, or the plain text field
-  // as fallback when there are none. Either way it posts as
-  // model_path through the same save flow — no new endpoint, no
-  // new write path.
-  const modelChooserHtml = () => {
-    const ai = s.ai_status || {};
-    const files = Array.isArray(s.model_files) ? s.model_files : [];
-    const current = cur("model_path") || "";
-    const statusLines =
-      '<div class="hint">AI detection: ' +
-      (ai.ai_on ? "ON — model" : "OFF — motion only") + '</div>' +
-      '<div class="hint">Looking for: ' +
-      (ai.classes && ai.classes.length
-        ? esc(ai.classes.join(", ")) : "class names unavailable") +
-      '</div>';
-    if (!files.length){
-      const fmp = byKey["model_path"];
-      return (fmp ? fieldHtml(fmp) : "") +
-        '<div class="hint">No model files in the app folder yet — the AI has nothing to look for.</div>' +
-        statusLines;
-    }
-    const opts = ['<option value=""' + (current ? "" : " selected") +
-      '>None — motion only</option>'];
-    let matched = false;
-    for (const mf of files){
-      const sel = mf.path === current;
-      if (sel) matched = true;
-      opts.push('<option value="' + esc(mf.path) + '"' +
-        (sel ? " selected" : "") + '>' + esc(mf.name) + '</option>');
-    }
-    if (current && !matched){
-      // The saved model lives outside the scanned folder: keep it
-      // selectable so saving never silently drops it.
-      opts.push('<option value="' + esc(current) + '" selected>' +
-        esc(String(current).split("/").pop()) + ' (current)</option>');
-    }
-    return '<div class="field"><label for="f_model_path">' +
-      'What to look for</label>' +
-      '<select id="f_model_path" name="model_path">' + opts.join("") +
-      '</select>' + statusLines + '</div>';
-  };
-  const parts = ['<form id="settingsform">'];
+  // model_path is NOT a settings-menu field: since v1.5.4 it
+  // renders once in the "Teach the AI" spot at the bottom of
+  // the page (renderTeach) and saves through its own
+  // mini-form. Marking it rendered here keeps it out of the
+  // leftover "Other" menu, and the save handler skips it when
+  // a settings post does not carry it — a settings save can
+  // never clear the chooser's value.
+  if (byKey["model_path"]) rendered.add("model_path");
+  const parts = ['<form id="settingsform">',
+    '<input type="hidden" name="_form" value="settings">'];
   SETTINGS_GROUPS.forEach((group, gi) => {
     const groupFields = group.keys.map(k => byKey[k]).filter(Boolean);
     if (!groupFields.length) return;
@@ -611,17 +699,11 @@ function renderSettings(s){
       '<span class="chev" aria-hidden="true">' + (open ? "▾" : "▸") + '</span></button>');
     parts.push('<div class="menu-body" data-menu-body="' + esc(group.title) + '"' +
       (open ? "" : " hidden") + '>');
-    if (group.title === "Teach the AI"){
-      // The chooser IS this menu (it renders model_path plus the
-      // read-only AI status lines) — its own spot on the page.
-      if (byKey["model_path"]){
-        rendered.add("model_path");
-        parts.push(modelChooserHtml());
-      }
-    } else if (group.title === "AI model"){
+    if (group.title === "AI model"){
       // Advanced fields only: model_sha256 / labelmap_path.
-      // model_path itself lives in "Teach the AI" above, so it
-      // still renders exactly once across the page.
+      // model_path itself lives in the "Teach the AI" spot at
+      // the bottom of the page, so it still renders exactly
+      // once across the page.
       let advancedShown = false;
       for (const f of groupFields){
         if (!advancedShown){
@@ -675,6 +757,174 @@ function renderSettings(s){
     }
   });
 }
+// "Teach the AI" spot (v1.5.4): its own section at the bottom
+// of the page — the owner's placement ruling — NOT a settings
+// menu and NOT inside the settings form. It holds the "What to
+// look for" chooser as its own mini-form (marked _form=teach so
+// the server parses ONLY model_path out of its post; a chooser
+// save can never touch another setting) plus the ask spot
+// (renderAsk, a sibling div). Built once, like the settings
+// form, so the 3-second refresh never rebuilds it under the
+// user; the ask card below it manages its own rebuild rule.
+function renderTeach(s){
+  if (teachBuilt) return;
+  const st = s.settings || {};
+  const form = s.settings_form || {};
+  teachBuilt = true;
+  if (form.enabled && form.fields && form.fields.length){
+    const byKey = {};
+    for (const f of form.fields) byKey[f.key] = f;
+    $("teach").innerHTML =
+      '<form id="teachform">' + modelChooserHtml(s, st, byKey) +
+      '<input type="hidden" name="token" value="' + esc(FORM_TOKEN) + '">' +
+      '<input type="hidden" name="_form" value="teach">' +
+      '<button type="submit" class="savebtn">Save choice</button></form>' +
+      '<div id="teachmsg"></div>';
+    $("teachform").addEventListener("submit", async ev => {
+      ev.preventDefault();
+      const msg = $("teachmsg");
+      msg.className = ""; msg.textContent = "Saving…";
+      try {
+        const r = await fetch("settings", {method: "POST",
+          body: new URLSearchParams(new FormData(ev.target))});
+        const out = await r.json();
+        msg.className = out.ok ? "ok" : "err";
+        msg.textContent = out.message || (out.ok ? "Saved." : "Save failed.");
+      } catch (e) {
+        msg.className = "err"; msg.textContent = "Save failed: " + e;
+      }
+    });
+    // One-tap model download (v1.5.4): present only when the
+    // chooser found no model files and a downloader is wired.
+    // On success the spot is rebuilt so the chooser appears
+    // with the downloaded model in it — no manual reload.
+    const dl = $("modeldownload");
+    if (dl) dl.addEventListener("click", async () => {
+      const msg = $("dlmsg");
+      dl.disabled = true;
+      if (msg){ msg.className = ""; msg.textContent = "Downloading Spike's model…"; }
+      try {
+        const r = await fetch("model/download", {method: "POST",
+          body: new URLSearchParams({token: FORM_TOKEN})});
+        const out = await r.json();
+        if (out.ok){
+          teachBuilt = false;  // rebuild: the chooser takes over
+          tick();
+        } else {
+          if (msg){
+            msg.className = "err";
+            msg.textContent = out.message ||
+              "Download didn't finish — check the box's internet and try again.";
+          }
+          dl.disabled = false;
+        }
+      } catch (e) {
+        if (msg){
+          msg.className = "err";
+          msg.textContent = "Download didn't finish — check the box's internet and try again.";
+        }
+        dl.disabled = false;
+      }
+    });
+  } else {
+    // No save callback (read-only deployments): the spot still
+    // says, in plain words, what the AI is set to look for.
+    const ai = s.ai_status || {};
+    const current = st.model_path || "";
+    $("teach").innerHTML =
+      '<div class="field"><label>What to look for</label><div>' +
+      (current ? esc(String(current).split("/").pop())
+               : "None — motion only") + '</div></div>' +
+      '<div class="hint">AI detection: ' +
+      (ai.ai_on ? "ON — model" : "OFF — motion only") + '</div>' +
+      '<div class="hint">Looking for: ' +
+      (ai.classes && ai.classes.length
+        ? esc(ai.classes.join(", ")) : "class names unavailable") +
+      '</div>';
+  }
+}
+// Ask spot (v1.5.4): "Is this Spike?" — the newest unanswered
+// uncertain frame, its time and the confidence the AI had, and
+// Yes/No buttons. Rebuilt ONLY when what it shows changes
+// (askKey): the 3-second refresh must not yank a picture
+// mid-answer, so while the same frame is up only the counts
+// line is refreshed in place.
+function renderAsk(s){
+  const ask = s.ask || {awaiting: 0, yes: 0, no: 0, next: null};
+  const ai = s.ai_status || {};
+  const countsText = "Waiting to ask: " + ask.awaiting +
+    " · Lessons saved: " + ask.yes + " yes, " + ask.no + " no";
+  let key, html;
+  if (!ai.ai_on){
+    key = "off";
+    html = '<div class="asktitle">Is this Spike?</div>' +
+      '<div class="sub">The ask spot needs AI detection on. Right ' +
+      'now the AI is off (motion only), so it never gets unsure ' +
+      'about a picture. Pick a model above and, once the AI is ' +
+      'running, the pictures it is not sure about will show up ' +
+      'here.</div>' +
+      '<div class="askcounts">' + esc(countsText) + '</div>';
+  } else if (ask.next){
+    key = "ask:" + ask.next.filename;
+    const meta = [];
+    if (ask.next.timestamp) meta.push(fmtTime(ask.next.timestamp));
+    if (ask.next.confidence !== null && ask.next.confidence !== undefined)
+      meta.push("the AI was " + Math.round(ask.next.confidence * 100) +
+                "% sure — not sure enough");
+    html = '<div class="asktitle">Is this Spike?</div>' +
+      '<img class="askimg" src="uncertain/' +
+      encodeURIComponent(ask.next.filename) +
+      '" alt="A picture the AI is not sure about">' +
+      (meta.length ? '<div class="askmeta">' + esc(meta.join(" · ")) +
+                     '</div>' : "") +
+      '<div class="askbtns">' +
+      '<button type="button" class="askbtn" id="askyes">' +
+      'Yes — that\'s Spike</button>' +
+      '<button type="button" class="askbtn no" id="askno">No</button>' +
+      '</div><div id="askmsg"></div>' +
+      '<div class="askcounts">' + esc(countsText) + '</div>';
+  } else {
+    key = "empty";
+    html = '<div class="asktitle">Is this Spike?</div>' +
+      '<div class="sub">Nothing to ask right now — when the AI ' +
+      'isn\'t sure about a picture, it will show up here.</div>' +
+      '<div class="askcounts">' + esc(countsText) + '</div>';
+  }
+  if (key !== askKey){
+    askKey = key;
+    $("askspot").innerHTML = html;
+    const yes = $("askyes"), no = $("askno");
+    if (yes && ask.next)
+      yes.addEventListener("click", () => answerAsk(ask.next.filename, "yes"));
+    if (no && ask.next)
+      no.addEventListener("click", () => answerAsk(ask.next.filename, "no"));
+  } else {
+    const box = $("askspot").querySelector(".askcounts");
+    if (box) box.textContent = countsText;
+  }
+}
+async function answerAsk(filename, verdict){
+  const msg = $("askmsg");
+  if (msg){ msg.className = ""; msg.textContent = "Saving…"; }
+  try {
+    const r = await fetch("answer", {method: "POST",
+      body: new URLSearchParams(
+        {token: FORM_TOKEN, frame: filename, verdict: verdict})});
+    const out = await r.json();
+    if (out.ok){
+      if (msg){
+        msg.className = "ok";
+        msg.textContent = "Saved — that's a lesson for the next training.";
+      }
+      tick();  // pull the next question (or the empty state) now
+    } else if (msg){
+      msg.className = "err";
+      msg.textContent = out.message || "Could not save that answer.";
+    }
+  } catch (e) {
+    if (msg){ msg.className = "err"; msg.textContent = "Could not save that answer: " + e; }
+  }
+}
 async function tick(){
   try {
     const r = await fetch("api/status", {cache: "no-store"});
@@ -695,12 +945,23 @@ class PanelState:
     def __init__(self, camera_entity: str, mode: str, snapshot_dir: str,
                  uncertain_dir: str = "", settings: dict | None = None,
                  sampler=None, settings_fields: list | None = None,
-                 on_save=None, update_checker=None, model_dir: str = ""):
+                 on_save=None, update_checker=None, model_dir: str = "",
+                 feedback_root: str = "", model_downloader=None):
         # "What to look for" chooser (v1.5.3): the folder the panel
         # scans, display-only, for model files the owner can pick
         # as model_path (main.py passes /share/animal_detector).
         # Empty means no scan — the chooser then offers no files.
         self._model_dir = model_dir or ""
+        # Ask spot (v1.5.4): where app/feedback.py files the
+        # owner's Yes/No verdicts as training lessons. main.py
+        # passes the configured feedback_root; the default is
+        # feedback.py's own live default.
+        self.feedback_root = feedback_root or feedback.DEFAULT_FEEDBACK_ROOT
+        # Model download (v1.5.4): the caller-supplied downloader
+        # (app/model_download.ModelDownloader) behind the Teach
+        # spot's "Download Spike's model" button. None means the
+        # button is not offered and POST /model/download refuses.
+        self._model_downloader = model_downloader
         self.camera_entity = camera_entity
         self.mode = mode
         self.snapshot_dir = snapshot_dir
@@ -768,7 +1029,8 @@ class PanelState:
         with self._lock:
             self._meta.update(kw)
 
-    def parse_settings_form(self, form: dict) -> tuple[dict | None, str | None]:
+    def parse_settings_form(self, form: dict, *, only=None,
+                            skip_absent=None) -> tuple[dict | None, str | None]:
         """Convert a flat submitted form (key -> string) to typed
         option values using the field descriptors.
 
@@ -776,11 +1038,32 @@ class PanelState:
         pass through as strings — "" means "keep current" and is
         resolved by the writer, never here. A value that cannot be
         parsed is an error, and nothing is saved.
+
+        Scoping (v1.5.4, the two-form fence): by default a field
+        ABSENT from the form is parsed anyway, from a fabricated
+        empty value — the behaviour the single full settings form
+        has always relied on. That is a trap once a second form
+        exists: the Teach-the-AI mini-form carries only
+        model_path, and the settings form no longer renders
+        model_path at all, so an unscoped parse would fabricate
+        values for the other form's fields and the writer would
+        save those fabrications over the real values. So:
+
+        - ``only``: parse exactly these keys (the teach post —
+          the writer then merges just model_path over the current
+          options and every other value survives untouched);
+        - ``skip_absent``: for these keys, absence means "not
+          this form's field — leave it out entirely" instead of
+          fabricating (the settings post and model_path).
         """
         submitted: dict = {}
         for field in self._settings_fields:
             key, kind = field["key"], field["kind"]
+            if only is not None and key not in only:
+                continue
             raw = form.get(key)
+            if raw is None and skip_absent and key in skip_absent:
+                continue
             try:
                 if kind == "bool":
                     submitted[key] = raw is not None and str(raw).lower() \
@@ -873,6 +1156,7 @@ class PanelState:
         base["snapshots"] = all_snaps[:24]
         base["snapshot_count"] = len(all_snaps)
         base["uncertain_waiting"] = self._uncertain_count()
+        base["ask"] = self.ask_status()
         base["settings"] = dict(self._settings)
         base["settings_form"] = {
             "enabled": self._on_save is not None,
@@ -886,6 +1170,7 @@ class PanelState:
         # that cannot be read are None ("unavailable" on the page),
         # never guessed.
         base["model_files"] = _scan_model_files(self._model_dir)
+        base["model_download_available"] = self._model_downloader is not None
         _model_path = str(self._settings.get("model_path") or "").strip()
         _labelmap_path = str(
             self._settings.get("labelmap_path") or "").strip()
@@ -935,6 +1220,73 @@ class PanelState:
             return 0
         return len(glob.glob(os.path.join(self.uncertain_dir, "uncertain_*.jpg")))
 
+    def ask_status(self) -> dict:
+        """The ask spot's data (v1.5.4): lesson counts plus the
+        newest unanswered frame, from app/feedback.py.
+
+        {"awaiting", "yes", "no", "next"} where next is
+        {"filename", "timestamp", "confidence"} for the frame the
+        card asks about, or None when there is nothing to ask.
+        feedback.py reports only metadata the collector actually
+        recorded (timestamp/confidence parsed from the filename,
+        None when unparseable) — nothing is invented here either.
+        A feedback failure must never break the panel's status,
+        so any error degrades to all-zeros with next None.
+        """
+        try:
+            counts = feedback.summary(self.feedback_root, self.uncertain_dir)
+            frames = feedback.list_unanswered(self.uncertain_dir)
+        except Exception:  # the ask spot is an extra, never a fault
+            return {"awaiting": 0, "yes": 0, "no": 0, "next": None}
+        nxt = None
+        if frames:
+            first = frames[0]
+            nxt = {
+                "filename": first["filename"],
+                "timestamp": first["timestamp"],
+                "confidence": first["confidence"],
+            }
+        return {
+            "awaiting": counts["awaiting"],
+            "yes": counts["yes"],
+            "no": counts["no"],
+            "next": nxt,
+        }
+
+    def download_model(self) -> tuple[bool, str]:
+        """Run the caller-supplied model downloader, if any.
+
+        The downloader (app/model_download.py) fetches exactly
+        one pinned, fingerprint-verified file; this state only
+        delegates. Without one, the honest answer is that the
+        download is not available here.
+        """
+        if self._model_downloader is None:
+            return False, "Model download is not available on this page."
+        return self._model_downloader.download()
+
+    def uncertain_bytes(self, name: str) -> bytes | None:
+        """One uncertain frame by name; anything else is refused.
+
+        The same traversal discipline as snapshot_bytes: the name
+        must be a plain basename AND one feedback.list_unanswered
+        reports for the uncertain dir — no path ever leaves
+        uncertain_dir.
+        """
+        if not name or ".." in name or "/" in name or "\\" in name:
+            return None
+        if not self.uncertain_dir:
+            return None
+        known = {entry["filename"]
+                 for entry in feedback.list_unanswered(self.uncertain_dir)}
+        if name not in known:
+            return None
+        try:
+            with open(os.path.join(self.uncertain_dir, name), "rb") as fh:
+                return fh.read()
+        except OSError:
+            return None
+
     def snapshot_bytes(self, name: str) -> bytes | None:
         """One snapshot by name; anything else is refused.
 
@@ -980,6 +1332,13 @@ def _make_handler(state: PanelState):
                     self._send(404, b"not found", "text/plain")
                 else:
                     self._send(200, data, "image/jpeg")
+            elif path.startswith("/uncertain/"):
+                data = state.uncertain_bytes(
+                    unquote(path[len("/uncertain/"):]))
+                if data is None:
+                    self._send(404, b"not found", "text/plain")
+                else:
+                    self._send(200, data, "image/jpeg")
             else:
                 self._send(404, b"not found", "text/plain")
 
@@ -1021,11 +1380,18 @@ def _make_handler(state: PanelState):
             self._send(405, b"read-only panel", "text/plain")
 
         def do_POST(self):  # noqa: N802 (handler API name)
-            # The single write the panel accepts (owner rule change,
-            # v1.5.2): the settings form. Every other POST — and
-            # every other verb below — keeps the blanket rejection.
-            if urlparse(self.path).path == "/settings":
+            # The three writes the panel accepts (owner rule
+            # changes, v1.5.2 + v1.5.4): the settings form, one
+            # verdict on one uncertain frame, and the pinned
+            # model download. Every other POST — and every other
+            # verb below — keeps the blanket rejection.
+            path = urlparse(self.path).path
+            if path == "/settings":
                 self._save_settings()
+            elif path == "/answer":
+                self._answer()
+            elif path == "/model/download":
+                self._download_model()
             else:
                 self._reject()
 
@@ -1034,7 +1400,13 @@ def _make_handler(state: PanelState):
         do_DELETE = _reject
         do_HEAD = _reject
 
-        def _save_settings(self):
+        def _read_form(self) -> dict | None:
+            """The POSTed form as {key: first value}, or None after
+            sending a 400 for an empty/oversized body. Blank values
+            are kept: a field submitted empty is a real answer
+            ("" clears a text field; the chooser's "None" option is
+            value ""), and it must not look like an absent field —
+            absence is what the two-form scoping keys off."""
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -1042,26 +1414,136 @@ def _make_handler(state: PanelState):
             if length <= 0 or length > 65536:
                 self._send_json(
                     400, {"ok": False, "message": "empty or oversized form"})
-                return
-            form = {
+                return None
+            return {
                 key: values[0]
                 for key, values in parse_qs(
                     self.rfile.read(length).decode(
-                        "utf-8", errors="replace")).items()
+                        "utf-8", errors="replace"),
+                    keep_blank_values=True).items()
                 if values
             }
+
+        def _token_ok(self, form: dict) -> bool:
             token = form.pop("token", "")
             if not hmac.compare_digest(token, state.form_token):
                 self._send_json(
                     403, {"ok": False, "message": "invalid form token"})
+                return False
+            return True
+
+        def _save_settings(self):
+            form = self._read_form()
+            if form is None or not self._token_ok(form):
                 return
-            submitted, error = state.parse_settings_form(form)
+            # Two forms post here (v1.5.4): the settings form and
+            # the Teach-the-AI chooser's mini-form. Each is parsed
+            # scoped to its own fields, so neither can wipe the
+            # other's values — see PanelState.parse_settings_form.
+            if form.pop("_form", "") == "teach":
+                submitted, error = state.parse_settings_form(
+                    form, only={"model_path"})
+            else:
+                submitted, error = state.parse_settings_form(
+                    form, skip_absent={"model_path"})
             if error is not None:
                 self._send_json(400, {"ok": False, "message": error})
                 return
             ok, message = state.save_settings(submitted)
             self._send_json(
                 200 if ok else 400, {"ok": ok, "message": message})
+
+        def _download_model(self):
+            """POST /model/download (v1.5.4): the third write.
+
+            Token-guarded exactly like /settings. There is NO
+            user input to validate beyond the token — the
+            downloader's URL, filename, and fingerprint are
+            pinned constants (app/model_download.py). Success
+            returns the refreshed model-file list so the page
+            can show the chooser with the model in it; failure
+            is a 502 carrying the downloader's one honest
+            message (the specific reason stays in the log).
+            """
+            form = self._read_form()
+            if form is None or not self._token_ok(form):
+                return
+            ok, message = state.download_model()
+            if not ok:
+                self._send_json(502, {"ok": False, "message": message})
+                return
+            self._send_json(200, {
+                "ok": True,
+                "message": message,
+                "model_files": _scan_model_files(state._model_dir),
+            })
+
+        def _answer(self):
+            """POST /answer (v1.5.4): one verdict on one frame.
+
+            Token-guarded exactly like /settings. The body names
+            the frame by FILENAME (a basename that must resolve
+            inside the configured uncertain dir and exist there)
+            plus verdict yes|no; app/feedback.py does the filing
+            (copy + index, then the original is removed). 200
+            returns the updated lesson counts; a malformed name
+            or verdict is a 400; a well-formed name for a frame
+            that is not there is a 404. Nothing here touches
+            detection, presence, or the model — a verdict is a
+            training lesson, full stop.
+            """
+            form = self._read_form()
+            if form is None or not self._token_ok(form):
+                return
+            verdict = str(form.get("verdict", "")).strip().lower()
+            if verdict not in feedback.VERDICTS:
+                self._send_json(
+                    400, {"ok": False,
+                          "message": "verdict must be yes or no"})
+                return
+            filename = str(form.get("frame", ""))
+            if not filename or filename in (".", "..") \
+                    or filename != os.path.basename(filename):
+                self._send_json(
+                    400, {"ok": False, "message": "bad frame name"})
+                return
+            if not state.uncertain_dir:
+                self._send_json(
+                    404, {"ok": False, "message": "frame not found"})
+                return
+            root = os.path.abspath(state.uncertain_dir)
+            frame_path = os.path.join(root, filename)
+            if os.path.dirname(os.path.abspath(frame_path)) != root \
+                    or not os.path.isfile(frame_path):
+                self._send_json(
+                    404, {"ok": False, "message": "frame not found"})
+                return
+            try:
+                feedback.record_verdict(
+                    frame_path, verdict, state.feedback_root)
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "message": str(exc)})
+                return
+            except FileNotFoundError:
+                self._send_json(
+                    404, {"ok": False, "message": "frame not found"})
+                return
+            except OSError:
+                # feedback.py has already kept the original safe;
+                # the failure is reported, never hidden.
+                self._send_json(
+                    500, {"ok": False,
+                          "message": "could not save that answer"})
+                return
+            ask = state.ask_status()
+            self._send_json(200, {
+                "ok": True,
+                "message": "Saved.",
+                "awaiting": ask["awaiting"],
+                "yes": ask["yes"],
+                "no": ask["no"],
+                "ask": ask,
+            })
 
         def _send_json(self, code, payload: dict):
             self._send(code, json.dumps(payload).encode("utf-8"),

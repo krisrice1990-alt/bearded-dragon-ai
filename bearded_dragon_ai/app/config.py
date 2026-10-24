@@ -81,6 +81,9 @@ DEFAULTS = {
     "uncertainty_low": 0.20,
     "uncertain_dir": "/data/uncertain",
     "max_uncertain_frames": 200,
+    # Ask spot (v1.5.4): where app/feedback.py files the owner's
+    # Yes/No verdict lessons on uncertain frames. Internal only.
+    "feedback_root": "/share/animal_detector/feedback",
     # Camera-health tuning: a frame byte-identical for this long is
     # treated as a frozen/stale camera image. Internal only.
     "frozen_frame_seconds": 600,

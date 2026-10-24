@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.5.4 (2026-10-24)
+
+- Added: the Teach the AI spot can download Spike's model
+  itself — one tap, fingerprint-checked; no file copying.
+  When no model files are in `/share/animal_detector`, the
+  spot shows a "Download Spike's model" button instead of
+  asking you to copy files by hand. One tap downloads the
+  pinned model from the project's own GitHub release (and
+  only that file — no address to type, nothing else it can
+  fetch), checks its SHA-256 fingerprint before anything
+  lands, and writes the class-names file beside it; the
+  chooser then offers the model straight away. A download
+  that fails, is too big, or doesn't match the fingerprint
+  keeps nothing and says so plainly.
+- Added: the ask spot — when the AI isn't sure it saw your
+  animal, the Teach the AI area shows the picture and asks
+  "Is this Spike?"; your Yes/No answers are saved with the
+  picture as lessons for the next training. Answers never
+  change the running detector. The card (in the Teach the AI
+  section at the bottom of the panel page) shows the newest
+  picture the AI was unsure about, when it was taken and how
+  sure the AI was, with "Yes — that's Spike" and "No" buttons;
+  underneath it keeps count ("Waiting to ask: N · Lessons
+  saved: X yes, Y no"). Answered pictures are filed under
+  `/share/animal_detector/feedback/` (`yes/` and `no/`, with a
+  `verdicts.jsonl` index) and removed from the waiting list,
+  so each picture is asked about once. When there is nothing
+  to ask, the card says so; when AI detection is off (motion
+  only), it says the ask spot needs AI detection on. This is
+  the panel's second token-guarded write (POST /answer, the
+  same per-boot token as the settings form): a verdict writes
+  only into the feedback folder and removes the answered
+  picture from the uncertain folder — nothing else changes.
+- Changed: the "Teach the AI" spot is now its own section at
+  the bottom of the panel page (the owner's placement),
+  holding the "What to look for" chooser and the ask spot —
+  it is no longer a menu inside Settings, which is back to
+  nine menus. The chooser is its own small form that saves
+  only the model choice through the same settings save, and
+  a Settings save no longer carries the model choice at all:
+  neither form can clear the other's values.
+
 ## 1.5.3 (2026-10-24)
 
 - Changed: the sidebar panel's Settings form is now grouped

@@ -1,9 +1,12 @@
 """Sidebar panel: PanelState data behaviour + HTTP surface.
 
-The panel is read-only by construction (see app/webui.py): these
-tests pin the state bookkeeping, the snapshot-serving refusals
-(traversal can never escape the snapshot dir), and the HTTP contract
-(GET only; everything else 405; unknown paths 404).
+The panel is read-only by construction apart from its two
+token-guarded writes (see app/webui.py): these tests pin the
+state bookkeeping, the snapshot/uncertain serving refusals
+(traversal can never escape the directory a name is resolved in),
+and the HTTP contract (GET plus POST /settings and POST /answer
+under the per-boot form token; everything else 405; unknown
+paths 404).
 """
 import json
 import os
@@ -531,8 +534,6 @@ class TestPanelSettingsForm(PanelStateCase):
          ["basking_zone", "hide_zone", "feed_zone",
           "basking_settle_seconds", "hide_timeout_minutes",
           "activity_enabled", "activity_gap_seconds"]),
-        ("Teach the AI",
-         ["model_path"]),
         ("AI model",
          ["model_sha256", "labelmap_path"]),
         ("Snapshots & storage",
@@ -575,37 +576,53 @@ class TestPanelSettingsForm(PanelStateCase):
         positions = [text.index(f'"{title}"', start) for title, _ in groups]
         self.assertEqual(positions, sorted(positions))
 
-    def test_teach_the_ai_menu_immediately_before_ai_model(self):
-        # Part C (v1.5.3): the chooser's home is its own menu,
-        # directly before "AI model", which keeps only the two
-        # advanced path fields. model_path appears in exactly
-        # one group — the fallback text field can never render
-        # in both menus.
+    def test_teach_the_ai_is_not_a_settings_menu(self):
+        # v1.5.4 (owner's placement ruling, superseding Part C's
+        # v1.5.3 menu): "Teach the AI" is NOT one of the settings
+        # menus — it is its own section at the bottom of the page,
+        # after Settings, holding the chooser and the ask spot.
+        # The settings groups are the remaining nine; "AI model"
+        # keeps only the two advanced path fields, and model_path
+        # is in no group at all.
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
-        groups, _text = self._groups_from_page(body)
+        groups, text = self._groups_from_page(body)
         titles = [title for title, _keys in groups]
-        teach_at = titles.index("Teach the AI")
-        self.assertEqual(titles[teach_at + 1], "AI model")
+        self.assertNotIn("Teach the AI", titles)
+        self.assertEqual(len(groups), 9)
         by_title = dict(groups)
-        self.assertEqual(by_title["Teach the AI"], ["model_path"])
         self.assertEqual(
             by_title["AI model"], ["model_sha256", "labelmap_path"])
-        self.assertEqual(len(groups), 10)
+        flat = [key for _title, keys in groups for key in keys]
+        self.assertNotIn("model_path", flat)
+        # The bottom spot itself: its own section, after Settings.
+        self.assertIn('<h2>Teach the AI</h2>', text)
+        self.assertIn('<div id="teach">', text)
+        self.assertIn('<div class="askspot" id="askspot">', text)
+        self.assertLess(
+            text.index("<h2>Settings</h2>"),
+            text.index("<h2>Teach the AI</h2>"))
 
-    def test_chooser_renders_inside_teach_menu_branch(self):
-        # The menus are built client-side, so placement is pinned
-        # at the source: the chooser call must sit inside the
-        # "Teach the AI" branch of the group loop, and the
-        # "AI model" branch must not call it.
+    def test_chooser_renders_in_teach_spot_not_settings_form(self):
+        # Placement pinned at the source (the page is built
+        # client-side): the chooser is called from renderTeach —
+        # the bottom spot's builder — and never from inside
+        # renderSettings or its group loop; there is no "Teach
+        # the AI" branch in the loop any more, and the "AI model"
+        # branch still renders only the advanced fields.
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
         text = body.decode("utf-8")
-        teach = text.index('group.title === "Teach the AI"')
+        self.assertNotIn('group.title === "Teach the AI"', text)
+        settings_src = text[text.index("function renderSettings"):
+                            text.index("function renderTeach")]
+        self.assertNotIn("modelChooserHtml(", settings_src)
+        teach_src = text[text.index("function renderTeach"):
+                         text.index("function renderAsk")]
+        self.assertIn("modelChooserHtml(s, st, byKey)", teach_src)
+        self.assertIn('<form id="teachform">', teach_src)
+        self.assertIn('name="_form" value="teach"', teach_src)
         ai_model = text.index('group.title === "AI model"')
-        chooser_call = text.index("modelChooserHtml()", teach)
-        self.assertLess(teach, chooser_call)
-        self.assertLess(chooser_call, ai_model)
         ai_branch = text[ai_model:text.index("} else {", ai_model)]
         self.assertNotIn("modelChooserHtml", ai_branch)
         self.assertIn("Advanced — file paths", ai_branch)
@@ -613,24 +630,30 @@ class TestPanelSettingsForm(PanelStateCase):
     def test_settings_menus_group_every_field_exactly_once(self):
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
-        groups, _text = self._groups_from_page(body)
+        groups, text = self._groups_from_page(body)
         self.assertEqual(groups, self.EXPECTED_GROUPS)
         flat = [key for _title, keys in groups for key in keys]
-        # Amendment #3 (v1.5.3): the app has 33 options and the
-        # panel renders every one of them exactly once. The
+        # The app has 33 options (amendment #3, v1.5.3: the
         # removed temperature_entity / humidity_entity exist
-        # nowhere — no Environment sensors menu.
+        # nowhere — no Environment sensors menu). Since v1.5.4
+        # the settings menus group 32 of them exactly once;
+        # model_path is the one exception BY DESIGN — it renders
+        # exactly once across the page in the bottom Teach the
+        # AI spot's chooser, never in a settings menu.
         self.assertEqual(len(OPTION_KINDS), 33)
-        self.assertEqual(len(flat), 33)
-        self.assertEqual(len(set(flat)), 33, "a key is rendered twice")
+        self.assertEqual(len(flat), 32)
+        self.assertEqual(len(set(flat)), 32, "a key is rendered twice")
+        self.assertEqual(set(flat), set(OPTION_KINDS) - {"model_path"})
+        self.assertEqual(
+            text.count('<select id="f_model_path" name="model_path">'), 1)
         code, body = self.fetch("/api/status")
         self.assertEqual(code, 200)
         panel_keys = {
             field["key"]
             for field in json.loads(body)["settings_form"]["fields"]
         }
-        self.assertEqual(set(flat), panel_keys)
-        self.assertEqual(set(flat), set(OPTION_KINDS))
+        self.assertEqual(set(flat) | {"model_path"}, panel_keys)
+        self.assertEqual(panel_keys, set(OPTION_KINDS))
 
     def test_removed_env_fields_never_in_page_or_status(self):
         for path in ("/", "/api/status"):
@@ -946,6 +969,469 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
         self.assertEqual(set(written), set(OPTION_KINDS))
         self.assertNotIn("temperature_entity", written)
         self.assertNotIn("humidity_entity", written)
+
+
+class TestPanelTeachSpotSaves(PanelStateCase):
+    """The two-form fence (v1.5.4): the Teach the AI chooser is
+    its own mini-form and the settings form no longer carries
+    model_path, so EACH form's save must leave the other form's
+    values untouched. Pinned end-to-end through the real
+    SelfConfigWriter: the parser fabricates a value for every
+    field a post does not carry, so without the scoping these
+    posts would write fabrications over real settings."""
+
+    MODEL = "/share/animal_detector/bearded_dragon.onnx"
+    KITTY = "/share/animal_detector/kitty.onnx"
+
+    def setUp(self):
+        super().setUp()
+        from config import DEFAULTS
+        import main as worker_main
+
+        self.current = dict(DEFAULTS)
+        self.current.update({
+            "camera_entity": "camera.terrarium",
+            "scan_interval": 10,
+            "model_path": self.MODEL,
+            "activity_enabled": True,
+            "snapshot_on_event": True,
+        })
+        self.calls = []
+        self.writer = SelfConfigWriter(
+            self.current, transport=self._transport)
+        self.state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings=worker_main.panel_settings(self.current),
+            settings_fields=settings_fields(),
+            on_save=self.writer.save)
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def _transport(self, method, path, payload):
+        self.calls.append((method, path, payload))
+        return 200, b"{}"
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def post(self, values):
+        return self.fetch(
+            "/settings", method="POST",
+            data=urllib.parse.urlencode(values).encode("utf-8"))
+
+    def written_options(self):
+        calls = [payload for _m, path, payload in self.calls
+                 if path.endswith("/options")]
+        self.assertEqual(len(calls), 1)
+        return calls[0]["options"]
+
+    def test_teach_save_changes_only_model_path(self):
+        code, body = self.post({
+            "token": self.state.form_token,
+            "_form": "teach",
+            "model_path": self.KITTY,
+        })
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        written = self.written_options()
+        self.assertEqual(written["model_path"], self.KITTY)
+        # Everything the teach post did NOT carry survives
+        # exactly: no fabricated "" strings, no fabricated
+        # False booleans, no fabricated numbers.
+        self.assertEqual(written["camera_entity"], "camera.terrarium")
+        self.assertEqual(written["scan_interval"], 10)
+        self.assertTrue(written["activity_enabled"])
+        self.assertTrue(written["snapshot_on_event"])
+        self.assertEqual(set(written), set(OPTION_KINDS))
+
+    def test_teach_save_none_changes_only_model_path_to_empty(self):
+        code, body = self.post({
+            "token": self.state.form_token,
+            "_form": "teach",
+            "model_path": "",
+        })
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        written = self.written_options()
+        self.assertEqual(written["model_path"], "")
+        self.assertEqual(written["camera_entity"], "camera.terrarium")
+        self.assertTrue(written["activity_enabled"])
+
+    def test_settings_save_without_model_path_preserves_it(self):
+        values = form_values(
+            settings_fields(), token=self.state.form_token,
+            _form="settings", scan_interval="25",
+            camera_entity="camera.terrarium", notify_service="",
+            activity_gap_seconds="300")
+        # The v1.5.4 settings form does not render model_path,
+        # so its post does not carry it.
+        del values["model_path"]
+        code, body = self.post(values)
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        written = self.written_options()
+        self.assertEqual(written["scan_interval"], 25)  # it saved
+        self.assertEqual(written["model_path"], self.MODEL)  # intact
+
+
+class TestPanelAskSpot(PanelStateCase):
+    """Ask spot (v1.5.4): the "Is this Spike?" card's data, the
+    uncertain-frame serving, and POST /answer end-to-end over
+    real HTTP. A verdict files the frame as a lesson through
+    app/feedback.py — and touches nothing else."""
+
+    FRAME = "uncertain_20261024-113100_0.42.jpg"
+    OLDER = "uncertain_20261024-113000_0.30.jpg"
+    JPEG = b"\xff\xd8\xff\xe0ask-frame-bytes"
+
+    def setUp(self):
+        super().setUp()
+        self.feedback_root = os.path.join(self._tmp.name, "feedback")
+        self.state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            feedback_root=self.feedback_root)
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def frame(self, name=FRAME, body=JPEG, mtime=2_000_000):
+        path = os.path.join(self.uncertain, name)
+        with open(path, "wb") as fh:
+            fh.write(body)
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def post_answer(self, values):
+        return self.fetch(
+            "/answer", method="POST",
+            data=urllib.parse.urlencode(values).encode("utf-8"))
+
+    def filed(self, verdict):
+        folder = os.path.join(self.feedback_root, verdict)
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    # -- status + page -------------------------------------------
+
+    def test_status_ask_object_newest_frame_and_counts(self):
+        self.frame(self.OLDER, mtime=1_000_000)
+        self.frame(self.FRAME, mtime=2_000_000)
+        ask = self.state.status()["ask"]
+        self.assertEqual(ask["awaiting"], 2)
+        self.assertEqual(ask["yes"], 0)
+        self.assertEqual(ask["no"], 0)
+        self.assertEqual(ask["next"], {
+            "filename": self.FRAME,
+            "timestamp": "2026-10-24T11:31:00",
+            "confidence": 0.42,
+        })
+
+    def test_status_ask_empty_state(self):
+        ask = self.state.status()["ask"]
+        self.assertEqual(
+            ask, {"awaiting": 0, "yes": 0, "no": 0, "next": None})
+
+    def test_page_contains_ask_card_and_empty_states(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        for marker in (
+                "Is this Spike?",
+                "Yes — that",
+                ">No</button>",
+                "Nothing to ask right now — when the AI",
+                "show up here",
+                "Waiting to ask: ",
+                "Lessons saved: ",
+                "ask spot needs AI detection on",
+                'src="uncertain/',  # the frame image route in JS
+                ):
+            self.assertIn(marker, text)
+
+    # -- frame serving ---------------------------------------------
+
+    def test_uncertain_frame_over_http_exact_bytes(self):
+        self.frame()
+        code, body = self.fetch("/uncertain/" + self.FRAME)
+        self.assertEqual(code, 200)
+        self.assertEqual(body, self.JPEG)
+
+    def test_uncertain_traversal_and_missing_over_http_404(self):
+        self.frame()
+        for path in ("/uncertain/..%2f..%2ffeedback",
+                     "/uncertain/%2e%2e%2fsecret.jpg",
+                     "/uncertain/" + self.OLDER,  # well-formed, absent
+                     "/uncertain/notes.txt"):
+            code, _ = self.fetch(path)
+            self.assertEqual(code, 404, path)
+        self.assertIsNone(self.state.uncertain_bytes("../" + self.FRAME))
+        self.assertIsNone(self.state.uncertain_bytes("a/" + self.FRAME))
+        self.assertIsNone(self.state.uncertain_bytes(""))
+
+    # -- answering ---------------------------------------------------
+
+    def test_answer_yes_files_lesson_and_updates_counts(self):
+        src = self.frame()
+        code, body = self.post_answer({
+            "token": self.state.form_token,
+            "frame": self.FRAME, "verdict": "yes"})
+        self.assertEqual(code, 200)
+        payload = json.loads(body)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["awaiting"], 0)
+        self.assertEqual(payload["yes"], 1)
+        self.assertEqual(payload["no"], 0)
+        self.assertIsNone(payload["ask"]["next"])
+        # The lesson is filed with its picture; the original is
+        # gone, so it is never asked twice.
+        self.assertEqual(self.filed("yes"), [self.FRAME])
+        with open(os.path.join(
+                self.feedback_root, "yes", self.FRAME), "rb") as fh:
+            self.assertEqual(fh.read(), self.JPEG)
+        self.assertFalse(os.path.exists(src))
+        with open(os.path.join(
+                self.feedback_root, "verdicts.jsonl"),
+                encoding="utf-8") as fh:
+            lines = [json.loads(line) for line in fh if line.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["verdict"], "yes")
+        self.assertEqual(lines[0]["source_frame"], src)
+        # And the state agrees on the next status read.
+        ask = self.state.status()["ask"]
+        self.assertEqual((ask["awaiting"], ask["yes"], ask["no"]), (0, 1, 0))
+
+    def test_answer_no_files_under_no(self):
+        self.frame()
+        code, _ = self.post_answer({
+            "token": self.state.form_token,
+            "frame": self.FRAME, "verdict": "no"})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.filed("no"), [self.FRAME])
+        self.assertEqual(self.filed("yes"), [])
+
+    def test_answer_token_failures_403_and_file_nothing(self):
+        src = self.frame()
+        for values in (
+                {"frame": self.FRAME, "verdict": "yes"},  # no token
+                {"token": "not-the-token",
+                 "frame": self.FRAME, "verdict": "yes"}):
+            code, _ = self.post_answer(values)
+            self.assertEqual(code, 403)
+        self.assertTrue(os.path.exists(src))
+        self.assertEqual(self.filed("yes"), [])
+        self.assertFalse(os.path.exists(
+            os.path.join(self.feedback_root, "verdicts.jsonl")))
+
+    def test_answer_bad_verdict_400_and_files_nothing(self):
+        src = self.frame()
+        code, _ = self.post_answer({
+            "token": self.state.form_token,
+            "frame": self.FRAME, "verdict": "maybe"})
+        self.assertEqual(code, 400)
+        self.assertTrue(os.path.exists(src))
+        self.assertEqual(self.filed("yes"), [])
+        self.assertEqual(self.filed("no"), [])
+
+    def test_answer_traversal_400_and_files_nothing(self):
+        src = self.frame()
+        for bad in ("../" + self.FRAME, "sub/" + self.FRAME, ".."):
+            code, _ = self.post_answer({
+                "token": self.state.form_token,
+                "frame": bad, "verdict": "yes"})
+            self.assertEqual(code, 400, bad)
+        self.assertTrue(os.path.exists(src))
+        self.assertEqual(self.filed("yes"), [])
+
+    def test_answer_missing_frame_404(self):
+        code, _ = self.post_answer({
+            "token": self.state.form_token,
+            "frame": self.OLDER, "verdict": "yes"})  # well-formed, absent
+        self.assertEqual(code, 404)
+        self.assertEqual(self.filed("yes"), [])
+
+    def test_answer_on_other_paths_still_405(self):
+        code, _ = self.fetch(
+            "/answers", method="POST",
+            data=urllib.parse.urlencode({
+                "token": self.state.form_token,
+                "frame": self.FRAME, "verdict": "yes"}).encode("utf-8"))
+        self.assertEqual(code, 405)
+
+
+class TestPanelModelDownload(PanelStateCase):
+    """One-tap model download (v1.5.4): POST /model/download
+    fetches the ONE pinned profile-#1 model through an injectable
+    transport (tests never touch the network), SHA-256-verified
+    before it lands, labelmap written only after it verifies.
+    Every failure keeps nothing and answers honestly."""
+
+    BODY = b"\xff\xd8fake-onnx-model-bytes"
+    MODEL_NAME = "bearded_dragon.onnx"
+    LABELMAP = "0 bearded_dragon\n1 heating_lamp\n"
+
+    def setUp(self):
+        super().setUp()
+        import hashlib
+
+        from model_download import ModelDownloader
+
+        self.model_dir = os.path.join(self._tmp.name, "appfolder")
+        os.makedirs(self.model_dir)
+        self.calls = []
+        self.result = self.BODY
+        self.error = None
+
+        def fake_transport(url, timeout, max_bytes):
+            self.calls.append((url, timeout, max_bytes))
+            if self.error is not None:
+                raise self.error
+            return self.result
+
+        self.downloader = ModelDownloader(
+            self.model_dir, transport=fake_transport,
+            expected_sha256=hashlib.sha256(self.BODY).hexdigest())
+        self.state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings={"model_path": ""},
+            settings_fields=settings_fields(),
+            on_save=lambda submitted: (True, "Settings saved."),
+            model_dir=self.model_dir, model_downloader=self.downloader)
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def post_download(self, values):
+        return self.fetch(
+            "/model/download", method="POST",
+            data=urllib.parse.urlencode(values).encode("utf-8"))
+
+    def test_download_success_lands_verified_model_and_labelmap(self):
+        from model_download import MODEL_URL
+
+        code, body = self.post_download({"token": self.state.form_token})
+        self.assertEqual(code, 200)
+        payload = json.loads(body)
+        self.assertTrue(payload["ok"])
+        # The 200 carries the refreshed list: the chooser appears
+        # with bearded_dragon.onnx in it, no manual reload.
+        self.assertEqual(
+            [f["name"] for f in payload["model_files"]], [self.MODEL_NAME])
+        self.assertEqual(
+            payload["model_files"][0]["path"],
+            os.path.join(self.model_dir, self.MODEL_NAME))
+        # The fetch went to the ONE pinned address, exactly once.
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][0], MODEL_URL)
+        with open(os.path.join(self.model_dir, self.MODEL_NAME), "rb") as fh:
+            self.assertEqual(fh.read(), self.BODY)
+        with open(os.path.join(self.model_dir, "bearded_dragon.txt"),
+                  encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), self.LABELMAP)
+        # And the panel's own status agrees (chooser data).
+        status = self.state.status()
+        self.assertEqual(
+            [f["name"] for f in status["model_files"]], [self.MODEL_NAME])
+        self.assertTrue(status["model_download_available"])
+
+    def test_download_hash_mismatch_keeps_nothing(self):
+        self.result = b"not-spikes-model"
+        code, body = self.post_download({"token": self.state.form_token})
+        self.assertEqual(code, 502)
+        payload = json.loads(body)
+        self.assertFalse(payload["ok"])
+        self.assertIn("didn't finish", payload["message"])
+        # No model, no labelmap, no temp file left behind.
+        self.assertEqual(os.listdir(self.model_dir), [])
+
+    def test_download_network_error_honest_and_writes_nothing(self):
+        self.error = OSError("no route to host")
+        code, body = self.post_download({"token": self.state.form_token})
+        self.assertEqual(code, 502)
+        payload = json.loads(body)
+        self.assertFalse(payload["ok"])
+        self.assertIn("didn't finish", payload["message"])
+        self.assertEqual(os.listdir(self.model_dir), [])
+
+    def test_download_oversize_aborted_and_cleaned(self):
+        import hashlib
+
+        from model_download import ModelDownloader
+
+        folder = os.path.join(self._tmp.name, "oversize")
+        os.makedirs(folder)
+        dl = ModelDownloader(
+            folder, transport=lambda url, timeout, max_bytes: self.BODY,
+            expected_sha256=hashlib.sha256(self.BODY).hexdigest(),
+            max_bytes=4)  # the fixture body is bigger than the cap
+        ok, message = dl.download()
+        self.assertFalse(ok)
+        self.assertIn("didn't finish", message)
+        self.assertEqual(os.listdir(folder), [])
+
+    def test_download_without_token_403_and_downloads_nothing(self):
+        for values in ({"download": "1"}, {"token": "not-the-token"}):
+            code, _ = self.post_download(values)
+            self.assertEqual(code, 403)
+        self.assertEqual(self.calls, [])  # the fetch never even ran
+        self.assertEqual(os.listdir(self.model_dir), [])
+
+    def test_download_idempotent_when_verified_model_present(self):
+        with open(os.path.join(self.model_dir, self.MODEL_NAME), "wb") as fh:
+            fh.write(self.BODY)
+        with open(os.path.join(self.model_dir, "bearded_dragon.txt"),
+                  "w", encoding="utf-8") as fh:
+            fh.write(self.LABELMAP)
+        self.error = AssertionError("transport must not be called")
+        code, body = self.post_download({"token": self.state.form_token})
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertEqual(self.calls, [])
+        with open(os.path.join(self.model_dir, self.MODEL_NAME), "rb") as fh:
+            self.assertEqual(fh.read(), self.BODY)
+
+    def test_page_offers_download_button_and_status_flag(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        self.assertIn("Download Spike", text)
+        self.assertIn('id="modeldownload"', text)
+        self.assertIn('fetch("model/download"', text)
+        self.assertTrue(self.state.status()["model_download_available"])
+
+    def test_no_downloader_means_no_button_and_refusal(self):
+        plain = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            model_dir=self.model_dir)
+        self.assertFalse(plain.status()["model_download_available"])
+        ok, _message = plain.download_model()
+        self.assertFalse(ok)
 
 
 if __name__ == "__main__":

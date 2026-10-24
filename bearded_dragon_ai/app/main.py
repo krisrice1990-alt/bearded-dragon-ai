@@ -56,6 +56,7 @@ from config import ConfigError, load_config  # noqa: E402
 from detector import make_detector  # noqa: E402
 from ha_api import HAError, HomeAssistantAPI  # noqa: E402
 from liveview import LiveView  # noqa: E402
+from model_download import ModelDownloader  # noqa: E402
 from mqtt_pub import MqttError, MqttPublisher, resolve_mqtt_settings  # noqa: E402
 from selfconfig import SelfConfigWriter, UpdateChecker, settings_fields  # noqa: E402
 from uncertain import UncertainFrameCollector  # noqa: E402
@@ -679,11 +680,16 @@ def main() -> int:
                 "activity tracking enabled (db: %s)", tracker.db_path)
         panel = None
         if config.get("panel_enabled", True):
-            # The panel's one write path (owner rule change,
-            # v1.5.2): its settings form saves THIS app's own
+            # The panel's write paths (owner rule changes, v1.5.2
+            # + v1.5.4): its settings form saves THIS app's own
             # options through the Supervisor and restarts the app
-            # (app/selfconfig.py). The writer validates with the
-            # same checks load_config applies before writing.
+            # (app/selfconfig.py — the writer validates with the
+            # same checks load_config applies before writing); its
+            # ask spot files Yes/No verdicts on uncertain frames
+            # as training lessons (app/feedback.py) — training
+            # data only, never detection or control; and its
+            # Teach spot can download the one pinned profile-#1
+            # model, fingerprint-verified (app/model_download.py).
             settings_writer = SelfConfigWriter(config)
             update_checker = UpdateChecker()
             panel = PanelState(
@@ -696,6 +702,17 @@ def main() -> int:
                 settings_fields=settings_fields(),
                 on_save=settings_writer.save,
                 update_checker=update_checker.update_available,
+                # Ask spot (v1.5.4): the folder feedback.py files
+                # verdict lessons into (internal config default,
+                # /share/animal_detector/feedback).
+                feedback_root=str(config.get(
+                    "feedback_root", "/share/animal_detector/feedback")),
+                # One-tap model download (v1.5.4): fetches the
+                # pinned profile-#1 model into the same folder
+                # the chooser scans, SHA-256-verified before it
+                # lands (app/model_download.py). Exactly one
+                # pinned file — no arbitrary URLs.
+                model_downloader=ModelDownloader("/share/animal_detector"),
                 # "What to look for" chooser (v1.5.3): the panel
                 # scans this folder display-only for model files
                 # the owner can pick as model_path. The detector's

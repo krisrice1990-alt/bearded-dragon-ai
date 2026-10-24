@@ -1,25 +1,46 @@
 """Security surface by code inspection: one panel, nothing controls.
 
-The owner's posture, as amended 2026-10-24 (twice): the add-on
-serves ONE status page (app/webui.py) through Home Assistant
-Ingress — the owner chose a Frigate-style sidebar page with the
-tradeoff stated. First amendment (v1.5.0): the page itself exists.
-Second amendment (v1.5.2, the owner's explicit choice): the page
-is no longer read-only — it may edit THIS APP'S OWN SETTINGS, and
-that is the only write it accepts: POST /settings carrying the
-page's per-boot form token, validated server-side, written by
-app/selfconfig.py through the Supervisor API for the add-on's own
-options only, followed by a restart of this add-on only.
+The owner's posture, as amended 2026-10-24 (four times): the
+add-on serves ONE status page (app/webui.py) through Home
+Assistant Ingress — the owner chose a Frigate-style sidebar page
+with the tradeoff stated. First amendment (v1.5.0): the page
+itself exists. Second amendment (v1.5.2, the owner's explicit
+choice): the page is no longer read-only — it may edit THIS
+APP'S OWN SETTINGS via POST /settings carrying the page's
+per-boot form token, validated server-side, written by
+app/selfconfig.py through the Supervisor API for the add-on's
+own options only, followed by a restart of this add-on only.
+Third amendment (v1.5.4, the owner's explicit choice): the
+panel gains exactly ONE more token-guarded write — the ask
+spot's POST /answer, a Yes/No verdict on one uncertain frame.
+A verdict writes ONLY into the feedback folder (the frame,
+filed under yes/ or no/ by app/feedback.py, plus one line in
+verdicts.jsonl) and removes the answered frame from the
+uncertain dir. Verdicts are training data only: they never
+reach detection, presence, or the running model.
+Fourth amendment (v1.5.4, the owner's explicit choice): the
+panel gains exactly ONE more token-guarded write — POST
+/model/download, fetching the pinned profile-#1 model
+(app/model_download.py: ONE fixed GitHub-release URL, one
+fixed filename, one pinned SHA-256 that the bytes must match
+before anything lands) into the app's own share folder, plus
+its labelmap after the model verifies. No user-supplied URL,
+no other hosts, no other files.
 
-Everything else stands: no published host ports, no other
-listening/server code anywhere in the app, neither the panel module
-nor the view-only live-view decoder (app/liveview.py) holds a path
-to any action of its own (no HA API client, no MQTT publisher, no
-service calls), every Home Assistant service call stays
-notify-only, detection-only toward the home is untouched, and NO
-code anywhere calls a Supervisor update endpoint — an add-on
-cannot update itself, so the panel only links to the app's page
-in Home Assistant.
+The panel now has exactly THREE token-guarded writes — POST
+/settings (this app's own options), POST /answer (a verdict
+on an uncertain frame), and POST /model/download (the pinned
+model) — and no others. Everything else stands: no published
+host ports, no other listening/server code anywhere in the
+app (app/feedback.py and app/model_download.py introduce no
+server code), neither the panel module nor the view-only
+live-view decoder (app/liveview.py) holds a path to any action
+of its own (no HA API client, no MQTT publisher, no service
+calls), every Home Assistant service call stays notify-only,
+detection-only toward the home is untouched, the ha_api guard
+is untouched, and NO code anywhere calls a Supervisor update
+endpoint — an add-on cannot update itself, so the panel only
+links to the app's page in Home Assistant.
 """
 import glob
 import os
@@ -116,17 +137,68 @@ class TestNoListeningSurface(unittest.TestCase):
 
 
 class TestPanelWriteSurface(unittest.TestCase):
-    """The amended owner rule (v1.5.2): exactly one panel write."""
+    """The amended owner rule (v1.5.2, amended v1.5.4 twice):
+    exactly three panel writes, all token-guarded — POST
+    /settings (this app's own options), POST /answer (a verdict
+    on an uncertain frame; writes only into the feedback folder
+    plus removes the answered frame from the uncertain dir),
+    and POST /model/download (fetch the pinned profile-#1
+    model, SHA-verified, into the app's own share folder)."""
 
     def setUp(self):
         with open(PANEL, encoding="utf-8") as fh:
             self.panel_src = fh.read()
 
-    def test_only_post_target_is_settings(self):
+    def test_only_post_targets_are_the_three_writes(self):
         src = self.panel_src
-        self.assertIn('== "/settings"', src)  # the single POST route
+        self.assertIn('== "/settings"', src)  # write 1: own options
+        self.assertIn('== "/answer"', src)  # write 2: one verdict
+        self.assertIn('== "/model/download"', src)  # write 3: model
         self.assertIn("do_PUT = _reject", src)
         self.assertIn("do_DELETE = _reject", src)
+
+    def test_model_download_is_one_pinned_verified_file(self):
+        # The download is a constant, not a capability: one URL
+        # on the project's own GitHub release, one filename,
+        # one pinned fingerprint the bytes must match, and the
+        # profile's labelmap. No other address appears in the
+        # module, and the panel module itself holds no URL.
+        dl_path = os.path.join(APP, "model_download.py")
+        self.assertTrue(os.path.isfile(dl_path))
+        with open(dl_path, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn(
+            "https://github.com/krisrice1990-alt/bearded-dragon-ai",
+            src)
+        self.assertIn("/releases/download/v1.0.0/bearded_dragon.onnx", src)
+        self.assertEqual(src.count("https://"), 2)  # doc + constant
+        self.assertIn(
+            "147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688"
+            "e58700d71d6d", src)
+        self.assertIn("bearded_dragon.onnx", src)
+        self.assertIn("0 bearded_dragon", src)
+        self.assertIn("1 heating_lamp", src)
+        self.assertNotIn("https://", self.panel_src)
+
+    def test_answer_files_verdicts_through_feedback_only(self):
+        # The panel's verdict write goes through app/feedback.py
+        # and nowhere else: webui calls its record_verdict, and
+        # feedback.py itself is training-data plumbing — stdlib
+        # file work with no detector, MQTT, HA, or server code.
+        src = self.panel_src
+        self.assertIn("record_verdict", src)
+        feedback_path = os.path.join(APP, "feedback.py")
+        self.assertTrue(os.path.isfile(feedback_path))
+        with open(feedback_path, encoding="utf-8") as fh:
+            fsrc = fh.read()
+        self.assertIn("TRAINING DATA ONLY", fsrc)
+        for name in ("from detector", "import detector", "mqtt_pub",
+                     "ha_api", "import webui", "call_service",
+                     "http.server", "socket"):
+            self.assertNotIn(
+                name, fsrc, f"{name!r} found in feedback.py: verdict "
+                "filing is training-data plumbing with no path to "
+                "detection, presence, the model, or the network")
 
     def test_settings_post_is_token_guarded(self):
         src = self.panel_src
