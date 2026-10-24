@@ -179,7 +179,8 @@ class LiveActivity : Activity() {
             db.insert(rec)
             db.close()
             runOnUiThread {
-                startActivity(Intent(this, LabelActivity::class.java).putExtra("example_id", id))
+                status.text = "Frame saved — asking the detector…"
+                AskVerdict.ask(this, id)
             }
         }
     }
