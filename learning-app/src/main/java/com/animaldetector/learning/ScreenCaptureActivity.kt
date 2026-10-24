@@ -105,10 +105,11 @@ class ScreenCaptureActivity : Activity() {
 
     private fun captureNow() {
         thread {
-            val msg = ScreenCaptureSaver.saveLatest(this)
+            val (msg, rec) = ScreenCaptureSaver.saveLatestRecord(this)
             runOnUiThread {
                 status.text = msg
                 refreshPreview()
+                if (rec != null) AskVerdict.ask(this, rec.id)
             }
         }
     }
