@@ -8,7 +8,9 @@ to PASS as each piece landed:
 (a) Dockerfile / build.yaml base is NOT Alpine/musl — onnxruntime has no
     musllinux wheel, so an Alpine base can never pip-install it.
 (b) config.yaml declares no ports and no ingress (outbound-only add-on)
-    and does not claim armv7 (onnxruntime has no 32-bit ARM wheel).
+    and claims exactly the arches that have a working engine: amd64 +
+    aarch64 (onnxruntime wheels) and armv7 (the NCNN engine —
+    onnxruntime has no 32-bit ARM wheel at all).
 (c) Example profile #1: options.json's model_sha256 equals the verified
     SHA-256 of the v1 model, and the packaged model file the profile
     points at actually exists (and hashes to the same value).
@@ -257,20 +259,35 @@ class TestDockerfileBase(unittest.TestCase):
             lowered = base.lower()
             self.assertNotIn("alpine", lowered, f"build.yaml base {base!r}")
             self.assertNotIn("musl", lowered, f"build.yaml base {base!r}")
-        # armv7 must not be a build_from KEY. (The word may appear in a
-        # comment explaining why it's excluded — keys only, not raw text.)
+        # armv7 MUST be a build_from key (hardware package, 2026-10-24):
+        # it runs the NCNN engine on a Debian base, not onnxruntime.
+        # Its base must be Debian: the Dockerfile's armv7 bootstrap
+        # installs Debian system Python + apt numpy/Pillow, which only
+        # a Debian base provides.
         keys = re.findall(
             r"(?m)^\s*(aarch64|amd64|armv7|armhf)\s*:", _read(BUILD_YAML)
         )
-        self.assertNotIn(
+        self.assertIn(
             "armv7", keys,
-            "build.yaml builds for armv7 (no onnxruntime wheel)",
+            "build.yaml has no armv7 base: config.yaml claims armv7, "
+            "so the builder needs a per-arch base for it",
         )
         self.assertNotIn("armhf", keys)
+        armv7_refs = re.findall(
+            r"(?m)^\s*armv7:\s*(\S+)\s*$", _read(BUILD_YAML)
+        )
+        self.assertTrue(armv7_refs, "armv7 key without a base image")
+        for ref in armv7_refs:
+            self.assertIn(
+                "debian", ref.lower(),
+                f"armv7 base {ref!r} is not Debian: the Dockerfile's "
+                "armv7 bootstrap installs Debian system Python + apt "
+                "numpy/Pillow, which only a Debian base provides",
+            )
 
 
 class TestConfigYamlSurface(unittest.TestCase):
-    """(b) No ports, no ingress, no armv7 claim in config.yaml."""
+    """(b) No ports, no ingress; arch list is exactly the supported set."""
 
     def setUp(self):
         self.config = _load_config()
@@ -292,22 +309,16 @@ class TestConfigYamlSurface(unittest.TestCase):
                 "— there is no door to knock on",
             )
 
-    def test_does_not_claim_armv7(self):
+    def test_claims_exactly_the_supported_arches(self):
         arch = [str(a).lower() for a in (self.config.get("arch") or [])]
         self.assertTrue(arch, "config.yaml declares no arch list at all")
-        self.assertNotIn(
-            "armv7", arch,
-            "config.yaml claims armv7, but onnxruntime publishes no "
-            "32-bit ARM wheel — the add-on cannot run there",
-        )
+        # amd64 + aarch64 run the ONNX engine (onnxruntime manylinux
+        # wheels); armv7 runs the NCNN engine (onnxruntime has no
+        # armv7l wheel; the official ncnn wheel does). "armhf" is the
+        # Debian arch name — HA's add-on arch name is "armv7", and the
+        # list must use exactly the HA names, no more, no fewer.
+        self.assertEqual(sorted(arch), ["aarch64", "amd64", "armv7"])
         self.assertNotIn("armhf", arch)
-        # The arches it does claim must be ones with real wheels.
-        for claimed in arch:
-            self.assertIn(
-                claimed, ("aarch64", "amd64"),
-                f"unexpected arch {claimed!r}: only aarch64/amd64 have "
-                "verified onnxruntime wheels",
-            )
 
 
 class TestProfile1Packaging(unittest.TestCase):
@@ -407,22 +418,50 @@ class TestRequirementsWheels(unittest.TestCase):
                 f"{offenders} — switch the base to glibc (Debian)",
             )
 
-    def test_no_armv7_only_gap_in_supported_arches(self):
+    def test_every_supported_arch_has_an_engine(self):
         # Cross-check (b)+(d): every arch config.yaml claims must have a
-        # wheel for the no-armv7 packages. Kept separate so a failure
-        # here names the arch/wheel conflict directly.
+        # working inference engine in its requirement set. amd64 and
+        # aarch64 are served by requirements.txt (onnxruntime wheels
+        # exist for them; onnxruntime has NO armv7l wheel, so it can
+        # never be the armv7 engine). armv7 is served by
+        # requirements-armv7.txt, which must pin ncnn (official armv7l
+        # wheel) and must NOT pin onnxruntime, numpy or Pillow (none of
+        # them publishes an armv7l wheel — the Dockerfile installs
+        # Debian's armhf numpy/Pillow builds from apt instead).
         arch = [
             str(a).lower()
             for a in (_load_config().get("arch") or [])
         ]
-        pins = dict(_requirements_pins())
-        for name in NO_ARMV7_WHEEL:
-            if name in pins:
-                self.assertNotIn(
-                    "armv7", arch,
-                    f"{name}=={pins[name]} has no armv7 wheel, but "
-                    "config.yaml claims armv7 support",
-                )
+        if "armv7" not in arch:
+            return  # nothing to cross-check (pre-armv7 packaging)
+        req7_path = os.path.join(ADDON, "requirements-armv7.txt")
+        self.assertTrue(
+            os.path.isfile(req7_path),
+            "config.yaml claims armv7 but requirements-armv7.txt is "
+            "missing — the armv7 image would have no engine",
+        )
+        pins7 = {}
+        for raw in _read(req7_path).splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            match = re.fullmatch(r"([A-Za-z0-9_.\-]+)==([^\s;]+)", line)
+            self.assertIsNotNone(
+                match, f"unpinned armv7 requirement: {raw!r}"
+            )
+            pins7[match.group(1).lower().replace("_", "-")] = match.group(2)
+        self.assertIn(
+            "ncnn", pins7,
+            "requirements-armv7.txt does not pin ncnn — the one "
+            "official inference engine with an armv7l wheel",
+        )
+        for banned in NO_ARMV7_WHEEL | {"numpy", "pillow"}:
+            self.assertNotIn(
+                banned, pins7,
+                f"requirements-armv7.txt pins {banned}, which publishes "
+                "no armv7l wheel — pip install would fail on armv7 "
+                "(numpy/Pillow come from Debian apt in the Dockerfile)",
+            )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,21 @@
+# 32-bit ARM (armv7) runtime dependencies — pip part. Installed by the
+# Dockerfile ONLY on armv7 build hosts (Home Assistant builds the add-on
+# image on the user's own machine, so build host == run host).
+#
+# Why a separate stack: onnxruntime publishes NO armv7l wheel (checked
+# against the PyPI JSON API, 2026-10-24), so the ONNX engine cannot run
+# on 32-bit ARM at all. The armv7 image runs the same trained model
+# converted to NCNN format through the official `ncnn` package, which
+# DOES publish armv7l wheels (cp311 manylinux_2_31 verified on PyPI,
+# 2026-10-24).
+#
+# numpy and Pillow are NOT here: PyPI publishes no armv7l wheels for
+# them either, so the Dockerfile installs Debian's armhf builds
+# (python3-numpy / python3-pil) from apt instead. Everything else the
+# app imports is the standard library.
+#
+#  - ncnn      : the inference engine for this path (app/ncnn_detector.py).
+#  - paho-mqtt : identical pin to requirements.txt (pure-Python wheel,
+#                architecture-independent).
+paho-mqtt==2.1.0
+ncnn==1.0.20261020

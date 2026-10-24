@@ -52,6 +52,14 @@ monitoring. It is off by default and changes nothing about presence
 detection. Setup and an example Home Assistant dashboard:
 `docs/ACTIVITY_AND_DASHBOARD.md`.
 
+## What it runs on
+
+**PCs (amd64):** any 64-bit x86 PC whose CPU has SSE3 — in practice every 64-bit PC CPU from about 2005 onward (Intel Core / Core 2 and later, AMD Athlon 64 revision E and later). The add-on picks its dependency set at install time: modern CPUs get the current stack; CPUs without AVX2 automatically get a conservative legacy stack that is tested (under CPU-restricted emulation, with the restriction proven by instruction traps) to run the detector down to that SSE3 floor. Below SSE3 the legacy stack's numpy refuses to start — that is the tested minimum, and nothing is claimed below it. A 32-bit-only x86 PC cannot run this add-on, because current Home Assistant itself requires a 64-bit system; that limit is Home Assistant's, not the add-on's.
+
+**ARM:** 64-bit ARM (aarch64 — e.g. a Pi 4 or Pi 5 running a 64-bit OS) uses the same ONNX engine as PCs. The add-on also ships an armv7 build for Home Assistant installs running on 32-bit ARM hardware: that build runs the same trained model converted to NCNN format, because onnxruntime publishes no 32-bit ARM build and NCNN does. The two engines' outputs were measured on the project's 70-image test set: every image agreed on presence, and confidence differed by at most 0.0012. You never choose an engine or an image — Home Assistant and the add-on select both from your machine's architecture.
+
+**Size:** one detection scan peaked at about 110 MB of memory, and the scan itself took about 0.05 seconds of CPU, measured with the legacy stack on a modest 2-core test machine (your hardware will differ; the order of magnitude is the point). A 1–2 GB RAM machine is plenty. On a very old or busy machine, raise the scan interval in the add-on's configuration (up to 3600 seconds): each scan is short, and scanning less often does not change how accurate each scan is.
+
 ## Install in Home Assistant
 
 1. In HA: Settings → Add-ons → Add-on Store → ⋮ → Repositories, add
@@ -134,7 +142,7 @@ camera's photos — see `dataset/LABELING_GUIDE.md`.
 - `docs/` — install + live-test guide.
 
 Tests: `python3 -m unittest discover -s bearded_dragon_ai/tests`
-(87 tests; the suite is self-contained and needs no private photos).
+(99 tests; the suite is self-contained and needs no private photos).
 
 ## Problems?
 

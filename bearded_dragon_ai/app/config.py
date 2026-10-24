@@ -53,6 +53,16 @@ DEFAULTS = {
     "model_path": "",
     "model_sha256": "",
     "labelmap_path": "",
+    # 32-bit ARM (armv7) NCNN engine paths/hashes (app/ncnn_detector.py).
+    # Explicit paths win; empty path = derived from model_path at runtime
+    # (".onnx" -> ".ncnn.param" / ".ncnn.bin", same folder). Hashes are
+    # verified at load exactly like model_sha256; empty = unverified.
+    # Internal only — engine selection is by machine architecture, the
+    # user never picks an engine in the UI.
+    "ncnn_model_param": "",
+    "ncnn_model_bin": "",
+    "ncnn_param_sha256": "",
+    "ncnn_bin_sha256": "",
     # Internal tuning (not exposed in the add-on UI): sub-threshold band for
     # the uncertain-frame collection hook, and its storage.
     "uncertainty_low": 0.20,

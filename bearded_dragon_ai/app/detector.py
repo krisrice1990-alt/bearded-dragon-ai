@@ -15,6 +15,12 @@ Two backends, one interface (``detect(frame) -> list[Detection]``):
   :class:`DetectorUnavailable` so the caller can fall back to motion and
   label the status honestly ("motion-only mode").
 
+- :class:`ncnn_detector.NcnnDetector` — the same trained model converted
+  to NCNN format, for 32-bit ARM (armv7) machines where onnxruntime
+  publishes no wheel at all. Same interface, same letterbox/decode/NMS;
+  :func:`make_detector` selects it by machine architecture — the user
+  never picks an engine.
+
 Frames are numpy arrays (H, W, 3) uint8 RGB, already downscaled by the
 caller to the configured analysis width.
 """
@@ -369,6 +375,58 @@ OnnxDragonDetector = OnnxDetector
 
 
 # --------------------------------------------------------------------------
+# 32-bit ARM (armv7) engine selection
+# --------------------------------------------------------------------------
+
+def _machine_is_armv7() -> bool:
+    """True on 32-bit ARM. onnxruntime publishes no armv7l wheel, so
+    these machines run the NCNN engine (app/ncnn_detector.py); every
+    other architecture uses ONNX. Decided by the machine itself at
+    runtime — the user never selects an engine."""
+    import platform
+
+    return platform.machine().lower() in (
+        "armv7l", "armv7", "armv7hl", "armhf",
+    )
+
+
+def _ncnn_model_paths(config: dict, model_path: str) -> tuple[str, str]:
+    """(param_path, bin_path) for the NCNN model. Explicit config wins;
+    otherwise derived from model_path: same folder, same stem —
+    ``bearded_dragon.onnx`` -> ``bearded_dragon.ncnn.param`` /
+    ``bearded_dragon.ncnn.bin`` (the release-asset names)."""
+    param = (config.get("ncnn_model_param") or "").strip()
+    bin_ = (config.get("ncnn_model_bin") or "").strip()
+    if param and bin_:
+        return param, bin_
+    stem = model_path[:-5] if model_path.lower().endswith(".onnx") else model_path
+    return param or stem + ".ncnn.param", bin_ or stem + ".ncnn.bin"
+
+
+def _make_ncnn_detector(config: dict, class_names: tuple[str, ...]):
+    """Build the NCNN detector for an armv7 machine. Raises
+    DetectorUnavailable (missing files, hash mismatch, ncnn not
+    installed) so make_detector falls back to motion with the same
+    loud, honest mode label as a broken ONNX setup — never a silent
+    run on an unverified or wrong model."""
+    from ncnn_detector import NcnnDetector
+
+    model_path = (config.get("model_path") or "").strip()
+    param_path, bin_path = _ncnn_model_paths(config, model_path)
+    return NcnnDetector(
+        param_path,
+        bin_path,
+        confidence_threshold=min(
+            float(config.get("uncertainty_low", 0.20)),
+            float(config.get("confidence_threshold", 0.45)),
+        ),
+        class_names=class_names,
+        param_sha256=(config.get("ncnn_param_sha256") or "").strip(),
+        bin_sha256=(config.get("ncnn_bin_sha256") or "").strip(),
+    )
+
+
+# --------------------------------------------------------------------------
 # Factory
 # --------------------------------------------------------------------------
 
@@ -386,6 +444,15 @@ def make_detector(config: dict):
     model_path = (config.get("model_path") or "").strip()
     if model_path:
         try:
+            if _machine_is_armv7():
+                # 32-bit ARM: onnxruntime has no armv7l wheel, so this
+                # machine runs the NCNN conversion of the same model.
+                # The .onnx file itself is never touched on this path.
+                class_names = ()
+                labelmap_path = (config.get("labelmap_path") or "").strip()
+                if labelmap_path:
+                    class_names = load_labelmap(labelmap_path)
+                return _make_ncnn_detector(config, class_names), "model"
             _verify_model_sha256(
                 model_path, (config.get("model_sha256") or "").strip()
             )

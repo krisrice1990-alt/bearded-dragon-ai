@@ -133,13 +133,34 @@ expects these exact paths. Keep the names exactly as shown:
 1. Using Samba / File editor / SSH on your Home Assistant box, open the
    **share** folder and create a folder inside it called
    `animal_detector`.
-2. Download the v1 model from the project release and copy it in
-   as `bearded_dragon.onnx` (the release file already has the right
-   name — no rename needed):
-   - Download:
+2. Download the model files **for your machine's architecture**
+   from the project releases and copy them in. Everything else in
+   setup is identical on every architecture — the add-on detects
+   the machine and runs the right engine by itself — but the model
+   download differs:
+   - **amd64 or aarch64** (almost all PCs; Pi 4/Pi 5 with a 64-bit
+     OS): download the v1 model and copy it in as
+     `bearded_dragon.onnx` (the release file already has the right
+     name — no rename needed):
      https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.0.0/bearded_dragon.onnx
-   - After copying, the file should be about 12 MB. If it is much
+     After copying, the file should be about 12 MB. If it is much
      smaller, the copy did not finish — copy it again.
+   - **armv7** (32-bit ARM): download **both** files from the
+     v1.4.0 release and copy both into `/share/animal_detector/`,
+     keeping those exact names:
+     https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.4.0/bearded_dragon.ncnn.param
+     https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.4.0/bearded_dragon.ncnn.bin
+     You do not need the `.onnx` file on armv7. Leave `model_path`
+     in the settings pointing at
+     `/share/animal_detector/bearded_dragon.onnx` — the add-on
+     derives the NCNN file names from it.
+
+   Not sure which architecture you have? 64-bit is by far the most
+   common, so use the `.onnx` file. If your machine is actually
+   armv7, the add-on log will say the NCNN param file was not
+   found and the add-on runs in motion-only mode until the two
+   NCNN files are copied in — nothing breaks, it just isn't
+   detecting your animal yet.
 3. Put the labelmap in the same folder as `bearded_dragon.txt`:
    copy `examples/profile_01_bearded_dragon/labelmap.txt` from this
    repository and save it under that name. Its content is exactly:

@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.4.0
+
+- 32-bit ARM (armv7) support: Home Assistant installs on armv7
+  hardware now get a working build. ONNX Runtime publishes no
+  32-bit ARM build, so the armv7 image runs the same trained model
+  converted to NCNN format (release assets
+  `bearded_dragon.ncnn.param` / `bearded_dragon.ncnn.bin`). The
+  add-on detects the machine and selects the engine itself — there
+  is nothing to configure. Measured equivalence on the project's
+  70-image test set: every image agreed on presence, and confidence
+  differed by at most 0.0012 (the reference photo: 0.6984 NCNN vs
+  0.6979 ONNX).
+- The documented PC minimum is now a tested one: any 64-bit x86
+  CPU with SSE3 (in practice every 64-bit PC CPU from about 2005
+  on). The legacy dependency set was verified under CPU-restricted
+  emulation — the restriction proven by instruction traps — down
+  to that floor; below SSE3 its numpy refuses to start, and
+  nothing is claimed below the tested floor. One detection scan
+  peaks at about 110 MB of memory.
+- The README gains a "What it runs on" section, and the install
+  guide's model step now branches by architecture.
+- No change to detection behaviour on 64-bit machines: the ONNX
+  path is unchanged.
+- Also folds in the interim App Store visibility fix (already on
+  main between 1.3.0 and this release): the invalid
+  `watchdog: true` line removed, and the zone/event schema syntax
+  corrected to Supervisor's `[float]` / `[str]` form, so the
+  add-on validates under Supervisor's strict config schema.
+
 ## 1.3.0
 
 - Fixed: activity daily summaries and the routine baseline now

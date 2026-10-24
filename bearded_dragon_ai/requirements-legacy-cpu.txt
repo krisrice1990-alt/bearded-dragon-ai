@@ -5,10 +5,15 @@
 # the Dockerfile can pick the set the CPU can actually execute. Every
 # other machine installs requirements.txt, unchanged.
 #
-#  - onnxruntime : pinned to 1.17.3 for this path. Its wheels predate the
-#                  AVX2 baseline of current releases (whose binaries die
-#                  with SIGILL — "Illegal instruction" — on CPUs without
-#                  AVX2). 1.17.3 is the last 1.17 patch; the 1.16 line
+#  - onnxruntime : pinned to 1.17.3 for this path. QEMU CPU-restriction
+#                  testing (2026-10-24) verified this set runs real
+#                  inference on CPU profiles down to the SSE3 baseline
+#                  (x86-64 + SSE3); below SSE3, numpy 1.26.4 itself
+#                  refuses to import — its wheel baseline is
+#                  SSE+SSE2+SSE3. Newer pins keep raising the floor
+#                  (e.g. numpy >= 2.5 requires x86-64-v2), so this set
+#                  is the conservative choice for old CPUs. 1.17.3 is
+#                  the last 1.17 patch; the 1.16 line
 #                  cannot be used here at all because it ships no
 #                  Python 3.12 wheel (binary resolution checked against
 #                  PyPI 2026-10-24: earliest cp312 wheel is 1.17.0).

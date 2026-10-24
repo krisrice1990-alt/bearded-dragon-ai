@@ -1,8 +1,15 @@
 # Per-arch base images for the Home Assistant add-on builder.
-# Both supported arches use the same multi-arch Debian (glibc) python
-# image: onnxruntime ships manylinux wheels for amd64 and aarch64 only —
-# no musllinux wheel (rules out the Alpine HA base images) and no armv7
-# wheel (armv7 is therefore absent from config.yaml's arch list too).
+# amd64 + aarch64 use the same multi-arch Debian (glibc) python image:
+# onnxruntime ships manylinux wheels for those two arches only — no
+# musllinux wheel (rules out the Alpine HA base images) and no armv7
+# wheel.
+# armv7 therefore gets a different base and a different engine: plain
+# Debian (glibc) slim, whose system Python 3.11 + apt numpy/Pillow the
+# Dockerfile installs, plus the official ncnn wheel (which does publish
+# armv7l builds) running the NCNN conversion of the model. Same
+# add-on, same behaviour — the engine is chosen by architecture, never
+# by the user.
 build_from:
   aarch64: python:3.12-slim-bookworm
   amd64: python:3.12-slim-bookworm
+  armv7: debian:bookworm-slim
