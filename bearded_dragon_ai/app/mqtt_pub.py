@@ -107,6 +107,21 @@ DIAGNOSTICS_SENSORS = (
     ("camera_failures_today", None),
 )
 
+# Learning App sensors (docs/LEARNING_CONTRACT.md), one set per
+# camera/device on the SAME device as presence: entity names are
+# learning_<key> (learning_examples_total, learning_pending_uploads,
+# learning_last_sync, learning_last_confirmed_activity); states are
+# published by publish_learning_stats(). Their discovery configs are
+# only emitted once the learning inbox is enabled
+# (enable_learning_inbox), so a publisher that never opts in behaves
+# exactly as before: (sensor key, device_class or None).
+LEARNING_SENSORS = (
+    ("examples_total", None),
+    ("pending_uploads", None),
+    ("last_sync", "timestamp"),
+    ("last_confirmed_activity", None),
+)
+
 
 class MqttPublisher:
     """Discovery + presence state for one camera and its model classes."""
@@ -129,6 +144,13 @@ class MqttPublisher:
         self.availability_topic = f"animal_detector/{self.node}/availability"
         self.activity_enabled = bool(activity_enabled)
         self._client = client  # injectable for tests
+        # Learning App inbox (opt-in via enable_learning_inbox): the
+        # handler callable(topic, payload_bytes), the newest app
+        # status dict seen, and the last learning values published
+        # (re-sent on reconnect by _on_connect).
+        self._learning_handler = None
+        self._last_learning_status: dict | None = None
+        self._learning_published: dict[str, str] = {}
 
     # -- topics / discovery payloads ------------------------------------
     def state_topic(self, class_name: str) -> str:
@@ -153,6 +175,19 @@ class MqttPublisher:
 
     def diagnostics_topic(self, sensor_key: str) -> str:
         return f"animal_detector/{self.node}/diagnostics/{sensor_key}"
+
+    def learning_state_topic(self, sensor_key: str) -> str:
+        return f"animal_detector/{self.node}/learning/{sensor_key}"
+
+    def learning_inbox_topic(self) -> str:
+        return f"animal_detector/{self.node}/learning/inbox"
+
+    def learning_status_topic(self) -> str:
+        return f"animal_detector/{self.node}/learning/status"
+
+    def learning_topics(self) -> list[str]:
+        """The two contract topics the learning inbox subscribes to."""
+        return [self.learning_inbox_topic(), self.learning_status_topic()]
 
     def _device_block(self) -> dict:
         return {
@@ -242,6 +277,24 @@ class MqttPublisher:
                         json.dumps(diag_cfg),
                     )
                 )
+        if self._learning_handler is not None:
+            for sensor_key, device_class in LEARNING_SENSORS:
+                learn_cfg = {
+                    "name": f"learning {sensor_key.replace('_', ' ')}",
+                    "unique_id": f"{self.device_id}_learning_{sensor_key}",
+                    "state_topic": self.learning_state_topic(sensor_key),
+                    "availability_topic": self.availability_topic,
+                    "device": self._device_block(),
+                }
+                if device_class:
+                    learn_cfg["device_class"] = device_class
+                msgs.append(
+                    (
+                        f"{self.prefix}/sensor/"
+                        f"{self.node}_learning_{sensor_key}/config",
+                        json.dumps(learn_cfg),
+                    )
+                )
         return msgs
 
     # -- connection ------------------------------------------------------
@@ -266,6 +319,8 @@ class MqttPublisher:
             client.tls_set()  # system CA store, hostname verified
         client.will_set(self.availability_topic, payload="offline", qos=1, retain=True)
         client.on_connect = self._on_connect
+        if self._learning_handler is not None:
+            client.on_message = self._on_message
         host = self.settings["host"]
         port = int(self.settings["port"])
         try:
@@ -289,6 +344,51 @@ class MqttPublisher:
         client.publish(self.availability_topic, "online", qos=1, retain=True)
         for topic, payload in self.discovery_messages():
             client.publish(topic, payload, qos=1, retain=True)
+        if self._learning_handler is not None:
+            # (Re)subscribe on every connect: paho subscriptions do
+            # not survive a reconnect with a clean session.
+            self._subscribe_learning(client)
+            # Re-send the retained learning values cached by
+            # publish_learning_stats(), so a reconnect restores them.
+            for sensor_key, payload in self._learning_published.items():
+                client.publish(
+                    self.learning_state_topic(sensor_key),
+                    payload, qos=1, retain=True)
+
+    # -- learning inbox (opt-in; contract in docs/LEARNING_CONTRACT.md) --
+    def enable_learning_inbox(self, handler) -> None:
+        """Opt in to receiving Learning App messages.
+
+        ``handler`` is a callable(topic, payload_bytes). Once enabled,
+        the two contract topics are subscribed on the existing
+        connection (in _on_connect, so reconnects resubscribe) and the
+        learning sensor discovery configs are emitted. Existing
+        publish-only behaviour is unchanged until this is called.
+        """
+        self._learning_handler = handler
+        if self._client is not None:
+            self._client.on_message = self._on_message
+            self._subscribe_learning(self._client)
+
+    def _subscribe_learning(self, client) -> None:
+        subscribe = getattr(client, "subscribe", None)
+        if subscribe is None:
+            return
+        subscribe([(topic, 1) for topic in self.learning_topics()])
+
+    def _on_message(self, client, userdata, msg) -> None:
+        """Dispatch an inbound message to the learning handler.
+
+        Runs on paho's network thread: a handler failure is logged,
+        never propagated — it must not kill the loop or the worker.
+        """
+        if self._learning_handler is None:
+            return
+        try:
+            self._learning_handler(msg.topic, msg.payload)
+        except Exception:
+            log.exception(
+                "learning message handler failed for topic %s", msg.topic)
 
     def disconnect(self) -> None:
         if self._client is None:
@@ -395,3 +495,51 @@ class MqttPublisher:
             qos=1,
             retain=True,
         )
+
+    def publish_learning_stats(self, stats: dict,
+                               status: dict | None = None) -> None:
+        """Publish the Learning App sensors (retained, QoS 1).
+
+        ``stats`` is LearningStore.stats(); ``status`` is the newest
+        parsed learning_status message, if one has been seen. Values
+        with no source are simply not published — in particular
+        pending_uploads comes only from the app's own status message
+        (never invented here), and last_sync is the newest of the
+        store's last received event and the status's last_sync_at.
+        """
+        if self._client is None:
+            raise MqttError("publish attempted before connect()")
+        if status is not None:
+            self._last_learning_status = status
+        effective_status = (
+            status if status is not None else self._last_learning_status)
+
+        values: dict[str, str] = {
+            "examples_total": str(int(stats.get("total", 0))),
+        }
+        if effective_status is not None:
+            pending = effective_status.get("pending_uploads")
+            if pending is not None:
+                values["pending_uploads"] = str(int(pending))
+        sync_candidates = [
+            value for value in (
+                stats.get("last_sync"),
+                effective_status.get("last_sync_at")
+                if effective_status else None,
+            )
+            if value
+        ]
+        if sync_candidates:
+            values["last_sync"] = max(sync_candidates)
+        activity = stats.get("last_confirmed_activity")
+        if activity:
+            values["last_confirmed_activity"] = str(activity)
+
+        for sensor_key, payload in values.items():
+            self._client.publish(
+                self.learning_state_topic(sensor_key),
+                payload,
+                qos=1,
+                retain=True,
+            )
+        self._learning_published.update(values)
