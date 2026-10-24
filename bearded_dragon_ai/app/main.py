@@ -15,6 +15,13 @@ This process opens NO listening sockets and accepts NO inbound
 connections — every connection is one it initiates. Service calls to
 Home Assistant stay restricted to `notify` by app/ha_api.py.
 
+A fatal crash is written as a timestamped report to the crash log
+directory (default /share/animal_detector/logs, kept across restarts)
+before the process exits; on the next start the newest report is
+surfaced in the log and, if a notify service is configured with the
+`crash` event enabled, sent as a Home Assistant notification. The
+Supervisor watchdog (config.yaml) restarts the add-on after a crash.
+
 Run as ``python3 -u /app/main.py`` (see run.sh).
 """
 from __future__ import annotations
@@ -24,6 +31,7 @@ import logging
 import os
 import sys
 import time
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -39,6 +47,87 @@ log = logging.getLogger("animal_detector")
 # republished on CHANGE, plus a heartbeat refresh of the retained state
 # at least this often, so fast scanning never floods MQTT or HA history.
 HEARTBEAT_SECONDS = 60.0
+
+
+MAX_CRASH_LOGS = 20
+
+
+def write_crash_log(directory: str, exc: BaseException, keep: int = MAX_CRASH_LOGS):
+    """Write a timestamped crash report and prune old ones. Best-effort:
+    returns the report path, or None if the directory is unwritable."""
+    try:
+        os.makedirs(directory, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
+        path = os.path.join(directory, f"crash_{stamp}.log")
+        body = "".join(
+            traceback.format_exception(type(exc), exc, exc.__traceback__)
+        )
+        with open(path, "w") as fh:
+            fh.write(f"Animal Detector crash at {stamp}\n\n{body}")
+        files = sorted(
+            (
+                os.path.join(directory, f)
+                for f in os.listdir(directory)
+                if f.startswith("crash_")
+            ),
+            key=os.path.getmtime,
+        )
+        for old in files[: max(0, len(files) - keep)]:
+            os.unlink(old)
+        return path
+    except OSError:
+        return None
+
+
+def unreported_crash_logs(directory: str) -> list[str]:
+    """Crash reports not yet surfaced (reported ones gain a suffix)."""
+    try:
+        return sorted(
+            os.path.join(directory, f)
+            for f in os.listdir(directory)
+            if f.startswith("crash_") and f.endswith(".log")
+        )
+    except OSError:
+        return []
+
+
+def mark_crash_reported(path: str) -> None:
+    try:
+        os.replace(path, path + ".reported")
+    except OSError:
+        pass
+
+
+def report_previous_crashes(config: dict, ha) -> None:
+    """Surface crash reports left by previous runs: always in the log,
+    plus a Home Assistant notification when one is configured for the
+    `crash` event. Reports stay on disk afterwards (renamed .reported).
+    """
+    directory = str(config.get("crash_log_dir", "/share/animal_detector/logs"))
+    pending = unreported_crash_logs(directory)
+    if not pending:
+        return
+    for path in pending:
+        log.warning("previous crash log found: %s", path)
+    service = str(config.get("notify_service", "")).strip()
+    events = config.get("notify_events") or []
+    if service and "crash" in events:
+        newest = pending[-1]
+        try:
+            with open(newest) as fh:
+                detail = fh.read()[-1200:]
+        except OSError:
+            detail = "(could not read the crash log file)"
+        try:
+            ha.notify(
+                service,
+                "Animal Detector crashed",
+                f"A previous run crashed. Newest crash log: {newest}\n\n{detail}",
+            )
+        except Exception:
+            log.exception("crash notification failed")
+    for path in pending:
+        mark_crash_reported(path)
 
 
 def _frame_array(jpeg_bytes: bytes, analysis_width: int):
@@ -197,34 +286,55 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     ha = HomeAssistantAPI()
-    detector, mode = make_detector(config)
-    log.info("detector mode: %s", mode)
     try:
-        settings = resolve_mqtt_settings(config, ha)
-    except MqttError as exc:
-        log.error("MQTT unavailable: %s", exc)
-        return 2
-    classes = list(getattr(detector, "class_names", ()) or ()) or (
-        ["motion"] if mode.startswith("motion") else ["class_0"]
-    )
-    publisher = MqttPublisher(
-        settings,
-        config["camera_entity"],
-        classes,
-        discovery_prefix=config.get("discovery_prefix", "homeassistant"),
-    )
-    publisher.connect()
-    collector = UncertainFrameCollector(
-        config.get("uncertain_dir", "/data/uncertain"),
-        max_frames=int(config.get("max_uncertain_frames", 200)),
-    )
-    worker = Worker(config, ha, detector, publisher, collector)
-    try:
-        worker.run_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        publisher.disconnect()
+        report_previous_crashes(config, ha)
+        detector, mode = make_detector(config)
+        log.info("detector mode: %s", mode)
+        try:
+            settings = resolve_mqtt_settings(config, ha)
+        except MqttError as exc:
+            log.error("MQTT unavailable: %s", exc)
+            return 2
+        classes = list(getattr(detector, "class_names", ()) or ()) or (
+            ["motion"] if mode.startswith("motion") else ["class_0"]
+        )
+        publisher = MqttPublisher(
+            settings,
+            config["camera_entity"],
+            classes,
+            discovery_prefix=config.get("discovery_prefix", "homeassistant"),
+        )
+        publisher.connect()
+        collector = UncertainFrameCollector(
+            config.get("uncertain_dir", "/data/uncertain"),
+            max_frames=int(config.get("max_uncertain_frames", 200)),
+        )
+        worker = Worker(config, ha, detector, publisher, collector)
+        try:
+            worker.run_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            publisher.disconnect()
+    except Exception as exc:  # fatal: save a crash report, then exit
+        crash_dir = str(
+            config.get("crash_log_dir", "/share/animal_detector/logs")
+        )
+        path = write_crash_log(crash_dir, exc)
+        log.exception("fatal crash - report saved to %s", path)
+        service = str(config.get("notify_service", "")).strip()
+        if service and "crash" in (config.get("notify_events") or []):
+            try:
+                ha.notify(
+                    service,
+                    "Animal Detector crashed",
+                    f"The add-on crashed and stopped. Crash log: {path}",
+                )
+                if path:
+                    mark_crash_reported(path)
+            except Exception:
+                pass
+        return 3
     return 0
 
 

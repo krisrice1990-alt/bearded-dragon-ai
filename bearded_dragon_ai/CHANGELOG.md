@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.3
+
+- Crash logs: a fatal crash now writes a timestamped report to
+  `/share/animal_detector/logs/` before the add-on exits (newest 20
+  kept). The Supervisor watchdog is enabled, so the add-on restarts
+  by itself; on the next start the crash is surfaced in the log and,
+  if a `notify_service` is set with the new `crash` notify event,
+  sent as a Home Assistant notification (phone app, email — whatever
+  notify service you point it at).
+
 ## 1.1.2
 
 - `scan_interval` range widened: pick anything from 2 seconds to

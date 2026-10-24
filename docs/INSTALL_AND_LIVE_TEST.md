@@ -653,6 +653,24 @@ entities at that moment.
 
 ---
 
+### Crash logs — if the add-on ever dies
+
+- The add-on has the Supervisor **watchdog** on: if it crashes, Home
+  Assistant restarts it automatically.
+- Before exiting, a crash writes a timestamped report to
+  `/share/animal_detector/logs/` (for example
+  `crash_20261024_120501.log`, newest 20 kept). The folder is in
+  `/share`, so it survives restarts and updates, and you can open it
+  with the File editor or Samba.
+- On the next start, the crash shows in the add-on **Log** tab as
+  `previous crash log found: …`. If you set `notify_service` (Step
+  1.4) and left `crash` in `notify_events`, you also get a Home
+  Assistant notification with the newest report attached in the
+  message — point `notify_service` at an email notify service if you
+  want crash reports by email.
+- Asking for help? Send the newest `crash_*.log` file — it says
+  exactly what failed, in order.
+
 ## Appendix — exact reference values
 
 Copied from the code and the example profile. Do not retype from memory

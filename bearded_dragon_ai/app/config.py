@@ -11,7 +11,7 @@ import os
 
 OPTIONS_PATH = os.environ.get("BD_OPTIONS_PATH", "/data/options.json")
 
-KNOWN_NOTIFY_EVENTS = ("camera_offline", "camera_recovered", "hiding_long")
+KNOWN_NOTIFY_EVENTS = ("camera_offline", "camera_recovered", "hiding_long", "crash")
 LOG_LEVELS = ("debug", "info", "warning", "error")
 
 
@@ -51,7 +51,8 @@ DEFAULTS = {
     "mqtt_password": "",
     "discovery_prefix": "homeassistant",
     "notify_service": "",
-    "notify_events": ["camera_offline", "camera_recovered"],
+    "notify_events": ["camera_offline", "camera_recovered", "crash"],
+    "crash_log_dir": "/share/animal_detector/logs",
     "log_level": "info",
 }
 
