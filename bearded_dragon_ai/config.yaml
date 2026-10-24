@@ -17,6 +17,11 @@ startup: application
 boot: auto
 hassio_api: true
 homeassistant_api: true
+map:
+  - type: share
+    read_only: false
+services:
+  - mqtt:want
 options:
   camera_entity: camera.terrarium
   scan_interval: 10
