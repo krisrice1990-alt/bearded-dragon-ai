@@ -287,6 +287,48 @@ class TestDockerfileBase(unittest.TestCase):
             )
 
 
+class TestDockerfileSinglePassInstall(unittest.TestCase):
+    """The base set + live-view set must install in ONE pip pass.
+
+    Regression guard for the v1.5.0 live failure (2026-10-24): the
+    live-view requirements were installed in a second, separate
+    pip run after the legacy-CPU set, so nothing held the legacy
+    numpy 1.26.4 pin and pip upgraded numpy to a 2.x wheel whose
+    baseline is x86-64-v2 — the add-on crash-looped at import on
+    pre-v2 CPUs ("NumPy was built with baseline optimizations:
+    (X86_V2) but your machine doesn't support"). In a single pass
+    the resolver keeps the pinned numpy and picks the compatible
+    OpenCV build instead.
+    """
+
+    def _pip_install_segments(self):
+        text = _read(DOCKERFILE).replace("\\\n", " ")
+        return re.findall(r"pip install[^;]*", text)
+
+    def test_live_requirements_never_install_alone(self):
+        segments = self._pip_install_segments()
+        self.assertTrue(segments, "no pip install found in Dockerfile")
+        live = [s for s in segments if "requirements-live.txt" in s]
+        self.assertEqual(
+            len(live), 2,
+            "expected the live-view set in exactly the legacy and "
+            f"standard installs, got segments: {segments}",
+        )
+        for segment in live:
+            self.assertGreaterEqual(
+                segment.count("-r /tmp/requirements"), 2,
+                "live-view requirements install on their own in "
+                f"{segment!r}: a separate unconstrained install "
+                "upgrades numpy past the base set's pin (the "
+                "v1.5.0 legacy-CPU crash loop)",
+            )
+
+    def test_armv7_install_has_no_live_requirements(self):
+        for segment in self._pip_install_segments():
+            if "requirements-armv7.txt" in segment:
+                self.assertNotIn("requirements-live.txt", segment)
+
+
 class TestConfigYamlSurface(unittest.TestCase):
     """(b) No ports; Ingress only for the read-only panel; exact arches."""
 

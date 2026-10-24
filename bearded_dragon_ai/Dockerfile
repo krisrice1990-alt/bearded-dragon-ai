@@ -47,20 +47,28 @@ RUN if [ "$(uname -m)" = "armv7l" ]; then \
 # set — the safe direction, since that stack also runs fine on modern
 # CPUs.
 COPY requirements.txt requirements-legacy-cpu.txt requirements-armv7.txt requirements-live.txt /tmp/
+# The chosen set and the live-view set are installed in ONE pip run,
+# in a single resolver pass — never as a second, separate install.
+# A separate live-view install has nothing holding the base set's
+# pins, so pip upgrades shared packages past them: shipped in
+# v1.5.0, it replaced the legacy path's numpy 1.26.4 (the last
+# numpy whose wheel runs on pre-x86-64-v2 CPUs) with numpy 2.x
+# (wheel baseline x86-64-v2), and the add-on crash-looped at
+# import time on exactly the old PCs the legacy set exists for
+# (live failure 2026-10-24, "NumPy was built with baseline
+# optimizations: (X86_V2) but your machine doesn't support").
+# In one pass the resolver instead picks the OpenCV build that
+# fits the pinned numpy (4.11.x beside numpy 1.26.4). armv7 is the
+# exception: it has no live-view wheel at all, so it installs its
+# own set alone and the panel uses the latest-frame view there.
 RUN if [ "$(uname -m)" = "armv7l" ]; then \
-        echo "armv7 detected: installing NCNN-engine requirements"; \
+        echo "armv7 detected: installing NCNN-engine requirements (no live-view wheel for armv7; panel uses the latest-frame view)"; \
         pip install --no-cache-dir --prefer-binary --break-system-packages -r /tmp/requirements-armv7.txt; \
     elif [ "$(uname -m)" = "x86_64" ] && ! grep -qw avx2 /proc/cpuinfo; then \
-        echo "x86_64 CPU without AVX2 detected: installing legacy-CPU requirements"; \
-        pip install --no-cache-dir --prefer-binary -r /tmp/requirements-legacy-cpu.txt; \
+        echo "x86_64 CPU without AVX2 detected: installing legacy-CPU requirements + live-view requirements in one pass"; \
+        pip install --no-cache-dir --prefer-binary -r /tmp/requirements-legacy-cpu.txt -r /tmp/requirements-live.txt; \
     else \
-        pip install --no-cache-dir --prefer-binary -r /tmp/requirements.txt; \
-    fi \
-    && if [ "$(uname -m)" != "armv7l" ]; then \
-        echo "installing live-view requirements (OpenCV headless for the panel's optional RTSP view)"; \
-        pip install --no-cache-dir --prefer-binary -r /tmp/requirements-live.txt; \
-    else \
-        echo "armv7: no OpenCV wheel for this architecture - skipping live-view requirements; the panel will use the latest-frame view"; \
+        pip install --no-cache-dir --prefer-binary -r /tmp/requirements.txt -r /tmp/requirements-live.txt; \
     fi \
     && rm -f /tmp/requirements.txt /tmp/requirements-legacy-cpu.txt /tmp/requirements-armv7.txt /tmp/requirements-live.txt
 

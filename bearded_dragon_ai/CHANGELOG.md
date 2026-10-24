@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.5.1 (2026-10-24)
+
+- Fixed: the 1.5.0 image crash-looped on older x86-64 PCs (CPUs
+  without AVX2, the legacy-CPU install path). The live-view
+  packages were installed in a separate step after the legacy
+  set, and that second step upgraded numpy from the legacy
+  set's pinned 1.26.4 to a 2.x build whose wheel needs
+  x86-64-v2 — so the add-on died at startup with "NumPy was
+  built with baseline optimizations: (X86_V2) but your machine
+  doesn't support: (X86_V2)". The base set and the live-view
+  set are now installed in a single pass, so the resolver keeps
+  the pinned numpy and picks the compatible live-view build.
+  No behaviour or settings change.
+
 ## 1.5.0 (2026-10-24)
 
 - Added: a sidebar panel, "Animal Detector", served through Home
