@@ -131,6 +131,22 @@ module exists, in the narrowest shape that delivers it:
   snapshot itself stays in the gallery. Training data
   only, exactly like Yes/No: nothing here reaches live
   detection.
+- Show the detection (v1.7.1). The panel HOME hero picture
+  and the Teach live card both draw the worker's detections
+  on the picture: every detection at/above the working
+  threshold as a solid box with a "label · N%" chip, and —
+  only when nothing passed — the best unsure-band candidate
+  as a dashed amber "maybe · N%" box; nothing seen, no box.
+  PanelState carries the detections list and the unsure
+  candidate WITH the frame they were computed from (stored
+  atomically in update(); a newer frame handed in without
+  them clears them, so a box never lands on a frame it was
+  not computed from). On stream surfaces the moving picture
+  is newer than any scan, so the overlay carries a
+  "from the <time> check" caption — the app scans stills
+  every scan_interval and never fakes continuous tracking.
+  Presence tiles and the overlay come from the same cycle's
+  detections in the worker, so they always agree.
 - Zones drawer (v1.6.0; Zones v2 in v1.7.0). Its OWN
   section, "Zones" — not inside Settings. The newest live
   frame (a frozen grab from the same live view; the
@@ -474,6 +490,13 @@ _PAGE_HTML = r"""
         background: var(--mint); color: #08130c; font-size: 11.5px;
         font-weight: 700; padding: 2px 9px; border-radius: 999px;
         white-space: nowrap; }
+  .detoverlay { position: absolute; inset: 0; pointer-events: none; }
+  .detbox.unsure { border-style: dashed; border-color: var(--amber); }
+  .detbox.unsure .detlabel { background: var(--amber); }
+  .detcaption { position: absolute; left: 12px; bottom: 12px;
+        padding: 4px 10px; border-radius: 999px; font-size: 11.5px;
+        font-weight: 600; background: rgba(10,16,12,.72);
+        color: var(--ink); backdrop-filter: blur(6px); }
   .striplabel { font-size: 13px; color: var(--dim); margin: 14px 0 6px; }
   .strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 8px; }
   .strip img { width: 96px; height: 64px; object-fit: cover;
@@ -553,6 +576,8 @@ _PAGE_HTML = r"""
     <div class="noframe" id="noframe">Waiting for the first frame…</div>
     <span class="chip left"><span class="dot"></span><span id="chipcam">camera</span></span>
     <span class="chip right" id="chipmode">Latest frame</span>
+    <div class="detoverlay" id="herooverlay"></div>
+    <div class="detcaption" id="herocaption" hidden></div>
   </div>
   <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
 
@@ -650,6 +675,66 @@ function setHero(s){
   }
   if (s.frame_at !== lastFrameAt){ lastFrameAt = s.frame_at; img.src = "frame.jpg?t=" + Date.now(); }
 }
+// Show the detection (v1.7.1): one shared painter for the
+// hero picture and the Teach live card. DETECTED — every
+// threshold-passing detection in s.detections, a solid box
+// with a "label · N%" chip. UNSURE — only when nothing
+// passed, the best unsure-band candidate (s.live_candidate
+// with its server-computed uncertain flag) as a dashed
+// amber box with a "maybe · N%" chip, so the owner can
+// watch it nearly catch the tail. NOTHING — no box, clean
+// picture. Frame honesty: on a stills surface (stream
+// false) a box is drawn only on the frame it was computed
+// from (detection_frame_at must match frame_at when both
+// are known; PanelState also clears the data when a newer
+// frame arrives without it). On a stream surface the
+// moving picture is always newer than the last scan, so a
+// drawn overlay carries the "from the <time> check"
+// caption — the app scans stills, never continuous tracking.
+function paintDetections(overlay, caption, s, stream){
+  if (!overlay) return;
+  overlay.innerHTML = "";
+  if (caption){ caption.hidden = true; caption.textContent = ""; }
+  const dets = Array.isArray(s.detections) ? s.detections : [];
+  let drawn = [];
+  if (dets.length){
+    drawn = dets.map(d => ({det: d, unsure: false}));
+  } else {
+    const cand = s.live_candidate;
+    if (cand && cand.box && cand.uncertain)
+      drawn = [{det: cand, unsure: true}];
+  }
+  if (!stream && s.detection_frame_at && s.frame_at &&
+      s.detection_frame_at !== s.frame_at) drawn = [];
+  for (const item of drawn){
+    const d = item.det, b = d.box;
+    if (!b) continue;
+    const box = document.createElement("div");
+    box.className = item.unsure ? "detbox unsure" : "detbox";
+    box.style.left = (b[0] * 100) + "%";
+    box.style.top = (b[1] * 100) + "%";
+    box.style.width = Math.max(0, (b[2] - b[0]) * 100) + "%";
+    box.style.height = Math.max(0, (b[3] - b[1]) * 100) + "%";
+    const chip = document.createElement("span");
+    chip.className = "detlabel";
+    chip.textContent = item.unsure
+      ? "maybe · " + Math.round(d.confidence * 100) + "%"
+      : String(d.label || "candidate").replace(/_/g, " ") +
+        " · " + Math.round(d.confidence * 100) + "%";
+    box.appendChild(chip);
+    overlay.appendChild(box);
+  }
+  if (stream && drawn.length && caption){
+    const at = s.detection_frame_at || s.frame_at;
+    caption.hidden = false;
+    caption.textContent = at
+      ? "from the " + new Date(at).toLocaleTimeString() + " check"
+      : "from the last check";
+  }
+}
+function renderHeroDetections(s){
+  paintDetections($("herooverlay"), $("herocaption"), s, !!s.live);
+}
 function render(s){
   // Pick up the current form token first (v1.5.5): if the app
   // restarted since this page loaded, this is a new boot's
@@ -675,6 +760,7 @@ function render(s){
   $("frameat").textContent = s.live ? "" :
     (s.frame_at ? "Frame " + ageText(s.frame_at) + " · " + new Date(s.frame_at).toLocaleTimeString() : "");
   setHero(s);
+  renderHeroDetections(s);
   $("cards").innerHTML = s.classes.map(c =>
     '<div class="card"><div class="name">' + esc(c.name.replace(/_/g, " ")) + '</div>' +
     '<div class="verdict ' + (c.present ? "present" : "absent") + '">' +
@@ -1130,14 +1216,18 @@ function renderTeach(s){
       '</div>';
   }
 }
-// Teach live card (v1.6.0): the Teach the AI section OPENS
-// with the live view — the same live.mjpg stream the hero
-// uses (the panel's one live plumbing; no second stream
-// path). The detector's current best candidate is drawn over
-// it as a box with a label + confidence chip when PanelState
-// has one; without one the feed simply shows with no box. No
-// live stream configured means a plain, honest state — never
-// a faked feed. The skeleton is built once per live-mode
+// Teach live card (v1.6.0; detection overlay v1.7.1): the
+// Teach the AI section OPENS with the live view — the same
+// live.mjpg stream the hero uses (the panel's one live
+// plumbing; no second stream path). The worker's detections
+// are drawn over it with the shared painter (paintDetections,
+// the same three states as the hero: solid boxes for
+// threshold detections, a dashed amber "maybe" box for the
+// unsure candidate, nothing when nothing was seen), plus
+// the "from the <time> check" caption — the moving picture
+// is newer than the scan the boxes came from. No live
+// stream configured means a plain, honest state — never a
+// faked feed. The skeleton is built once per live-mode
 // change; the overlay is updated in place each refresh.
 let teachLiveMode = "";
 function renderTeachLive(s){
@@ -1148,10 +1238,11 @@ function renderTeachLive(s){
       $("teachlive").innerHTML =
         '<div class="livewrap"><img id="teachliveimg" src="live.mjpg" ' +
         'alt="Live camera view">' +
-        '<div class="detbox" id="teachdetbox" hidden>' +
-        '<span class="detlabel" id="teachdetlabel"></span></div></div>' +
-        '<div class="hint">Live view — when the AI has a candidate, ' +
-        'its box is drawn on the picture.</div>';
+        '<div class="detoverlay" id="teachoverlay"></div>' +
+        '<div class="detcaption" id="teachdetcaption" hidden></div></div>' +
+        '<div class="hint">Live view — when the AI spots your ' +
+        'animal, the box is drawn on the picture: solid when ' +
+        'it\'s sure, dashed amber when it\'s only maybe.</div>';
     } else {
       $("teachlive").innerHTML =
         '<div class="livewrap"><div class="noframe">' +
@@ -1161,21 +1252,7 @@ function renderTeachLive(s){
     }
   }
   if (!s.live || drawState) return;
-  const box = $("teachdetbox"), chip = $("teachdetlabel");
-  if (!box || !chip) return;
-  const cand = s.live_candidate;
-  if (cand && cand.box){
-    const b = cand.box;
-    box.hidden = false;
-    box.style.left = (b[0] * 100) + "%";
-    box.style.top = (b[1] * 100) + "%";
-    box.style.width = Math.max(0, (b[2] - b[0]) * 100) + "%";
-    box.style.height = Math.max(0, (b[3] - b[1]) * 100) + "%";
-    chip.textContent = String(cand.label || "candidate").replace(/_/g, " ") +
-      " · " + Math.round(cand.confidence * 100) + "%";
-  } else {
-    box.hidden = true;
-  }
+  paintDetections($("teachoverlay"), $("teachdetcaption"), s, true);
 }
 // The ask's focused picture (v1.6.0). One ask, three kinds of
 // picture: the live moment, an uncertain still from the review
@@ -1990,6 +2067,21 @@ class PanelState:
         # last cycle had no candidate at all. Plain data the
         # worker measured — the panel never invents one.
         self._candidate: dict | None = None
+        # Show the detection (v1.7.1): the latest cycle's
+        # threshold-passing detections (ALL of them, each
+        # {"label", "confidence", "box"}) as handed in via
+        # update(detections=...), plus the frame time those
+        # detections and the unsure candidate were computed
+        # from. Under the v1.7.1 split the worker hands
+        # `candidate` ONLY for the best unsure-band candidate
+        # and only when no detection passed, so the overlay's
+        # three states are: detections non-empty (DETECTED),
+        # else candidate in the unsure band (UNSURE), else
+        # nothing. _detection_frame_at binds the data to its
+        # frame: a box is drawn on a stills surface only when
+        # it matches the frame on show.
+        self._detections: list = []
+        self._detection_frame_at: str | None = None
         # The last frame frozen via freeze_live_frame(), with
         # its freeze id: a draw-the-box save for the live moment
         # must present the id, so the lesson filed is the exact
@@ -2137,11 +2229,22 @@ class PanelState:
     # candidate=None (a cycle with no candidate, or a failed
     # fetch) must.
     _CANDIDATE_UNSET = object()
+    # Same sentinel discipline for update(detections=...).
+    _DETECTIONS_UNSET = object()
+
+    @staticmethod
+    def _norm_detection(item) -> dict:
+        return {
+            "label": str(item.get("label", "")),
+            "confidence": float(item.get("confidence", 0.0)),
+            "box": [float(v) for v in item["box"]],
+        }
 
     def update(self, *, frame=None, frame_at=None, present=None,
                confidence=None, last_seen=None, camera_ok=None,
                stale=None, failures_today=None,
-               candidate=_CANDIDATE_UNSET) -> None:
+               candidate=_CANDIDATE_UNSET,
+               detections=_DETECTIONS_UNSET) -> None:
         with self._lock:
             if frame is not None:
                 self._frame = frame
@@ -2158,16 +2261,33 @@ class PanelState:
                 self._stale = bool(stale)
             if failures_today is not None:
                 self._failures_today = int(failures_today)
-            if candidate is not PanelState._CANDIDATE_UNSET:
+            det_passed = detections is not PanelState._DETECTIONS_UNSET
+            cand_passed = candidate is not PanelState._CANDIDATE_UNSET
+            if det_passed:
+                self._detections = [
+                    self._norm_detection(d) for d in (detections or [])]
+            if cand_passed:
                 if candidate is None:
                     self._candidate = None
                 else:
-                    self._candidate = {
-                        "label": str(candidate.get("label", "")),
-                        "confidence": float(
-                            candidate.get("confidence", 0.0)),
-                        "box": [float(v) for v in candidate["box"]],
-                    }
+                    self._candidate = self._norm_detection(candidate)
+            if det_passed or cand_passed:
+                # Frame honesty (v1.7.1): the detections and
+                # the unsure candidate bind to the frame in
+                # this same update (the worker's scan cycle
+                # produces them together), or to the frame
+                # already on show when no new frame rides
+                # along. Stored under the same lock — atomic.
+                self._detection_frame_at = self._frame_at
+            elif frame is not None:
+                # A newer frame handed in WITHOUT detection
+                # data: the previous cycle's boxes were not
+                # computed from it, so they must not land on
+                # it — clear them and bind the (empty) result
+                # to this frame.
+                self._detections = []
+                self._candidate = None
+                self._detection_frame_at = self._frame_at
 
     def live_frame_bytes(self) -> bytes | None:
         """The live view's newest frame right now, or None."""
@@ -2226,6 +2346,9 @@ class PanelState:
             meta = dict(self._meta)
             live_source = self._live
             candidate = dict(self._candidate) if self._candidate else None
+            detections = [
+                dict(d, box=list(d["box"])) for d in self._detections]
+            detection_frame_at = self._detection_frame_at
             base = {
                 "camera_entity": self.camera_entity,
                 "mode": self.mode,
@@ -2305,6 +2428,14 @@ class PanelState:
             candidate["uncertain"] = bool(
                 low <= candidate["confidence"] < high)
         base["live_candidate"] = candidate
+        # Show the detection (v1.7.1): ALL threshold-passing
+        # detections from the same cycle, and the frame time
+        # they (and the unsure candidate above) were computed
+        # from. The page draws a stills-surface box only when
+        # detection_frame_at matches the frame on show, and
+        # captions stream-surface boxes with that time.
+        base["detections"] = detections
+        base["detection_frame_at"] = detection_frame_at
         base["zones"] = self._resolved_zones()
         # Zones drawer canvas (v1.6.0): a frozen live frame when
         # the live view is actually delivering frames, else the

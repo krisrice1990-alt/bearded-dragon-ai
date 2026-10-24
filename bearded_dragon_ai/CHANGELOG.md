@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.7.1 (2026-10-24)
+
+- Added: show the detection. When the AI spots your
+  animal, the picture shows the box around it — solid
+  when it's sure, dashed when it's only maybe — so you
+  can see it detecting him, tail and all. The box is
+  drawn on the panel's main picture and on the Teach
+  the AI live view: a solid box with a "bearded_dragon
+  · 87%"-style label and score for every detection the
+  AI is sure of, and a dashed amber "maybe · 35%" box
+  when it nearly saw him (only a tail, say) but isn't
+  sure enough to count it. When it sees nothing, no box
+  is drawn. A box is only ever drawn on the picture it
+  was worked out from; on the live video the box comes
+  with a "from the … check" note saying which scan it
+  came from, because the app checks still pictures —
+  it doesn't pretend to track him between checks.
+
 ## 1.7.0 (2026-10-24)
 
 - Changed: the Zones section can now remove zones. Every

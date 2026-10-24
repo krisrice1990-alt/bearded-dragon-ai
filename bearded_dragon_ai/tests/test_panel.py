@@ -1956,16 +1956,30 @@ class TestPanelTeachLive(PanelStateCase):
     # -- candidate + canvas status --------------------------------
 
     def test_status_live_candidate_and_uncertain_band(self):
+        # v1.7.1 semantics: `candidate` is the UNSURE candidate
+        # only — the worker hands threshold-passing detections
+        # via update(detections=...) instead (see
+        # TestPanelDetectionOverlay below).
         self.state.update(candidate=self.candidate(0.30))
         cand = self.state.status()["live_candidate"]
         self.assertEqual(cand["label"], "bearded_dragon")
         self.assertAlmostEqual(cand["confidence"], 0.30)
         self.assertEqual(cand["box"], [0.10, 0.20, 0.50, 0.60])
         self.assertTrue(cand["uncertain"])  # 0.20 <= 0.30 < 0.45
-        self.state.update(candidate=self.candidate(0.90))
-        cand = self.state.status()["live_candidate"]
-        self.assertFalse(cand["uncertain"])  # sure: not asked
+        self.assertEqual(self.state.status()["detections"], [])
+        # A sure detection arrives as a detection, with no
+        # unsure candidate riding along: not asked, drawn solid.
+        self.state.update(
+            candidate=None,
+            detections=[{"label": "bearded_dragon", "confidence": 0.90,
+                         "box": [0.10, 0.20, 0.50, 0.60]}])
+        status = self.state.status()
+        self.assertIsNone(status["live_candidate"])
+        self.assertEqual(len(status["detections"]), 1)
+        self.assertAlmostEqual(
+            status["detections"][0]["confidence"], 0.90)
         # An update that does not mention the candidate keeps it.
+        self.state.update(candidate=self.candidate(0.30), detections=[])
         self.state.update(camera_ok=True)
         self.assertIsNotNone(self.state.status()["live_candidate"])
         # An explicit None (a cycle with no candidate) clears it.
@@ -1974,6 +1988,8 @@ class TestPanelTeachLive(PanelStateCase):
 
     def test_status_no_candidate_by_default(self):
         self.assertIsNone(self.state.status()["live_candidate"])
+        self.assertEqual(self.state.status()["detections"], [])
+        self.assertIsNone(self.state.status()["detection_frame_at"])
 
     def test_zones_canvas_prefers_live_then_snapshot_then_none(self):
         # Live source attached and ok: the canvas is live.
@@ -2201,16 +2217,184 @@ class TestPanelTeachLive(PanelStateCase):
         self.assertEqual(self.filed("yes"), [])
 
 
-class TestWorkerCandidateWiring(PanelStateCase):
-    """The worker hands its best detection candidate to the
-    panel each cycle (v1.6.0) — box, label, confidence — and
-    clears it on a cycle with no candidate."""
+class TestPanelDetectionOverlay(PanelStateCase):
+    """Show the detection (v1.7.1): PanelState carries ALL
+    threshold-passing detections plus the unsure candidate,
+    bound to the frame they were computed from, and the page
+    draws them on BOTH surfaces (hero + Teach live card) in
+    three states — solid DETECTED boxes, a dashed amber
+    UNSURE "maybe" box, or nothing."""
 
-    def test_worker_hands_best_candidate_to_panel(self):
+    T1 = "2026-10-24T18:30:00-02:30"
+    T2 = "2026-10-24T18:30:10-02:30"
+
+    def setUp(self):
+        super().setUp()
+        self.state.set_meta(
+            confidence_threshold=0.45, uncertainty_low=0.20)
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    @staticmethod
+    def det(conf=0.87, box=(0.10, 0.20, 0.50, 0.60), label="bearded_dragon"):
+        return {"label": label, "confidence": conf, "box": list(box)}
+
+    def fetch_page(self):
+        req = urllib.request.Request(self.base + "/")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.read().decode("utf-8")
+
+    # -- status data: the three states ---------------------------
+
+    def test_detected_state_all_passing_detections(self):
+        self.state.update(
+            frame=b"\xff\xd8f", frame_at=self.T1,
+            detections=[self.det(0.87), self.det(0.62)], candidate=None)
+        status = self.state.status()
+        self.assertEqual(len(status["detections"]), 2)
+        self.assertIsNone(status["live_candidate"])
+
+    def test_unsure_state_candidate_only_when_none_passed(self):
+        self.state.update(
+            frame=b"\xff\xd8f", frame_at=self.T1,
+            detections=[], candidate=self.det(0.35))
+        status = self.state.status()
+        self.assertEqual(status["detections"], [])
+        cand = status["live_candidate"]
+        self.assertAlmostEqual(cand["confidence"], 0.35)
+        self.assertTrue(cand["uncertain"])  # 0.20 <= 0.35 < 0.45
+
+    def test_nothing_state_is_empty(self):
+        self.state.update(
+            frame=b"\xff\xd8f", frame_at=self.T1,
+            detections=[], candidate=None)
+        status = self.state.status()
+        self.assertEqual(status["detections"], [])
+        self.assertIsNone(status["live_candidate"])
+
+    def test_multi_detection_preserved_in_order(self):
+        dets = [self.det(0.91, (0.0, 0.0, 0.2, 0.2)),
+                self.det(0.62, (0.60, 0.05, 0.90, 0.40),
+                         label="heating_lamp"),
+                self.det(0.55, (0.30, 0.60, 0.45, 0.95))]
+        self.state.update(
+            frame=b"\xff\xd8f", frame_at=self.T1,
+            detections=dets, candidate=None)
+        out = self.state.status()["detections"]
+        self.assertEqual(
+            [(d["label"], d["confidence"]) for d in out],
+            [("bearded_dragon", 0.91), ("heating_lamp", 0.62),
+             ("bearded_dragon", 0.55)])
+        self.assertEqual(out[1]["box"], [0.60, 0.05, 0.90, 0.40])
+
+    def test_status_detections_are_copies(self):
+        self.state.update(
+            frame=b"\xff\xd8f", frame_at=self.T1,
+            detections=[self.det()], candidate=None)
+        out = self.state.status()["detections"]
+        out[0]["box"][0] = 9.9
+        out.append(self.det(0.11))
+        fresh = self.state.status()["detections"]
+        self.assertEqual(len(fresh), 1)
+        self.assertEqual(fresh[0]["box"], [0.10, 0.20, 0.50, 0.60])
+
+    # -- frame honesty -------------------------------------------
+
+    def test_detections_bound_to_their_frame_time(self):
+        self.state.update(
+            frame=b"\xff\xd8f", frame_at=self.T1,
+            detections=[self.det()], candidate=None)
+        status = self.state.status()
+        self.assertEqual(status["frame_at"], self.T1)
+        self.assertEqual(status["detection_frame_at"], self.T1)
+
+    def test_newer_frame_without_detections_shows_no_box(self):
+        self.state.update(
+            frame=b"\xff\xd8one", frame_at=self.T1,
+            detections=[self.det()], candidate=None)
+        self.assertEqual(len(self.state.status()["detections"]), 1)
+        # A newer frame arrives with no detection data in the
+        # update: the old cycle's box must not land on it.
+        self.state.update(frame=b"\xff\xd8two", frame_at=self.T2)
+        status = self.state.status()
+        self.assertEqual(status["frame_at"], self.T2)
+        self.assertEqual(status["detections"], [])
+        self.assertIsNone(status["live_candidate"])
+
+    def test_camera_failure_clears_overlay_but_keeps_frame(self):
+        self.state.update(
+            frame=b"\xff\xd8f", frame_at=self.T1,
+            detections=[self.det()], candidate=None)
+        self.state.update(
+            camera_ok=False, failures_today=1,
+            detections=[], candidate=None)
+        status = self.state.status()
+        self.assertEqual(status["detections"], [])
+        self.assertIsNone(status["live_candidate"])
+        self.assertTrue(status["has_frame"])  # old frame stays
+
+    def test_stream_caption_time_is_the_detection_frame(self):
+        # Stream surfaces caption the overlay "from the <time>
+        # check": the time in status is the scan frame's own
+        # time — the moment the boxes were computed.
+        self.state.update(
+            frame=b"\xff\xd8f", frame_at=self.T1,
+            detections=[], candidate=self.det(0.35))
+        status = self.state.status()
+        self.assertEqual(status["detection_frame_at"], self.T1)
+        self.assertIsNotNone(status["live_candidate"])
+
+    # -- page: both surfaces, three states, caption -------------
+
+    def test_page_has_hero_and_teach_overlays(self):
+        text = self.fetch_page()
+        for marker in (
+                'id="herooverlay"',
+                'id="herocaption"',
+                "teachoverlay",
+                "teachdetcaption",
+                "paintDetections",
+                "renderHeroDetections",
+                ):
+            self.assertIn(marker, text)
+
+    def test_page_three_states_and_stream_caption(self):
+        text = self.fetch_page()
+        for marker in (
+                # DETECTED: solid box, label · N% chip, drawn
+                # from s.detections — every passing detection.
+                "s.detections",
+                "detbox",
+                # UNSURE: dashed amber box, "maybe · N%" chip,
+                # only via the candidate's uncertain flag.
+                "detbox unsure",
+                "border-style: dashed",
+                ".detbox.unsure",
+                "maybe · ",
+                "cand.uncertain",
+                # Stream staleness caption.
+                "from the ",
+                " check",
+                "detection_frame_at",
+                ):
+            self.assertIn(marker, text)
+
+
+class TestWorkerDetectionWiring(PanelStateCase):
+    """The worker hands each cycle's detections to the panel
+    (v1.6.0 candidate; split in v1.7.1): EVERY detection at/
+    above the working threshold goes in `detections`, and the
+    best unsure-band candidate goes in `live_candidate` ONLY
+    when nothing passed — the same threshold and the same
+    cycle the presence publish uses, so tiles and overlay
+    agree. Both clear on a cycle with nothing to show."""
+
+    def _worker(self, det, panel):
         import io
 
         import main as worker_main
-        from detector import Detection
         from uncertain import UncertainFrameCollector
 
         from PIL import Image
@@ -2222,6 +2406,32 @@ class TestWorkerCandidateWiring(PanelStateCase):
         class FakeHA:
             def fetch_snapshot(self, entity_id):
                 return jpeg
+
+        class FakePublisher:
+            def publish_presence(self, *args, **kwargs):
+                pass
+
+        cfg = {
+            "camera_entity": "camera.terrarium",
+            "confidence_threshold": 0.45,
+            "uncertainty_low": 0.20,
+            "analysis_width": 640,
+            "snapshot_dir": self.snaps,
+        }
+        collector = UncertainFrameCollector(self.uncertain, 10)
+        return worker_main.Worker(
+            cfg, FakeHA(), det, FakePublisher(), collector, panel=panel)
+
+    def _panel(self):
+        feedback_root = os.path.join(self._tmp.name, "feedback")
+        panel = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            feedback_root=feedback_root)
+        panel.set_meta(confidence_threshold=0.45, uncertainty_low=0.20)
+        return panel
+
+    def test_worker_unsure_only_when_nothing_passed(self):
+        from detector import Detection
 
         class FakeDetector:
             mode = "model"
@@ -2236,35 +2446,71 @@ class TestWorkerCandidateWiring(PanelStateCase):
             def detect(self, frame):
                 return list(self.detections)
 
-        class FakePublisher:
-            def publish_presence(self, *args, **kwargs):
-                pass
-
-        feedback_root = os.path.join(self._tmp.name, "feedback")
-        panel = PanelState(
-            "camera.terrarium", "model", self.snaps, self.uncertain,
-            feedback_root=feedback_root)
-        panel.set_meta(confidence_threshold=0.45, uncertainty_low=0.20)
-        cfg = {
-            "camera_entity": "camera.terrarium",
-            "confidence_threshold": 0.45,
-            "uncertainty_low": 0.20,
-            "analysis_width": 640,
-            "snapshot_dir": self.snaps,
-        }
+        panel = self._panel()
         det = FakeDetector()
-        collector = UncertainFrameCollector(self.uncertain, 10)
-        worker = worker_main.Worker(
-            cfg, FakeHA(), det, FakePublisher(), collector, panel=panel)
-        worker.run_once()
-        cand = panel.status()["live_candidate"]
+        worker = self._worker(det, panel)
+        summary = worker.run_once()
+        status = panel.status()
+        # Nothing passed the 0.45 threshold: no detections, and
+        # the best near-miss (0.30) is the unsure candidate.
+        self.assertEqual(status["detections"], [])
+        cand = status["live_candidate"]
         self.assertEqual(cand["label"], "bearded_dragon")
         self.assertAlmostEqual(cand["confidence"], 0.30)
         self.assertEqual(cand["box"], [0.10, 0.20, 0.50, 0.60])
         self.assertTrue(cand["uncertain"])
+        # Presence agrees: not present this cycle.
+        self.assertFalse(summary["present"]["bearded_dragon"])
         det.detections = []
         worker.run_once()
-        self.assertIsNone(panel.status()["live_candidate"])
+        status = panel.status()
+        self.assertIsNone(status["live_candidate"])
+        self.assertEqual(status["detections"], [])
+
+    def test_worker_detections_all_passing_and_presence_agrees(self):
+        from detector import Detection
+
+        class FakeDetector:
+            mode = "model"
+            class_names = ("bearded_dragon", "heating_lamp")
+
+            def __init__(self):
+                self.detections = [
+                    Detection("bearded_dragon", 0.87, 0.10, 0.20, 0.50, 0.60),
+                    Detection("bearded_dragon", 0.30, 0.0, 0.0, 0.2, 0.2),
+                    Detection("heating_lamp", 0.62, 0.60, 0.05, 0.90, 0.40),
+                ]
+
+            def detect(self, frame):
+                return list(self.detections)
+
+        panel = self._panel()
+        worker = self._worker(FakeDetector(), panel)
+        summary = worker.run_once()
+        status = panel.status()
+        # ALL threshold-passing detections — and only those:
+        # the 0.30 near-miss is NOT drawn solid and does NOT
+        # ride along as an unsure candidate once something
+        # passed.
+        dets = status["detections"]
+        self.assertEqual(
+            [(d["label"], round(d["confidence"], 2)) for d in dets],
+            [("bearded_dragon", 0.87), ("heating_lamp", 0.62)])
+        self.assertEqual(dets[0]["box"], [0.10, 0.20, 0.50, 0.60])
+        self.assertEqual(dets[1]["box"], [0.60, 0.05, 0.90, 0.40])
+        self.assertIsNone(status["live_candidate"])
+        # Same cycle, same source of truth: presence tiles say
+        # exactly what the overlay draws.
+        self.assertTrue(summary["present"]["bearded_dragon"])
+        self.assertTrue(summary["present"]["heating_lamp"])
+        classes = {c["name"]: c for c in status["classes"]}
+        self.assertTrue(classes["bearded_dragon"]["present"])
+        self.assertTrue(classes["heating_lamp"]["present"])
+        # The detections belong to the frame this cycle put on
+        # show — detection_frame_at is the frame's own time.
+        self.assertEqual(
+            status["detection_frame_at"], status["frame_at"])
+        self.assertIsNotNone(status["frame_at"])
 
 
 

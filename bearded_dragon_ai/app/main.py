@@ -272,7 +272,8 @@ class Worker:
                 self.panel.update(
                     camera_ok=False,
                     failures_today=self._failures_today,
-                    candidate=None)
+                    candidate=None,
+                    detections=[])
             return summary
         # Camera health: a successful fetch closes any offline bout
         # (one recovery notification), and the frame hash drives
@@ -291,21 +292,34 @@ class Worker:
 
         frame = _frame_array(jpeg, int(self.config.get("analysis_width", 640)))
         detections = self.detector.detect(frame)
-        # The panel's Teach-live overlay (v1.6.0): this cycle's
-        # best candidate overall — the strongest single detection
-        # the detector reported, with its box — or None when it
-        # reported nothing. Measured here, never reconstructed in
-        # the panel.
-        best_det = max(detections, key=lambda d: d.confidence) \
-            if detections else None
-        candidate = None
-        if best_det is not None:
-            candidate = {
-                "label": best_det.label,
-                "confidence": float(best_det.confidence),
-                "box": [float(best_det.x1), float(best_det.y1),
-                        float(best_det.x2), float(best_det.y2)],
+        # Show the detection (v1.7.1; Teach-live overlay in
+        # v1.6.0): this cycle's detections split for the panel,
+        # measured here, never reconstructed in the panel.
+        # `panel_detections` is EVERY detection at/above the
+        # working threshold — the same detections and the same
+        # threshold the presence loop below publishes from, so
+        # the overlay and the presence tiles always agree.
+        # `candidate` is ONLY the best unsure-band candidate
+        # (at/above the uncertainty floor, below the threshold)
+        # and only when nothing passed: the overlay's dashed
+        # "maybe" state. Below the floor, or nothing reported,
+        # both are empty — nothing is drawn up.
+        def _panel_box(d):
+            return {
+                "label": d.label,
+                "confidence": float(d.confidence),
+                "box": [float(d.x1), float(d.y1),
+                        float(d.x2), float(d.y2)],
             }
+
+        panel_detections = [
+            _panel_box(d) for d in detections
+            if d.confidence >= self.threshold]
+        candidate = None
+        if not panel_detections and detections:
+            best_det = max(detections, key=lambda d: d.confidence)
+            if self.low <= best_det.confidence < self.threshold:
+                candidate = _panel_box(best_det)
         now_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())
         heartbeat_due = (time.monotonic() - self._last_publish_at) >= self.heartbeat
         published_any = False
@@ -377,7 +391,8 @@ class Worker:
                 camera_ok=True,
                 stale=self._stale,
                 failures_today=self._failures_today,
-                candidate=candidate)
+                candidate=candidate,
+                detections=panel_detections)
         return summary
 
     def _save_snapshot(self, jpeg: bytes, changed_classes: list[str]):

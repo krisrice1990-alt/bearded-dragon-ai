@@ -48,7 +48,13 @@ it, and no port is published on the host or the network for it.
 It displays what the detector sees, and — since 1.5.2 — its one
 control edits this add-on's own settings (below). It shows:
 
-- The latest frame the detector fetched from the camera.
+- The latest frame the detector fetched from the camera, with
+  the detection drawn on it: when the AI spots your animal,
+  the picture shows the box around it — solid with a label
+  and confidence chip when it's sure, a dashed amber "maybe"
+  box when it nearly saw him but isn't sure enough to count
+  it, and no box when it sees nothing. A box is only ever
+  drawn on the picture it was worked out from.
 - Optional live video: paste an RTSP stream URL from your camera
   app into the `live_stream_url` option (stored masked) and the
   frame view becomes smooth live video. Leave it blank to keep
@@ -80,8 +86,11 @@ control edits this add-on's own settings (below). It shows:
   still done by Home Assistant.
 - A Teach the AI section (its own section, not part of
   Settings). It opens with the live view — the live feed with
-  the AI's current candidate drawn on it as a box with a label
-  and confidence chip when it has one — and a "What to look
+  the same detection box drawn on it (solid when the AI is
+  sure, dashed amber "maybe" when it isn't, with a note
+  saying which scan check the box came from, since the
+  moving video is newer than the last still the AI
+  checked) — and a "What to look
   for" chooser for the model, including a one-tap download of
   profile #1's model. Under the live picture, when the AI is
   unsure about what it sees right now, it asks "Is this
