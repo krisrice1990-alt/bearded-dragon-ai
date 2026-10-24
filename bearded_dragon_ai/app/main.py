@@ -57,6 +57,7 @@ from detector import make_detector  # noqa: E402
 from ha_api import HAError, HomeAssistantAPI  # noqa: E402
 from liveview import LiveView  # noqa: E402
 from mqtt_pub import MqttError, MqttPublisher, resolve_mqtt_settings  # noqa: E402
+from selfconfig import SelfConfigWriter, UpdateChecker, settings_fields  # noqa: E402
 from uncertain import UncertainFrameCollector  # noqa: E402
 from webui import PanelServer, PanelState  # noqa: E402
 
@@ -66,6 +67,18 @@ log = logging.getLogger("animal_detector")
 # republished on CHANGE, plus a heartbeat refresh of the retained state
 # at least this often, so fast scanning never floods MQTT or HA history.
 HEARTBEAT_SECONDS = 60.0
+
+# Startup wait for the MQTT broker: resolution + connect are retried
+# on this cadence for this long before startup gives up (see
+# connect_mqtt_publisher). Module-level so tests can shrink them
+# instead of waiting ten real minutes.
+MQTT_WAIT_SECONDS = 600.0
+MQTT_RETRY_SECONDS = 30.0
+
+# Config keys whose values are credentials. The sidebar panel lists
+# settings for the owner, but these are shown as "set" / "not set"
+# only — the values never reach the panel (panel_settings below).
+PANEL_SECRET_KEYS = ("mqtt_password", "live_stream_url")
 
 
 MAX_CRASH_LOGS = 20
@@ -604,6 +617,68 @@ class Worker:
             time.sleep(max(1.0, interval - elapsed))
 
 
+def panel_settings(config: dict) -> dict:
+    """The resolved config for the read-only sidebar panel.
+
+    Keys are sorted for a stable display. Credential values
+    (PANEL_SECRET_KEYS) are replaced by "set"/"not set" — the real
+    values never leave this process for the panel, and are never
+    logged here either.
+    """
+    shown = {}
+    for key in sorted(config):
+        value = config[key]
+        if key in PANEL_SECRET_KEYS:
+            shown[key] = "set" if str(value or "").strip() else "not set"
+        elif isinstance(value, (str, int, float, bool, list, dict)) \
+                or value is None:
+            shown[key] = value
+        else:
+            shown[key] = str(value)
+    return shown
+
+
+def connect_mqtt_publisher(config, ha, classes, *,
+                           wait_seconds=MQTT_WAIT_SECONDS,
+                           retry_seconds=MQTT_RETRY_SECONDS,
+                           sleep=time.sleep):
+    """Resolve the MQTT broker and connect, waiting out a slow start.
+
+    After a host reboot the broker add-on can start slower than
+    this one; exiting on the first failure (the old behaviour) left
+    the detector dead until someone restarted it by hand. Broker
+    resolution and the connection are therefore retried every
+    ``retry_seconds`` for up to ``wait_seconds``, logging a waiting
+    line each time; only when the window expires is the last
+    MqttError re-raised, and main() exits with the usual message —
+    a genuinely missing broker still fails, just after a fair wait.
+    Once a broker is found, behaviour is exactly as before.
+    """
+    deadline = time.monotonic() + max(0.0, float(wait_seconds))
+    while True:
+        try:
+            settings = resolve_mqtt_settings(config, ha)
+            publisher = MqttPublisher(
+                settings,
+                config["camera_entity"],
+                classes,
+                discovery_prefix=config.get(
+                    "discovery_prefix", "homeassistant"),
+                activity_enabled=bool(config.get("activity_enabled", False)),
+            )
+            publisher.connect()
+            return publisher
+        except MqttError as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            delay = min(float(retry_seconds), remaining)
+            log.info(
+                "MQTT broker not available yet (%s); waiting and "
+                "retrying in %.0fs", exc, delay)
+            sleep(delay)
+
+
 def main() -> int:
     try:
         config = load_config()
@@ -624,23 +699,14 @@ def main() -> int:
         report_previous_crashes(config, ha)
         detector, mode = make_detector(config)
         log.info("detector mode: %s", mode)
-        try:
-            settings = resolve_mqtt_settings(config, ha)
-        except MqttError as exc:
-            log.error("MQTT unavailable: %s", exc)
-            return 2
         classes = list(getattr(detector, "class_names", ()) or ()) or (
             ["motion"] if mode.startswith("motion") else ["class_0"]
         )
-        publisher = MqttPublisher(
-            settings,
-            config["camera_entity"],
-            classes,
-            discovery_prefix=config.get("discovery_prefix", "homeassistant"),
-            activity_enabled=bool(config.get("activity_enabled", False)),
-        )
         try:
-            publisher.connect()
+            publisher = connect_mqtt_publisher(
+                config, ha, classes,
+                wait_seconds=MQTT_WAIT_SECONDS,
+                retry_seconds=MQTT_RETRY_SECONDS)
         except MqttError as exc:
             log.error("MQTT unavailable: %s", exc)
             return 2
@@ -655,12 +721,23 @@ def main() -> int:
                 "activity tracking enabled (db: %s)", tracker.db_path)
         panel = None
         if config.get("panel_enabled", True):
+            # The panel's one write path (owner rule change,
+            # v1.5.2): its settings form saves THIS app's own
+            # options through the Supervisor and restarts the app
+            # (app/selfconfig.py). The writer validates with the
+            # same checks load_config applies before writing.
+            settings_writer = SelfConfigWriter(config)
+            update_checker = UpdateChecker()
             panel = PanelState(
                 config["camera_entity"],
                 mode,
                 str(config.get(
                     "snapshot_dir", "/share/animal_detector/snapshots")),
                 str(config.get("uncertain_dir", "/data/uncertain")),
+                settings=panel_settings(config),
+                settings_fields=settings_fields(),
+                on_save=settings_writer.save,
+                update_checker=update_checker.update_available,
             )
             panel.set_meta(
                 scan_interval_s=float(config.get("scan_interval", 10.0)),

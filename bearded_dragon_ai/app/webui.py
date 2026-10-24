@@ -10,19 +10,37 @@ module exists, in the narrowest shape that delivers it:
   already be logged in to Home Assistant). The server binds the
   container interface because the Supervisor proxy connects to the
   container directly; nothing is exposed on the network.
-- Read-only. GET is the only verb served (everything else gets 405).
-  The page shows what the detector sees and has seen: the latest
-  frame, presence per class, the event list, saved snapshots, and
-  health counters. There are no controls and no actions —
-  detection-only applies to the panel too.
-- No path to action. The handler is handed a PanelState (plain data
-  the worker updates each cycle) and nothing else: no API client, no
-  publisher, no config object. An HTTP request cannot reach any
-  behaviour in the add-on beyond reading that data.
+- Read-only, with ONE owner-approved exception (v1.5.2). The page
+  shows what the detector sees and has seen: the latest frame,
+  presence per class, the event list, saved snapshots, and health
+  counters. The single write it accepts is the settings form:
+  POST /settings, and only with the per-boot form token the page
+  itself was served with (anything else, any verb, gets 403/405).
+  The handler passes the parsed form to ONE callback the caller
+  supplies, which saves this add-on's OWN options through the
+  Supervisor (app/selfconfig.py) — nothing else can be written,
+  and detection-only toward the home is unchanged.
+- No other path to action. Beyond that callback the handler is
+  handed a PanelState (plain data the worker updates each cycle)
+  and nothing else: no API client, no publisher, no config object.
+  An HTTP request cannot reach any other behaviour in the add-on.
 - Optional live view. When the owner configures an RTSP stream URL,
   a frame grabber (app/liveview.py) attaches to the state and
   /live.mjpg serves its newest frames as an MJPEG stream. Still
   view-only: detection never uses that stream.
+- PC health + settings (v1.5.2). status() also carries best-effort
+  host stats from app/sysstats.py (CPU, temperature, memory, load,
+  GPU where the host exposes it — None renders as "not available",
+  never an invented number) and the resolved settings dict the
+  caller hands in, with credential values ALREADY masked by the
+  caller (app/main.py) — this module never sees a secret value.
+- Update banner (v1.5.2). When the caller's checker (app/
+  selfconfig.py reading the add-on's own Supervisor info) reports
+  a newer version waiting, status() carries it and the page shows
+  a banner LINKING to the app's own page in Home Assistant, where
+  the real Update button lives. An add-on cannot update itself —
+  the Supervisor blocks it — so the panel never tries; the banner
+  is a signpost, not an installer.
 - Standard library only; no new dependencies.
 
 PanelState is updated by the worker in main.py; PanelServer runs it
@@ -31,16 +49,20 @@ on a background thread alongside the scan loop.
 from __future__ import annotations
 
 import glob
+import hmac
 import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
+
+from sysstats import SysStats
 
 log = logging.getLogger("animal_detector.panel")
 
@@ -64,6 +86,12 @@ _PAGE_HTML = r"""
          min-height: 100vh;
          font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   .wrap { max-width: 980px; margin: 0 auto; }
+  .updatebanner { display: none; align-items: center; justify-content: space-between;
+        gap: 10px; background: #3a3018; border: 1px solid #57471f; color: var(--amber);
+        border-radius: 16px; padding: 12px 16px; margin-bottom: 14px; font-weight: 600; }
+  .updatebanner a { padding: 8px 14px; border-radius: 999px; background: #1d2f24;
+        color: var(--mint); border: 1px solid #2b4636; text-decoration: none;
+        font-weight: 700; white-space: nowrap; }
   header { display: flex; align-items: center; justify-content: space-between;
            gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
   h1 { font-size: 24px; margin: 0; letter-spacing: .2px; }
@@ -131,11 +159,33 @@ _PAGE_HTML = r"""
   .tile .v { font-size: 24px; font-weight: 700; margin-top: 3px; color: var(--mint); }
   .tile .v.amber { color: var(--amber); } .tile .v.plain { color: var(--ink);
           font-size: 17px; padding-top: 4px; }
+  .tile .v.bad { color: #f0a3a3; }
+  .kv { display: flex; justify-content: space-between; gap: 14px;
+        padding: 7px 0; border-bottom: 1px solid #1d2a21; font-size: 13.5px; }
+  .kv:last-child { border-bottom: none; }
+  .kv .kk { color: var(--dim); }
+  .kv .vv { text-align: right; word-break: break-word; }
+  .field { margin: 10px 0; }
+  .field label { display: block; font-size: 12.5px; color: var(--dim);
+        margin-bottom: 4px; text-transform: capitalize; }
+  .field input[type="text"], .field input[type="number"],
+  .field input[type="password"], .field select { width: 100%;
+        padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line);
+        background: #0d130f; color: var(--ink); font-size: 14px; }
+  .field .hint { font-size: 11.5px; color: var(--dim); margin-top: 3px; }
+  .field.check { display: flex; gap: 9px; align-items: center; }
+  .field.check label { margin: 0; }
+  .savebtn { margin-top: 12px; padding: 10px 18px; border-radius: 999px;
+        border: 1px solid #2b4636; background: #1d2f24; color: var(--mint);
+        font-weight: 700; font-size: 14px; cursor: pointer; }
+  #savemsg { margin-top: 10px; font-size: 13.5px; }
+  #savemsg.ok { color: var(--mint); } #savemsg.err { color: #f0a3a3; }
   .foot { color: #6f8577; font-size: 12.5px; margin-top: 22px; line-height: 1.5; }
 </style>
 </head>
 <body>
 <div class="wrap">
+  <div class="updatebanner" id="updatebanner"></div>
   <header>
     <h1>Animal <span class="accent">Detector</span></h1>
     <span id="camstate" class="badge"><span class="dot"></span>…</span>
@@ -159,14 +209,24 @@ _PAGE_HTML = r"""
   <h2>System</h2>
   <div class="tiles" id="system"></div>
 
-  <p class="foot">Read-only: this page only shows what the detector sees.
-    Detection only — it never controls lights, heating, or anything else.
-    Frames the detector is unsure about are saved for labeling — that is how
-    it learns your animal.</p>
+  <h2>Settings</h2>
+  <div class="panelbox">
+    <div id="settings"><span class="sub">…</span></div>
+    <div id="savemsg"></div>
+  </div>
+
+  <p class="foot">This page shows what the detector sees, and its one
+    control edits ONLY this app's own settings (saved through Home
+    Assistant and applied when the app restarts). Detection only toward
+    your home — it never controls lights, heating, or anything else.
+    Frames the detector is unsure about are saved for labeling — that is
+    how it learns your animal. Password-type settings are never
+    displayed, only whether they are set; leave one blank to keep it.</p>
 </div>
 <script>
 const $ = id => document.getElementById(id);
-let lastSnaps = "", lastFrameAt = "";
+const FORM_TOKEN = "__PANEL_TOKEN__";
+let lastSnaps = "", lastFrameAt = "", formBuilt = false;
 function esc(s){ const d = document.createElement("div");
   d.textContent = String(s); return d.innerHTML; }
 function fmtTime(iso){ return iso ? new Date(iso).toLocaleString() : "—"; }
@@ -208,6 +268,16 @@ function setHero(s){
   if (s.frame_at !== lastFrameAt){ lastFrameAt = s.frame_at; img.src = "frame.jpg?t=" + Date.now(); }
 }
 function render(s){
+  const ub = $("updatebanner");
+  if (s.update && s.update.latest){
+    ub.style.display = "flex";
+    ub.innerHTML = '<span>Update available: ' + esc(s.update.latest) +
+      ' (you have ' + esc(s.update.current) + ')</span>' +
+      (s.update.slug
+        ? '<a href="/hassio/addon/' + encodeURIComponent(s.update.slug) +
+          '/info">Install in Home Assistant</a>'
+        : '');
+  } else { ub.style.display = "none"; }
   const cam = $("camstate");
   if (s.camera_ok === null){ cam.innerHTML = '<span class="dot"></span>Waiting'; cam.className = "badge"; }
   else if (!s.camera_ok){ cam.innerHTML = '<span class="dot"></span>Camera unreachable'; cam.className = "badge bad"; }
@@ -251,9 +321,100 @@ function render(s){
     ["Camera failures today", s.failures_today, s.failures_today ? "amber" : ""],
     ["Started", fmtTime(s.started_at), "plain"],
   ];
+  const sys = s.system || {};
+  const pcTile = (label, value, warn) => value === null || value === undefined
+    ? [label, "not available", "plain"]
+    : [label, value, warn ? "bad" : ""];
+  tiles.push(
+    pcTile("PC CPU", sys.cpu_percent == null ? null : Math.round(sys.cpu_percent) + "%",
+           sys.cpu_percent != null && sys.cpu_percent >= 90),
+    pcTile("PC CPU temp", sys.cpu_temp_c == null ? null : Math.round(sys.cpu_temp_c) + "°C",
+           sys.cpu_temp_c != null && sys.cpu_temp_c >= 80),
+    pcTile("PC memory", sys.mem_percent == null ? null : Math.round(sys.mem_percent) + "%", false),
+    pcTile("PC load (1 min)", sys.load1 == null ? null : sys.load1, false),
+    ["PC GPU", sys.gpu_percent == null ? "not used" : Math.round(sys.gpu_percent) + "%", "plain"],
+  );
   $("system").innerHTML = tiles.map(t =>
     '<div class="tile"><div class="k">' + esc(t[0]) + '</div>' +
     '<div class="v ' + t[2] + '">' + esc(t[1]) + '</div></div>').join("");
+  renderSettings(s);
+}
+function renderSettings(s){
+  const st = s.settings || {};
+  const form = s.settings_form || {};
+  if (!form.enabled || !form.fields || !form.fields.length){
+    const stKeys = Object.keys(st).sort();
+    const fmtVal = v => Array.isArray(v) ? v.join(", ")
+      : (v === null || v === undefined ? "—" : String(v));
+    $("settings").innerHTML = stKeys.length ? stKeys.map(k =>
+      '<div class="kv"><span class="kk">' + esc(k.replace(/_/g, " ")) + '</span>' +
+      '<span class="vv">' + esc(fmtVal(st[k])) + '</span></div>').join("")
+      : '<span class="sub">No settings to show.</span>';
+    return;
+  }
+  if (formBuilt) return;  // never rebuild under the user's edits
+  formBuilt = true;
+  const label = k => k.replace(/_/g, " ");
+  const cur = k => st[k];
+  const parts = ['<form id="settingsform">'];
+  for (const f of form.fields){
+    const k = f.key, v = cur(k);
+    if (f.kind === "bool"){
+      parts.push('<div class="field check"><input type="checkbox" id="f_' + k +
+        '" name="' + k + '"' + (v ? " checked" : "") + '><label for="f_' + k +
+        '">' + esc(label(k)) + '</label></div>');
+    } else if (f.kind === "password"){
+      parts.push('<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+        '</label><input type="password" id="f_' + k + '" name="' + k +
+        '" autocomplete="new-password" placeholder="' +
+        (v === "set" ? "saved" : "not set") + '">' +
+        '<div class="hint">' + (v === "set" ? "Saved. " : "") +
+        'Leave blank to keep the current value.</div></div>');
+    } else if (f.kind === "log_level"){
+      const opts = (f.choices || []).map(c =>
+        '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") +
+        '>' + esc(c) + '</option>').join("");
+      parts.push('<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+        '</label><select id="f_' + k + '" name="' + k + '">' + opts +
+        '</select></div>');
+    } else if (f.kind === "int" || f.kind === "float" || f.kind === "port"){
+      parts.push('<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+        '</label><input type="number" step="' + (f.kind === "float" ? "any" : "1") +
+        '" id="f_' + k + '" name="' + k + '" value="' +
+        esc(v === null || v === undefined ? "" : v) + '"></div>');
+    } else if (f.kind === "zone"){
+      parts.push('<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+        '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
+        esc(Array.isArray(v) ? v.join(",") : "") + '">' +
+        '<div class="hint">x1,y1,x2,y2 — fractions of the frame, 0 to 1.</div></div>');
+    } else if (f.kind === "strlist"){
+      parts.push('<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+        '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
+        esc(Array.isArray(v) ? v.join(", ") : "") + '">' +
+        '<div class="hint">Comma-separated list.</div></div>');
+    } else {
+      parts.push('<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+        '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
+        esc(v === null || v === undefined ? "" : v) + '"></div>');
+    }
+  }
+  parts.push('<input type="hidden" name="token" value="' + esc(FORM_TOKEN) + '">');
+  parts.push('<button type="submit" class="savebtn">Save settings</button></form>');
+  $("settings").innerHTML = parts.join("");
+  $("settingsform").addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const msg = $("savemsg");
+    msg.className = ""; msg.textContent = "Saving…";
+    try {
+      const r = await fetch("settings", {method: "POST",
+        body: new URLSearchParams(new FormData(ev.target))});
+      const out = await r.json();
+      msg.className = out.ok ? "ok" : "err";
+      msg.textContent = out.message || (out.ok ? "Saved." : "Save failed.");
+    } catch (e) {
+      msg.className = "err"; msg.textContent = "Save failed: " + e;
+    }
+  });
 }
 async function tick(){
   try {
@@ -273,11 +434,34 @@ class PanelState:
     HTTP handler reads. Plain data only — no behaviour attached."""
 
     def __init__(self, camera_entity: str, mode: str, snapshot_dir: str,
-                 uncertain_dir: str = ""):
+                 uncertain_dir: str = "", settings: dict | None = None,
+                 sampler=None, settings_fields: list | None = None,
+                 on_save=None, update_checker=None):
         self.camera_entity = camera_entity
         self.mode = mode
         self.snapshot_dir = snapshot_dir
         self.uncertain_dir = uncertain_dir
+        # Display extras (v1.5.2): the resolved settings, with
+        # credential values already masked by the caller, and the
+        # host health sampler.
+        self._settings = dict(settings) if settings else {}
+        self._sampler = sampler if sampler is not None else SysStats()
+        # The settings form (v1.5.2): field descriptors from the
+        # caller plus the ONE save callback (app/selfconfig.py via
+        # main.py). The per-boot random token is the CSRF fence:
+        # the page is served with it embedded, and POST /settings
+        # must present it back.
+        self._settings_fields = list(settings_fields) if settings_fields \
+            else []
+        self._on_save = on_save
+        self.form_token = secrets.token_urlsafe(24)
+        # Update banner (v1.5.2): a callable returning
+        # {"current", "latest", "slug"} when the Supervisor reports
+        # a newer version of this add-on, else None (app/selfconfig
+        # .UpdateChecker, throttled there). The panel only LINKS to
+        # the app's Home Assistant page — an add-on cannot update
+        # itself, and this page never tries.
+        self._update_checker = update_checker
         self.started_at = datetime.now().astimezone().isoformat()
         self._lock = threading.Lock()
         self._frame: bytes | None = None
@@ -319,6 +503,46 @@ class PanelState:
     def set_meta(self, **kw) -> None:
         with self._lock:
             self._meta.update(kw)
+
+    def parse_settings_form(self, form: dict) -> tuple[dict | None, str | None]:
+        """Convert a flat submitted form (key -> string) to typed
+        option values using the field descriptors.
+
+        Returns (submitted, None) or (None, error). Password fields
+        pass through as strings — "" means "keep current" and is
+        resolved by the writer, never here. A value that cannot be
+        parsed is an error, and nothing is saved.
+        """
+        submitted: dict = {}
+        for field in self._settings_fields:
+            key, kind = field["key"], field["kind"]
+            raw = form.get(key)
+            try:
+                if kind == "bool":
+                    submitted[key] = raw is not None and str(raw).lower() \
+                        not in ("", "0", "false", "off")
+                elif kind in ("int", "port"):
+                    submitted[key] = int(str(raw).strip())
+                elif kind == "float":
+                    submitted[key] = float(str(raw).strip())
+                elif kind == "zone":
+                    parts = [p.strip() for p in str(raw).split(",")]
+                    submitted[key] = [float(p) for p in parts if p != ""]
+                elif kind == "strlist":
+                    submitted[key] = [
+                        p.strip() for p in str(raw or "").split(",")
+                        if p.strip()]
+                else:  # str, password, log_level
+                    submitted[key] = "" if raw is None else str(raw)
+            except (TypeError, ValueError):
+                return None, f"{key}: could not read {raw!r} as {kind}"
+        return submitted, None
+
+    def save_settings(self, submitted: dict) -> tuple[bool, str]:
+        """Hand a parsed form to the caller's save callback."""
+        if self._on_save is None:
+            return False, "Settings cannot be saved from this page."
+        return self._on_save(submitted)
 
     def add_event(self, kind: str, cls: str, at: str,
                   snapshot: str | None = None) -> None:
@@ -385,6 +609,25 @@ class PanelState:
         base["snapshots"] = all_snaps[:24]
         base["snapshot_count"] = len(all_snaps)
         base["uncertain_waiting"] = self._uncertain_count()
+        base["settings"] = dict(self._settings)
+        base["settings_form"] = {
+            "enabled": self._on_save is not None,
+            "fields": list(self._settings_fields),
+        }
+        if self._update_checker is not None:
+            try:
+                update = self._update_checker()
+            except Exception:  # a broken check means no banner
+                update = None
+            if update:
+                base["update"] = update
+        try:
+            base["system"] = self._sampler.collect()
+        except Exception:  # a sampler must never break the status
+            base["system"] = {
+                "cpu_percent": None, "cpu_temp_c": None,
+                "mem_percent": None, "load1": None, "gpu_percent": None,
+            }
         base["live"] = live_source is not None
         base["live_ok"] = (
             bool(live_source.ok()) if live_source is not None else False)
@@ -436,7 +679,8 @@ def _make_handler(state: PanelState):
         def do_GET(self):  # noqa: N802 (handler API name)
             path = urlparse(self.path).path
             if path in ("/", "/index.html"):
-                self._send(200, _PAGE_HTML.encode("utf-8"),
+                page = _PAGE_HTML.replace("__PANEL_TOKEN__", state.form_token)
+                self._send(200, page.encode("utf-8"),
                            "text/html; charset=utf-8")
             elif path == "/api/status":
                 self._send(200, json.dumps(state.status()).encode("utf-8"),
@@ -495,11 +739,52 @@ def _make_handler(state: PanelState):
         def _reject(self):
             self._send(405, b"read-only panel", "text/plain")
 
-        do_POST = _reject
+        def do_POST(self):  # noqa: N802 (handler API name)
+            # The single write the panel accepts (owner rule change,
+            # v1.5.2): the settings form. Every other POST — and
+            # every other verb below — keeps the blanket rejection.
+            if urlparse(self.path).path == "/settings":
+                self._save_settings()
+            else:
+                self._reject()
+
         do_PUT = _reject
         do_PATCH = _reject
         do_DELETE = _reject
         do_HEAD = _reject
+
+        def _save_settings(self):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > 65536:
+                self._send_json(
+                    400, {"ok": False, "message": "empty or oversized form"})
+                return
+            form = {
+                key: values[0]
+                for key, values in parse_qs(
+                    self.rfile.read(length).decode(
+                        "utf-8", errors="replace")).items()
+                if values
+            }
+            token = form.pop("token", "")
+            if not hmac.compare_digest(token, state.form_token):
+                self._send_json(
+                    403, {"ok": False, "message": "invalid form token"})
+                return
+            submitted, error = state.parse_settings_form(form)
+            if error is not None:
+                self._send_json(400, {"ok": False, "message": error})
+                return
+            ok, message = state.save_settings(submitted)
+            self._send_json(
+                200 if ok else 400, {"ok": ok, "message": message})
+
+        def _send_json(self, code, payload: dict):
+            self._send(code, json.dumps(payload).encode("utf-8"),
+                       "application/json")
 
         def _send(self, code, body: bytes, content_type: str):
             self.send_response(code)

@@ -138,6 +138,18 @@ def load_config(path: str = OPTIONS_PATH) -> dict:
         if value is not None:
             cfg[key] = value
 
+    return validate_config(cfg)
+
+
+def validate_config(cfg: dict) -> dict:
+    """Validate a merged config dict and normalise it in place.
+
+    This is exactly the validation load_config() applies after
+    merging the options file over DEFAULTS, factored out so the
+    panel's settings writer (app/selfconfig.py) can run a proposed
+    save through the SAME checks before anything is written.
+    Raises ConfigError on the first problem found.
+    """
     entity = str(cfg["camera_entity"]).strip()
     if entity.lower() in ("", "auto"):
         cfg["camera_entity"] = ""

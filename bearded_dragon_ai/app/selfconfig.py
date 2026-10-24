@@ -1,0 +1,302 @@
+"""Save this add-on's OWN options from the sidebar panel.
+
+Owner decision (2026-10-24, v1.5.2): the panel's Settings section
+is a form — the owner edits this app's settings in the sidebar
+instead of the add-on's Configuration tab. This amends the panel's
+original read-only rule for exactly one write path, fenced in:
+
+- The only thing written is THIS add-on's own options, through
+  the Supervisor API for the add-on itself:
+  POST /addons/self/options, then POST /addons/self/restart (the
+  settings apply at startup, as they always have).
+- Nothing here can reach Home Assistant state or services: no
+  /core/api calls, no service calls, no other add-on. Detection-
+  only toward the home is untouched.
+- The option set is OPTION_KINDS below — the same 35 options the
+  Supervisor schema (config.yaml) declares. Internal app tuning
+  keys are never written.
+- Credentials (mqtt_password, live_stream_url): the form's
+  password fields start blank; blank on save means KEEP the
+  current value, merged here on the server side. A secret value
+  therefore never travels to the page, and no option VALUE is
+  ever logged — log lines name changed keys only.
+- Before anything is written, the merged options run through the
+  same validation the app applies at load (config.validate_config,
+  the checks behind config.load_config). A validation error means
+  nothing is written at all.
+
+Authentication mirrors app/ha_api.py: SUPERVISOR_TOKEN from the
+environment, Bearer header, http://supervisor base. The transport
+is injectable so tests never touch a network.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+import urllib.error
+import urllib.request
+
+from config import DEFAULTS, LOG_LEVELS, ConfigError, validate_config
+
+log = logging.getLogger("animal_detector.selfconfig")
+
+SUPERVISOR_BASE = "http://supervisor"
+OPTIONS_PATH = "/addons/self/options"
+RESTART_PATH = "/addons/self/restart"
+INFO_PATH = "/addons/self/info"
+
+#: The credential options: blank in a save means "keep current".
+PASSWORD_KEYS = ("mqtt_password", "live_stream_url")
+
+#: Every editable option and its form kind, in config.yaml order.
+#: Kinds: bool, int, float, str, password, port, zone ([float] x4),
+#: strlist ([str]), log_level (dropdown of config.LOG_LEVELS).
+OPTION_KINDS = {
+    "camera_entity": "str",
+    "scan_interval": "int",
+    "analysis_width": "int",
+    "motion_threshold": "int",
+    "min_blob_area": "int",
+    "confidence_threshold": "float",
+    "basking_zone": "zone",
+    "hide_zone": "zone",
+    "feed_zone": "zone",
+    "basking_settle_seconds": "int",
+    "moving_motion_threshold": "float",
+    "hide_timeout_minutes": "int",
+    "activity_enabled": "bool",
+    "activity_gap_seconds": "int",
+    "temperature_entity": "str",
+    "humidity_entity": "str",
+    "snapshot_on_event": "bool",
+    "panel_enabled": "bool",
+    "live_stream_url": "password",
+    "max_snapshots": "int",
+    "retention_days_observations": "int",
+    "retention_days_summaries": "int",
+    "retention_days_snapshots": "int",
+    "model_path": "str",
+    "model_sha256": "str",
+    "labelmap_path": "str",
+    "mqtt_host": "str",
+    "mqtt_port": "port",
+    "mqtt_use_tls": "bool",
+    "mqtt_username": "str",
+    "mqtt_password": "password",
+    "discovery_prefix": "str",
+    "notify_service": "str",
+    "notify_events": "strlist",
+    "log_level": "log_level",
+}
+
+
+def settings_fields() -> list[dict]:
+    """Form field descriptors for the panel, in display order."""
+    fields = []
+    for key, kind in OPTION_KINDS.items():
+        field = {"key": key, "kind": kind}
+        if kind == "log_level":
+            field["choices"] = list(LOG_LEVELS)
+        fields.append(field)
+    return fields
+
+
+def merge_options(current: dict, submitted: dict) -> dict:
+    """The complete option set to write: current values overlaid
+    with the submitted ones, restricted to OPTION_KINDS.
+
+    Blank password fields keep the current value — the page never
+    receives a secret, so a blank can only mean "unchanged".
+    Unknown submitted keys are dropped, never written.
+    """
+    merged = {}
+    for key in OPTION_KINDS:
+        merged[key] = current.get(key, DEFAULTS.get(key))
+    for key, value in submitted.items():
+        if key not in OPTION_KINDS:
+            continue
+        if key in PASSWORD_KEYS and (value is None or str(value) == ""):
+            continue  # blank password = keep the current value
+        merged[key] = value
+    return merged
+
+
+def _supervisor_transport(token, base, timeout):
+    """The production transport: (method, path, payload) ->
+    (status, body_bytes), mirroring app/ha_api.py's request shape.
+    Raises OSError/urllib errors on transport failure."""
+
+    def transport(method, path, payload):
+        data = (json.dumps(payload).encode("utf-8")
+                if payload is not None else None)
+        req = urllib.request.Request(base + path, data=data, method=method)
+        if token:
+            req.add_header("Authorization", "Bearer " + token)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read()
+            except Exception:
+                body = b""
+            return exc.code, body
+
+    return transport
+
+
+class SelfConfigWriter:
+    """Writes this add-on's own options via the Supervisor API.
+
+    ``current_config`` is the resolved config the app started with;
+    after a successful save it is updated to the saved values, so a
+    later save's blank-password merge keeps the NEWEST values.
+    """
+
+    def __init__(self, current_config: dict, transport=None,
+                 token: str | None = None, base: str = SUPERVISOR_BASE,
+                 timeout: int = 15):
+        self._current = dict(current_config)
+        if transport is None:
+            if token is None:
+                token = os.environ.get("SUPERVISOR_TOKEN", "")
+            transport = _supervisor_transport(
+                token, base.rstrip("/"), timeout)
+        self._transport = transport
+
+    def save(self, submitted: dict) -> tuple[bool, str]:
+        """Validate, write, restart. Returns (ok, message).
+
+        ok is True once the options are written — the message then
+        says whether the restart was accepted or the owner must
+        restart the app by hand. Validation and write failures
+        return ok False and write nothing further.
+        """
+        merged = merge_options(self._current, submitted)
+        full = dict(DEFAULTS)
+        full.update(self._current)
+        full.update(merged)
+        try:
+            validated = validate_config(full)
+        except ConfigError as exc:
+            return False, f"Settings not saved: {exc}"
+        payload = {key: validated[key] for key in OPTION_KINDS}
+        changed = sorted(
+            key for key in OPTION_KINDS
+            if payload[key] != self._current.get(key, DEFAULTS.get(key)))
+        try:
+            status, _body = self._transport(
+                "POST", OPTIONS_PATH, {"options": payload})
+        except Exception:
+            log.error("settings save failed: Supervisor unreachable")
+            return False, ("Settings could not be saved: the "
+                           "Supervisor could not be reached.")
+        if status not in (200, 201):
+            log.error(
+                "settings save refused by the Supervisor (HTTP %s)",
+                status)
+            return False, ("Settings could not be saved: the "
+                           f"Supervisor returned HTTP {status}.")
+        self._current.update(payload)
+        log.info(
+            "settings saved from the panel; changed keys: %s",
+            ", ".join(changed) if changed else "none")
+        try:
+            status, _body = self._transport("POST", RESTART_PATH, None)
+            restart_ok = status in (200, 201)
+        except Exception:
+            restart_ok = False
+        if restart_ok:
+            return True, ("Settings saved. The app is restarting "
+                          "to apply them.")
+        return True, "Saved — restart the app to apply."
+
+
+def _version_key(version: str) -> tuple | None:
+    """A dotted version as a tuple of ints, or None if it is not
+    plain numeric (an unparsable version is never guessed about)."""
+    try:
+        return tuple(int(part) for part in str(version).split("."))
+    except ValueError:
+        return None
+
+
+def version_newer(latest: str, current: str) -> bool:
+    """True only when `latest` is plainly newer than `current`."""
+    new, old = _version_key(latest), _version_key(current)
+    if new is None or old is None:
+        return False
+    width = max(len(new), len(old))
+    new += (0,) * (width - len(new))
+    old += (0,) * (width - len(old))
+    return new > old
+
+
+class UpdateChecker:
+    """Is a newer version of this add-on waiting in Home Assistant?
+
+    Reads the app's own add-on info (GET /addons/self/info) through
+    the same Supervisor transport as the settings writer, cached
+    for at least ten minutes between checks. Home Assistant does
+    NOT let an add-on update itself — the Supervisor deliberately
+    blocks that — so this only ever READS: the panel shows a banner
+    linking to the app's own page in Home Assistant, where the real
+    Update button lives. Nothing here calls any update endpoint.
+
+    update_available() returns {"current", "latest", "slug"} only
+    when the info call plainly reports a newer version; a missing
+    or unreadable field means no banner, never a guess.
+    """
+
+    def __init__(self, transport=None, token: str | None = None,
+                 base: str = SUPERVISOR_BASE, timeout: int = 15,
+                 cache_seconds: float = 600.0, clock=time.monotonic):
+        if transport is None:
+            if token is None:
+                token = os.environ.get("SUPERVISOR_TOKEN", "")
+            transport = _supervisor_transport(
+                token, base.rstrip("/"), timeout)
+        self._transport = transport
+        self._cache_seconds = float(cache_seconds)
+        self._clock = clock
+        self._checked_at: float | None = None
+        self._update: dict | None = None
+
+    def update_available(self) -> dict | None:
+        now = self._clock()
+        if (self._checked_at is not None
+                and now - self._checked_at < self._cache_seconds):
+            return self._update
+        self._checked_at = now
+        self._update = self._fetch()
+        return self._update
+
+    def _fetch(self) -> dict | None:
+        try:
+            status, body = self._transport("GET", INFO_PATH, None)
+        except Exception:
+            return None
+        if status != 200:
+            return None
+        try:
+            info = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+        data = info.get("data") if isinstance(info, dict) else None
+        if not isinstance(data, dict):
+            data = info if isinstance(info, dict) else {}
+        current = str(data.get("version") or "")
+        latest = str(data.get("version_latest") or "")
+        if not current or not latest:
+            return None
+        if not version_newer(latest, current):
+            return None
+        return {
+            "current": current,
+            "latest": latest,
+            "slug": str(data.get("slug") or ""),
+        }

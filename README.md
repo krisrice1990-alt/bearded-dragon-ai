@@ -45,8 +45,8 @@ Once the add-on is running, it appears in Home Assistant's sidebar
 as **Animal Detector**. The page is served through Home Assistant
 Ingress — you must already be logged in to Home Assistant to see
 it, and no port is published on the host or the network for it.
-It is read-only: it displays what the detector sees and has no
-controls or actions. It shows:
+It displays what the detector sees, and — since 1.5.2 — its one
+control edits this add-on's own settings (below). It shows:
 
 - The latest frame the detector fetched from the camera.
 - Optional live video: paste an RTSP stream URL from your camera
@@ -63,11 +63,26 @@ controls or actions. It shows:
   threshold, camera failures today, snapshot count, and how many
   uncertain frames are waiting to be labelled — the frames the
   model was unsure about, saved for the next round of training
-  data.
+  data — plus the host computer's CPU, temperature (when the host
+  exposes a readable sensor), memory and load, and GPU use where
+  a counter exists. Those computer stats are **display only**:
+  the app takes no action on the computer — no throttling, no
+  pausing, nothing.
+- A Settings section: every add-on option as a form, so settings
+  can be changed from the page instead of the Configuration tab.
+  Saving writes this add-on's own options through the Supervisor
+  API and restarts the add-on so they apply; the values are
+  validated first, and password-type settings are never shown —
+  leave one blank to keep the saved value. When a newer version
+  of the add-on is waiting, a banner at the top of the page says
+  so and links to the add-on's page in Home Assistant to install
+  it — an add-on cannot update itself, so the update itself is
+  still done by Home Assistant.
 
-The page never calls a Home Assistant service and cannot change
-anything. The `panel_enabled` option (default on) in the add-on's
-configuration turns the page off entirely.
+The page never calls a Home Assistant service and never controls
+anything in the home; its settings form changes only this add-on's
+own options. The `panel_enabled` option (default on) in the
+add-on's configuration turns the page off entirely.
 
 ## Optional activity tracking
 
@@ -133,13 +148,16 @@ python3 simulated_live_test.py --photo <a photo of your animal>
 
 ## Security posture
 
-- **One read-only inbound surface**: the sidebar panel (above) is
-  served through Home Assistant's authenticated Ingress — reachable
-  only by a user already logged in to Home Assistant, read-only,
-  with no controls, and no port published on the host or network.
-  It can be turned off with the `panel_enabled` option. Everything
-  else is outbound only: frames in via the Supervisor-authenticated
-  camera proxy; presence out via MQTT.
+- **One inbound surface**: the sidebar panel (above) is served
+  through Home Assistant's authenticated Ingress — reachable only
+  by a user already logged in to Home Assistant, with no port
+  published on the host or network. Since 1.5.2 its one write is
+  a settings form for this add-on's own options, guarded by a
+  per-boot form token and validated before anything is written;
+  it holds no other control and cannot touch anything else in the
+  home. It can be turned off with the `panel_enabled` option.
+  Everything else is outbound only: frames in via the
+  Supervisor-authenticated camera proxy; presence out via MQTT.
 - **Authenticated everywhere**: Supervisor token for the HA API;
   MQTT with username/password (TLS supported) — anonymous is a
   configuration error, not a default.

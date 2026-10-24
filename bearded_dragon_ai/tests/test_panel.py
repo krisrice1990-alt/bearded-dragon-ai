@@ -12,12 +12,14 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(
     0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "app")))
 
 from liveview import LiveView  # noqa: E402
+from selfconfig import settings_fields  # noqa: E402
 from webui import PanelServer, PanelState  # noqa: E402
 
 SNAP_A = "20261024_113052_bearded_dragon.jpg"
@@ -306,6 +308,212 @@ class TestPanelHttp(PanelStateCase):
     def test_unknown_path_404(self):
         code, _ = self.fetch("/nope")
         self.assertEqual(code, 404)
+
+
+class FakeSampler:
+    """SysStats stand-in returning a fixed collect() dict."""
+
+    DATA = {"cpu_percent": 12.0, "cpu_temp_c": 55.0,
+            "mem_percent": 40.0, "load1": 0.5, "gpu_percent": None}
+
+    def collect(self):
+        return dict(self.DATA)
+
+
+class TestPanelSystemSettings(PanelStateCase):
+    def test_status_carries_system_and_settings(self):
+        state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings={"scan_interval": 10, "mqtt_password": "set"},
+            sampler=FakeSampler())
+        status = state.status()
+        self.assertEqual(status["system"], FakeSampler.DATA)
+        self.assertEqual(status["settings"]["scan_interval"], 10)
+        self.assertEqual(status["settings"]["mqtt_password"], "set")
+
+    def test_default_system_shape(self):
+        status = self.state.status()
+        self.assertEqual(
+            set(status["system"]),
+            {"cpu_percent", "cpu_temp_c", "mem_percent",
+             "load1", "gpu_percent"})
+        # A fresh sampler has no previous CPU read: percent is None,
+        # never an invented number.
+        self.assertIsNone(status["system"]["cpu_percent"])
+
+    def test_settings_default_empty_form_disabled_no_update(self):
+        status = self.state.status()
+        self.assertEqual(status["settings"], {})
+        self.assertFalse(status["settings_form"]["enabled"])
+        self.assertNotIn("update", status)
+
+    def test_update_banner_data(self):
+        state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            update_checker=lambda: {
+                "current": "1.5.1", "latest": "1.5.2",
+                "slug": "abc_bearded_dragon_ai"})
+        self.assertEqual(
+            state.status()["update"],
+            {"current": "1.5.1", "latest": "1.5.2",
+             "slug": "abc_bearded_dragon_ai"})
+
+    def test_update_checker_none_and_broken_mean_no_banner(self):
+        for checker in (lambda: None, lambda: 1 / 0):
+            state = PanelState(
+                "camera.terrarium", "model", self.snaps, self.uncertain,
+                update_checker=checker)
+            self.assertNotIn("update", state.status())
+
+    def test_panel_settings_masks_secrets(self):
+        import main as worker_main
+
+        shown = worker_main.panel_settings({
+            "mqtt_password": "real-secret",
+            "live_stream_url": "rtsp://user:pw123@192.0.2.10/stream",
+            "scan_interval": 10,
+            "camera_entity": "camera.terrarium",
+        })
+        self.assertEqual(shown["mqtt_password"], "set")
+        self.assertEqual(shown["live_stream_url"], "set")
+        self.assertEqual(shown["scan_interval"], 10)
+        payload = json.dumps(shown)
+        self.assertNotIn("real-secret", payload)
+        self.assertNotIn("pw123", payload)
+        unset = worker_main.panel_settings(
+            {"mqtt_password": "", "live_stream_url": "  "})
+        self.assertEqual(unset["mqtt_password"], "not set")
+        self.assertEqual(unset["live_stream_url"], "not set")
+
+
+def form_values(fields, **overrides):
+    """A plausible submitted value for every field, by kind."""
+    values = {}
+    for field in fields:
+        kind = field["kind"]
+        if kind == "bool":
+            values[field["key"]] = "on"
+        elif kind in ("int", "port"):
+            values[field["key"]] = "10"
+        elif kind == "float":
+            values[field["key"]] = "0.5"
+        elif kind == "zone":
+            values[field["key"]] = "0.1,0.1,0.9,0.9"
+        elif kind == "strlist":
+            values[field["key"]] = "crash, camera_offline"
+        elif kind == "log_level":
+            values[field["key"]] = "info"
+        elif kind == "password":
+            values[field["key"]] = ""
+        else:
+            values[field["key"]] = "x"
+    values.update(overrides)
+    return values
+
+
+class TestPanelSettingsForm(PanelStateCase):
+    def setUp(self):
+        super().setUp()
+        import main as worker_main
+
+        self.saved = []
+        self.save_result = (True, "Settings saved.")
+        self.fields = settings_fields()
+        self.state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings=worker_main.panel_settings({
+                "mqtt_password": "real-secret",
+                "live_stream_url": "rtsp://user:pw123@192.0.2.10/stream",
+                "scan_interval": 10,
+            }),
+            settings_fields=self.fields,
+            on_save=self._save)
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def _save(self, submitted):
+        self.saved.append(submitted)
+        return self.save_result
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def post_form(self, values, path="/settings"):
+        body = urllib.parse.urlencode(values).encode("utf-8")
+        return self.fetch(path, method="POST", data=body)
+
+    def test_page_embeds_form_token(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        self.assertIn(self.state.form_token.encode("utf-8"), body)
+        self.assertNotIn(b"__PANEL_TOKEN__", body)
+
+    def test_secrets_never_in_page_or_status(self):
+        for path in ("/", "/api/status"):
+            code, body = self.fetch(path)
+            self.assertEqual(code, 200)
+            self.assertNotIn(b"real-secret", body)
+            self.assertNotIn(b"pw123", body)
+
+    def test_post_without_token_is_403_and_saves_nothing(self):
+        code, _ = self.post_form(form_values(self.fields))
+        self.assertEqual(code, 403)
+        self.assertEqual(self.saved, [])
+
+    def test_post_wrong_token_is_403_and_saves_nothing(self):
+        code, _ = self.post_form(
+            form_values(self.fields, token="not-the-token"))
+        self.assertEqual(code, 403)
+        self.assertEqual(self.saved, [])
+
+    def test_post_valid_token_saves_typed_values(self):
+        code, body = self.post_form(
+            form_values(self.fields, token=self.state.form_token))
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertEqual(len(self.saved), 1)
+        submitted = self.saved[0]
+        self.assertEqual(submitted["scan_interval"], 10)
+        self.assertIsInstance(submitted["scan_interval"], int)
+        self.assertEqual(submitted["confidence_threshold"], 0.5)
+        self.assertEqual(submitted["basking_zone"], [0.1, 0.1, 0.9, 0.9])
+        self.assertEqual(
+            submitted["notify_events"], ["crash", "camera_offline"])
+        self.assertTrue(submitted["activity_enabled"])
+        # Password passes through empty: "keep current" is the
+        # writer's merge, resolved server-side in selfconfig.
+        self.assertEqual(submitted["mqtt_password"], "")
+
+    def test_post_save_rejection_is_400(self):
+        self.save_result = (False, "Settings not saved: bad zone")
+        code, body = self.post_form(
+            form_values(self.fields, token=self.state.form_token))
+        self.assertEqual(code, 400)
+        payload = json.loads(body)
+        self.assertFalse(payload["ok"])
+        self.assertIn("bad zone", payload["message"])
+
+    def test_post_unparsable_value_is_400_and_saves_nothing(self):
+        code, _ = self.post_form(form_values(
+            self.fields, token=self.state.form_token,
+            scan_interval="not-a-number"))
+        self.assertEqual(code, 400)
+        self.assertEqual(self.saved, [])
+
+    def test_post_to_other_paths_still_405(self):
+        code, _ = self.post_form(
+            form_values(self.fields, token=self.state.form_token),
+            path="/api/status")
+        self.assertEqual(code, 405)
+        self.assertEqual(self.saved, [])
 
 
 if __name__ == "__main__":

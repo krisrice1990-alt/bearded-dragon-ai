@@ -1,13 +1,25 @@
-"""Security surface by code inspection: one read-only panel, nothing controls.
+"""Security surface by code inspection: one panel, nothing controls.
 
-The owner's posture, as amended 2026-10-24: the add-on serves ONE
-read-only status page (app/webui.py) through Home Assistant Ingress —
-the owner chose a Frigate-style sidebar page with the tradeoff stated.
+The owner's posture, as amended 2026-10-24 (twice): the add-on
+serves ONE status page (app/webui.py) through Home Assistant
+Ingress — the owner chose a Frigate-style sidebar page with the
+tradeoff stated. First amendment (v1.5.0): the page itself exists.
+Second amendment (v1.5.2, the owner's explicit choice): the page
+is no longer read-only — it may edit THIS APP'S OWN SETTINGS, and
+that is the only write it accepts: POST /settings carrying the
+page's per-boot form token, validated server-side, written by
+app/selfconfig.py through the Supervisor API for the add-on's own
+options only, followed by a restart of this add-on only.
+
 Everything else stands: no published host ports, no other
 listening/server code anywhere in the app, neither the panel module
-nor the view-only live-view decoder (app/liveview.py) has a path to
-any action (no HA API client, no MQTT publisher, no service calls),
-and every Home Assistant service call stays notify-only.
+nor the view-only live-view decoder (app/liveview.py) holds a path
+to any action of its own (no HA API client, no MQTT publisher, no
+service calls), every Home Assistant service call stays
+notify-only, detection-only toward the home is untouched, and NO
+code anywhere calls a Supervisor update endpoint — an add-on
+cannot update itself, so the panel only links to the app's page
+in Home Assistant.
 """
 import glob
 import os
@@ -18,6 +30,7 @@ ADDON = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 APP = os.path.join(ADDON, "app")
 PANEL = os.path.join(APP, "webui.py")
 LIVEVIEW = os.path.join(APP, "liveview.py")
+SELFCONFIG = os.path.join(APP, "selfconfig.py")
 
 FORBIDDEN_PATTERNS = (
     ".bind(",
@@ -67,8 +80,9 @@ class TestNoListeningSurface(unittest.TestCase):
             src = fh.read()
         for name in PANEL_FORBIDDEN:
             self.assertNotIn(
-                name, src, f"{name!r} found in webui.py: the panel must "
-                "stay read-only data with no path to any action"
+                name, src, f"{name!r} found in webui.py: the panel holds "
+                "no API client or publisher of its own — its one write "
+                "goes through the caller's save callback (selfconfig)"
             )
 
     def test_liveview_has_no_path_to_actions(self):
@@ -99,6 +113,54 @@ class TestNoListeningSurface(unittest.TestCase):
             api.call_service("light", "turn_on")
         with self.assertRaises(ha_api.ForbiddenServiceCall):
             api.call_service("switch", "turn_off")
+
+
+class TestPanelWriteSurface(unittest.TestCase):
+    """The amended owner rule (v1.5.2): exactly one panel write."""
+
+    def setUp(self):
+        with open(PANEL, encoding="utf-8") as fh:
+            self.panel_src = fh.read()
+
+    def test_only_post_target_is_settings(self):
+        src = self.panel_src
+        self.assertIn('== "/settings"', src)  # the single POST route
+        self.assertIn("do_PUT = _reject", src)
+        self.assertIn("do_DELETE = _reject", src)
+
+    def test_settings_post_is_token_guarded(self):
+        src = self.panel_src
+        self.assertIn("form_token", src)
+        self.assertIn("compare_digest", src)  # constant-time check
+        self.assertIn("403", src)
+
+    def test_selfconfig_scope_is_own_options_restart_info(self):
+        self.assertTrue(
+            os.path.isfile(SELFCONFIG), "the settings writer is missing")
+        with open(SELFCONFIG, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("/addons/self/options", src)
+        self.assertIn("/addons/self/restart", src)
+        self.assertIn("/addons/self/info", src)
+        # Nothing beyond this add-on: no core API URL, no service
+        # call, no other add-on's slug in a path. (Quote-prefixed:
+        # the module's own docstring prose may NAME what it avoids;
+        # what is forbidden is using it.)
+        self.assertNotIn('"/core', src)
+        self.assertNotIn("call_service(", src)
+        self.assertNotIn("/addons/", src.replace("/addons/self/", ""))
+
+    def test_no_self_update_endpoint_anywhere(self):
+        # An add-on cannot update itself; the panel links out only.
+        # Guard the whole app tree against anyone "fixing" that.
+        for path in glob.glob(os.path.join(APP, "*.py")):
+            with open(path, encoding="utf-8") as fh:
+                src = fh.read()
+            for pattern in ("self/update", '"/update', "'/update"):
+                self.assertNotIn(
+                    pattern, src, f"{pattern!r} found in {path}: no code "
+                    "may call a Supervisor update endpoint"
+                )
 
 
 if __name__ == "__main__":

@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.5.2 (2026-10-24)
+
+- Added: the sidebar panel's System section now shows a live
+  view of the PC's stats — CPU use, CPU temperature, memory use
+  and load, plus GPU use where the host reports it. A reading
+  the host does not expose shows as "not available"; nothing is
+  estimated. The tiles flag red when the PC runs hot (80 °C+)
+  or overloaded. These stats are DISPLAY ONLY: the app takes no
+  action on the computer — no throttling, no pausing, nothing.
+- Changed: the panel's Settings section is now an editable form
+  for every add-on option — settings can be changed from the
+  sidebar page instead of the Configuration tab. **This changes
+  the panel's rule: it is no longer read-only.** The one thing
+  it can change is this add-on's own settings: saving validates
+  the values, writes them through the Supervisor API for this
+  add-on only, and restarts the add-on so they apply (if the
+  restart can't be requested, the page says "Saved — restart
+  the app to apply"). The page is still reachable only inside
+  Home Assistant's authenticated Ingress, the form is guarded
+  by a per-boot token, and detection-only toward the home is
+  unchanged — the panel still calls no Home Assistant service
+  and controls nothing in the home. The two credential settings
+  (MQTT password, live stream URL) are never shown: their
+  fields start empty, the status view lists them only as
+  "set" / "not set", and leaving a field blank on save keeps
+  the saved value.
+- Added: an update banner on the panel. When a newer version of
+  the add-on is waiting, the top of the page says "Update
+  available" and links to the add-on's page in Home Assistant
+  to install it. The update itself is still done by Home
+  Assistant — it does not allow an app to update itself.
+- Fixed: startup no longer exits the first time the MQTT broker
+  isn't available. After a host reboot the broker add-on can
+  start slower than this one, and the old behaviour left the
+  detector dead with "MQTT unavailable". Startup now waits,
+  retrying the broker every 30 seconds for up to 10 minutes;
+  only then does it exit with the same clear message.
+
 ## 1.5.1 (2026-10-24)
 
 - Fixed: the 1.5.0 image crash-looped on older x86-64 PCs (CPUs
