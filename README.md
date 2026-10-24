@@ -22,7 +22,7 @@ and the same software recognizes that instead.
    photos never leave your machine) and export YOLO `.txt` labels.
 2. **Train** YOLOv8n on Kaggle's free GPU with the notebook in
    `training/kaggle/` (100 epochs, ONNX export, SHA-256 recorded).
-3. **Detect**: every scan interval the add-on pulls one frame through
+3. **Detect**: every scan interval (default 3 seconds — near-live) the add-on pulls one frame through
    Home Assistant's authenticated `camera_proxy`, runs the **full
    frame** through your ONNX model on CPU (no motion gate — a
    motionless basking animal is still seen), and publishes presence
@@ -43,6 +43,12 @@ and the same software recognizes that instead.
    (see `examples/profile_01_bearded_dragon/`) and set the add-on
    options to match.
 4. Start it and look for the `<class>_present` binary sensors.
+
+**Updates:** when a new version is published here, Home Assistant
+shows an **Update** button on the add-on's page — one click installs
+it, and your settings and the model in `/share` are kept. Or turn on
+the add-on's **Auto-update** toggle and updates install themselves.
+What changed in each version is in `bearded_dragon_ai/CHANGELOG.md`.
 
 Full step-by-step guide, expected entities, live-test checklist, and
 troubleshooting: [`docs/INSTALL_AND_LIVE_TEST.md`](docs/INSTALL_AND_LIVE_TEST.md).

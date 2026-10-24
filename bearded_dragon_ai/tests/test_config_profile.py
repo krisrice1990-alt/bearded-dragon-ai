@@ -17,7 +17,7 @@ class TestProfileConfig(unittest.TestCase):
     def test_example_profile_parses(self):
         cfg = load_config(PROFILE_OPTIONS)
         self.assertEqual(cfg["camera_entity"], "camera.terrarium")
-        self.assertEqual(cfg["scan_interval"], 10)
+        self.assertEqual(cfg["scan_interval"], 3)
         self.assertEqual(cfg["confidence_threshold"], 0.45)
         self.assertTrue(cfg["model_path"].endswith(".onnx"))
         self.assertTrue(cfg["labelmap_path"].endswith(".txt"))

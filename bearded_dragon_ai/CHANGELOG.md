@@ -1,0 +1,19 @@
+# Changelog
+
+## 1.1.0
+
+- Near-live by default: `scan_interval` default is now 3 seconds
+  (was 10), and the allowed range widened to 2–300 seconds.
+- Presence is published on change, with a retained-state heartbeat
+  refresh about once a minute — near-live scanning without flooding
+  MQTT or Home Assistant's history.
+- Snapshots: on every presence change the frame is saved as a photo
+  to `/share/animal_detector/snapshots/` (newest 200 kept;
+  `snapshot_on_event` / `max_snapshots` options — they existed in the
+  options and are now wired in).
+
+## 1.0.0
+
+- Initial release: train-your-own animal detection for Home Assistant
+  (full-frame detection via camera_proxy, MQTT discovery presence +
+  last-seen sensors, outbound-only, detection only).

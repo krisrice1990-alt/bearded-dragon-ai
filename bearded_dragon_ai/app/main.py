@@ -35,6 +35,11 @@ from uncertain import UncertainFrameCollector  # noqa: E402
 
 log = logging.getLogger("animal_detector")
 
+# Near-live scanning checks the camera every few seconds; presence is
+# republished on CHANGE, plus a heartbeat refresh of the retained state
+# at least this often, so fast scanning never floods MQTT or HA history.
+HEARTBEAT_SECONDS = 60.0
+
 
 def _frame_array(jpeg_bytes: bytes, analysis_width: int):
     """JPEG bytes -> numpy RGB array downscaled to analysis_width."""
@@ -69,10 +74,23 @@ class Worker:
                     "metadata); publishing as class_0 — set labelmap_path"
                 )
         self._last_seen: dict[str, str] = {}
+        self._published: dict[str, tuple] = {}
+        self._last_publish_at = 0.0
+        self.heartbeat = float(config.get("heartbeat_interval", HEARTBEAT_SECONDS))
+        self.snapshot_on_event = bool(config.get("snapshot_on_event", True))
+        self.snapshot_dir = str(
+            config.get("snapshot_dir", "/share/animal_detector/snapshots")
+        )
+        self.max_snapshots = int(config.get("max_snapshots", 200))
 
     def run_once(self) -> dict:
         """One frame -> detect -> publish cycle. Returns a summary dict."""
-        summary = {"camera_ok": True, "present": {}, "uncertain_saved": None}
+        summary = {
+            "camera_ok": True,
+            "present": {},
+            "uncertain_saved": None,
+            "snapshot_saved": None,
+        }
         try:
             jpeg = self.ha.fetch_snapshot(self.entity)
         except HAError as exc:
@@ -83,6 +101,9 @@ class Worker:
         frame = _frame_array(jpeg, int(self.config.get("analysis_width", 640)))
         detections = self.detector.detect(frame)
         now_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())
+        heartbeat_due = (time.monotonic() - self._last_publish_at) >= self.heartbeat
+        published_any = False
+        changed: list[str] = []
         best_overall = 0.0
         for cls in self.classes:
             confs = [d.confidence for d in detections if d.label == cls]
@@ -91,21 +112,64 @@ class Worker:
             present = best >= self.threshold
             if present:
                 self._last_seen[cls] = now_iso
-            self.publisher.publish_presence(
-                cls,
-                present,
-                confidence=best if confs else None,
-                last_seen_iso=self._last_seen.get(cls),
-            )
+            signature = (present, self._last_seen.get(cls))
+            prev = self._published.get(cls)
+            if prev is not None and prev[0] != present:
+                changed.append(cls)
+            if heartbeat_due or prev != signature:
+                self.publisher.publish_presence(
+                    cls,
+                    present,
+                    confidence=best if confs else None,
+                    last_seen_iso=self._last_seen.get(cls),
+                )
+                self._published[cls] = signature
+                published_any = True
             summary["present"][cls] = present
+        if published_any:
+            self._last_publish_at = time.monotonic()
+        if changed and self.snapshot_on_event:
+            summary["snapshot_saved"] = self._save_snapshot(jpeg, changed)
         saved = self.collector.consider(
             jpeg, best_overall, low=self.low, high=self.threshold
         )
         summary["uncertain_saved"] = saved
         return summary
 
+    def _save_snapshot(self, jpeg: bytes, changed_classes: list[str]):
+        """Save the event frame as a snapshot photo; prune to the cap.
+
+        Snapshots land in snapshot_dir (default
+        /share/animal_detector/snapshots) named by time and the classes
+        whose presence changed, e.g. 20261024_113052_bearded_dragon.jpg.
+        Best-effort: a failed save never breaks the scan cycle.
+        """
+        try:
+            os.makedirs(self.snapshot_dir, exist_ok=True)
+            stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
+            name = f"{stamp}_{'_'.join(changed_classes)}.jpg"
+            path = os.path.join(self.snapshot_dir, name)
+            with open(path, "wb") as fh:
+                fh.write(jpeg)
+            if self.max_snapshots > 0:
+                files = sorted(
+                    (
+                        os.path.join(self.snapshot_dir, f)
+                        for f in os.listdir(self.snapshot_dir)
+                        if f.endswith(".jpg")
+                    ),
+                    key=os.path.getmtime,
+                )
+                for old in files[: max(0, len(files) - self.max_snapshots)]:
+                    os.unlink(old)
+            log.info("snapshot saved: %s", path)
+            return path
+        except OSError as exc:
+            log.warning("snapshot save failed: %s", exc)
+            return None
+
     def run_forever(self) -> None:
-        interval = int(self.config.get("scan_interval", 10))
+        interval = int(self.config.get("scan_interval", 3))
         log.info(
             "worker running: camera=%s classes=%s interval=%ss",
             self.entity,

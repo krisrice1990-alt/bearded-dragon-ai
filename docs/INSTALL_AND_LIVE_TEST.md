@@ -14,7 +14,7 @@ control in Home Assistant is in Section 4 — it is not part of the add-on.
 
 **How it works, in plain words:**
 
-1. Every `scan_interval` seconds (default: 10) the add-on asks Home
+1. Every `scan_interval` seconds (default: 3) the add-on asks Home
    Assistant for one still photo from your camera, using Home Assistant's
    own `camera_proxy`. The add-on never holds your camera password — Home
    Assistant holds it.
@@ -67,10 +67,10 @@ You need all of these in place first:
 | mAP50 (held-out test set, ONNX) | 0.76 |
 | Presence threshold (`confidence_threshold`) | **0.45** |
 | SHA-256 of `best.onnx` | `147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688e58700d71d6d` |
-| Check on the owner's own enclosure photo | 1 detection: `bearded_dragon` at **0.698** confidence, box almost exactly on the hand-drawn label, no false alarms |
+| Check on Kris's own enclosure photo | 1 detection: `bearded_dragon` at **0.698** confidence, box almost exactly on the hand-drawn label, no false alarms |
 
 What that means in practice: expect the live test to be good, not perfect.
-Only **one** of the owner's own camera photos was in the training set so far, so
+Only **one** of Kris's own camera photos was in the training set so far, so
 accuracy on *his* camera is exactly what the live test is measuring. A
 miss in the live test is useful information for the next retrain, not a
 surprise failure.
@@ -191,7 +191,7 @@ options. These names are exact — they are the keys in
 | `model_sha256` | `147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688e58700d71d6d` | The v1 model's fingerprint. Recommended: the add-on checks the file against this before loading it (see Troubleshooting if it mismatches). Leave blank only if you are using a different model and do not have its hash |
 | `labelmap_path` | `/share/animal_detector/bearded_dragon.txt` | The class-names file from Step 1.2 |
 | `confidence_threshold` | `0.45` | How sure the model must be before the add-on says "present". This is the tested v1 value — do not tune it during the first live test |
-| `scan_interval` | `10` | Seconds between photos. Allowed range in the code: 5–300 |
+| `scan_interval` | `3` | Seconds between photos (near-live checks). Allowed range in the code: 2–300 |
 | `discovery_prefix` | `homeassistant` | Default MQTT discovery prefix. Leave it unless your MQTT integration uses a different one |
 | `mqtt_host` | *(leave blank)* | Fallback only — see below |
 | `mqtt_port` | `1883` | Fallback only. Use `8883` only with TLS below |
@@ -232,7 +232,7 @@ Click **Save** on the Configuration tab.
    detector mode: model
    MQTT broker settings from Supervisor service      <- if the lookup worked
    MQTT connected to <your broker>
-   worker running: camera=camera.terrarium classes=['bearded_dragon', 'heating_lamp'] interval=10s
+   worker running: camera=camera.terrarium classes=['bearded_dragon', 'heating_lamp'] interval=3s
    ```
 
    - `detector mode: model` is the important line. If you instead see a
@@ -245,6 +245,23 @@ Click **Save** on the Configuration tab.
 4. Leave the add-on running and go to Section 2.
 
 ---
+
+### Updating (one click, inside Home Assistant)
+
+You never reinstall by hand. When a new version is published:
+
+- Home Assistant shows an **Update** button on this add-on's page
+  (and an update entity: *Animal Detector update*). One click installs
+  it. The short list of what changed comes from the add-on's
+  `CHANGELOG.md`, shown in the update dialog.
+- Your settings, the model and labelmap in `/share/animal_detector/`,
+  and all your entities are kept — an update only replaces the
+  add-on's own code.
+- Prefer zero clicks? On the add-on's page there is an **Auto-update**
+  toggle. Turn it on and Home Assistant installs new versions by
+  itself when they appear.
+- Updates are checked against this repository, so keep it added under
+  **Settings → Add-ons → Add-on Store → ⋮ → Repositories**.
 
 ## 2. MQTT — what should appear, and how to check it
 
@@ -260,8 +277,15 @@ Code: `app/mqtt_pub.py`.
   `Animal Detector camera.terrarium`
   (device id in code: `animal_detector_camera_terrarium` — the camera
   entity id with non-alphanumeric characters turned into `_`).
-- Presence is republished every scan (every 10 seconds by default),
-  retained, as plain `ON` / `OFF`.
+- The camera is checked every scan (every 3 seconds by default).
+  Presence is published when it changes, and the retained state is
+  refreshed about once a minute as a heartbeat — near-live without
+  flooding MQTT or Home Assistant's history. Published retained, as
+  plain `ON` / `OFF`.
+- On every presence change the add-on also saves that camera frame
+  as a snapshot photo in `/share/animal_detector/snapshots/` (newest
+  200 kept; turn it off with `snapshot_on_event: false`). Useful for
+  checking what it saw — and good material for labeling later.
 - Availability uses the MQTT **Last Will**: the add-on tells the broker
   "if I vanish, publish `offline` for me." Home Assistant then shows the
   entities as **unavailable** — never as a stale "dragon absent." See
@@ -323,7 +347,7 @@ recent time and keep updating while the dragon is detected.
 **Check 3 — raw MQTT (only if checks 1–2 fail).**
 **Settings → Devices & services → MQTT → Configure → Listen to a topic**,
 enter `animal_detector/#`, start listening. Within one scan interval
-(10 seconds) you should see `state`, `last_seen`, and `attributes`
+(a few seconds) you should see `state`, `last_seen`, and `attributes`
 messages arriving. Also listen to `homeassistant/#` briefly after
 restarting the add-on to confirm the discovery `…/config` messages are
 published. If nothing arrives on either, the add-on is not connected to
@@ -341,7 +365,7 @@ problem to hide — it tells us what the next retrain needs.
 
 - [ ] Add-on log shows `detector mode: model` (Step 1.5). If it does
       not, stop and fix that first.
-- [ ] `confidence_threshold` is `0.45` and `scan_interval` is `10`.
+- [ ] `confidence_threshold` is `0.45` and `scan_interval` is `3`.
       Do not change either during the test.
 - [ ] Open **Developer tools → States** filtered to `bearded_dragon`,
       and keep the add-on **Log** tab open in another tab/window.
@@ -349,9 +373,9 @@ problem to hide — it tells us what the next retrain needs.
       (normal handling — do not stress the animal for a software test).
       The "empty enclosure" test can also be done when she is already
       out for normal handling/cleaning.
-- [ ] Note the time you start. Presence updates every ~10 seconds, so
-      allow **at least 30–60 seconds** after each change before you
-      judge a result.
+- [ ] Note the time you start. Checks run every ~3 seconds and a change
+      is published as soon as it is seen, so allow **at least 15–30
+      seconds** after each change before you judge a result.
 
 ### Test A — Dragon in the enclosure → sensor ON
 
@@ -365,7 +389,7 @@ problem to hide — it tells us what the next retrain needs.
 
 - [ ] `binary_sensor.…bearded_dragon_present` is **`on`**
 - [ ] Its `confidence` attribute is **0.45 or higher**
-      (on the owner's test photo the v1 model scored **0.698**)
+      (on Kris's test photo the v1 model scored **0.698**)
 - [ ] `sensor.…bearded_dragon_last_seen` shows a time within the last
       minute and keeps refreshing
 
@@ -398,7 +422,7 @@ Write down: time ______  turned off after ~______ seconds  pass / fail ______
 `confidence` attribute. A stubborn false positive usually means
 something in the empty enclosure looks dragon-like to a model trained
 mostly on other people's enclosures — again, save that snapshot for
-labeling. This is the profile #1 data gap (only 1 of the owner's own photos
+labeling. This is the profile #1 data gap (only 1 of Kris's own photos
 in training) showing itself, and more of his labeled photos is the fix.
 
 ### Test C — Camera unplugged → NOT "off"
@@ -486,7 +510,7 @@ Section 4 has a long absence grace period and never acts on a brief
 > the add-on, and the add-on cannot call this switch itself — its code
 > refuses every service domain except `notify`.
 
-**What this example does — the owner's scope, in plain words:**
+**What this example does — Kris's scope, in plain words:**
 
 - Dragon detected (`on`) → heat switch **on**, straight away.
 - Dragon not detected (`off`) → **wait**. Only if the sensor stays
@@ -616,7 +640,7 @@ temporarily if `info` does not show enough.
 | Log says `detector mode: motion` or `motion (model unavailable)`, but the hash is fine | The model file was not found, or ONNX Runtime could not load it. `make_detector()` falls back to motion and says so | Check `model_path` is exactly `/share/animal_detector/bearded_dragon.onnx`, the file is really at that path (not a sub-folder), and re-read the warning line above the mode line — it names the exact reason (for example `model file not found: …`) |
 | Entities never appear in Home Assistant at all | Discovery never arrived: MQTT problem (above), wrong `discovery_prefix`, or the MQTT integration is not connected to this broker | Do Check 3 in Section 2. Confirm `discovery_prefix` is `homeassistant` (the MQTT integration's default). Restart the add-on while listening to `homeassistant/#` — you should see the `…/config` messages |
 | Entities show the wrong classes (`class_0`, or only `motion`) | Labelmap not loaded: `Worker` in `main.py` warns `model has no class names … publishing as class_0 — set labelmap_path` | Check `labelmap_path` is exactly `/share/animal_detector/bearded_dragon.txt`, the file exists there, and its content is the two lines from Step 1.2. Restart the add-on |
-| Sensor flickers `on`/`off` every few scans with the dragon in plain view | Per-scan detections near the 0.45 line, on a camera the model barely trained on (recall 0.77; only 1 of the owner's photos in v1 training) | Do not "fix" it by lowering `confidence_threshold` mid-test — record it. Save snapshots of the misses for labeling (the add-on also saves near-miss frames, confidence 0.20–0.45, to `/data/uncertain` for the relabel loop — see `app/uncertain.py`). More labeled photos from this camera + a retrain is the real fix. The Section 4 grace period makes this flicker harmless for heat |
+| Sensor flickers `on`/`off` every few scans with the dragon in plain view | Per-scan detections near the 0.45 line, on a camera the model barely trained on (recall 0.77; only 1 of Kris's photos in v1 training) | Do not "fix" it by lowering `confidence_threshold` mid-test — record it. Save snapshots of the misses for labeling (the add-on also saves near-miss frames, confidence 0.20–0.45, to `/data/uncertain` for the relabel loop — see `app/uncertain.py`). More labeled photos from this camera + a retrain is the real fix. The Section 4 grace period makes this flicker harmless for heat |
 | `last_seen` never updates, but presence sometimes turns `on` | `last_seen` is only published on scans where the class is present — but if it *never* moves, MQTT state after the first publish is not reaching HA | Re-run Checks 2–3 in Section 2. Check for a second MQTT broker / a second MQTT integration entry confusing which broker HA listens to |
 
 **If you get stuck, report these three things** (they pin down almost
@@ -647,7 +671,7 @@ Copied from the code and the example profile. Do not retype from memory
   "mqtt_host": "",
   "mqtt_port": 1883,
   "mqtt_use_tls": false,
-  "scan_interval": 10
+  "scan_interval": 3
 }
 ```
 
