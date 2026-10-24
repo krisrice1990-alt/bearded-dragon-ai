@@ -75,6 +75,9 @@ DEFAULTS = {
     "notify_events": ["camera_offline", "camera_recovered", "crash"],
     "crash_log_dir": "/share/animal_detector/logs",
     "activity_db_path": "/share/animal_detector/activity.db",
+    # Learning App examples database (app/learning_inbox.py), beside
+    # the activity DB. Internal only — not a user-facing option.
+    "learning_db_path": "/share/animal_detector/learning.db",
     "log_level": "info",
 }
 
