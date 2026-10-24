@@ -50,6 +50,17 @@ DEFAULTS = {
     "temperature_entity": "",
     "humidity_entity": "",
     "snapshot_on_event": True,
+    # Read-only sidebar panel (app/webui.py), served via Home Assistant
+    # Ingress only — no host port is published. panel_port must match
+    # config.yaml's ingress_port.
+    "panel_enabled": True,
+    "panel_port": 8099,
+    # Optional live view (app/liveview.py): the full RTSP URL of the
+    # camera, credentials included, for the panel's live MJPEG view.
+    # View-only — detection never uses it. Empty = latest-frame view
+    # only. Masked in the add-on form (schema: password) and never
+    # logged or exposed by the panel.
+    "live_stream_url": "",
     "max_snapshots": 200,
     "retention_days_observations": 14,
     "retention_days_summaries": 365,
@@ -153,6 +164,8 @@ def load_config(path: str = OPTIONS_PATH) -> dict:
             "frozen_frame_seconds must be between 0 and 86400 seconds")
 
     cfg["activity_enabled"] = bool(cfg["activity_enabled"])
+    cfg["panel_enabled"] = bool(cfg["panel_enabled"])
+    cfg["live_stream_url"] = str(cfg["live_stream_url"]).strip()
     if not 30 <= int(cfg["activity_gap_seconds"]) <= 3600:
         raise ConfigError(
             "activity_gap_seconds must be between 30 and 3600 seconds")

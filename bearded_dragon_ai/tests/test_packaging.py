@@ -7,7 +7,8 @@ to PASS as each piece landed:
 
 (a) Dockerfile / build.yaml base is NOT Alpine/musl — onnxruntime has no
     musllinux wheel, so an Alpine base can never pip-install it.
-(b) config.yaml declares no ports and no ingress (outbound-only add-on)
+(b) config.yaml publishes no ports, declares Ingress only for the
+    read-only sidebar panel (owner amendment 2026-10-24 — app/webui.py),
     and claims exactly the arches that have a working engine: amd64 +
     aarch64 (onnxruntime wheels) and armv7 (the NCNN engine —
     onnxruntime has no 32-bit ARM wheel at all).
@@ -287,7 +288,7 @@ class TestDockerfileBase(unittest.TestCase):
 
 
 class TestConfigYamlSurface(unittest.TestCase):
-    """(b) No ports, no ingress; arch list is exactly the supported set."""
+    """(b) No ports; Ingress only for the read-only panel; exact arches."""
 
     def setUp(self):
         self.config = _load_config()
@@ -300,14 +301,22 @@ class TestConfigYamlSurface(unittest.TestCase):
         )
         self.assertFalse(self.config.get("ports_description"))
 
-    def test_no_ingress_declared(self):
-        for key in ("ingress", "ingress_port", "ingress_entry",
-                    "panel_icon", "panel_title"):
-            self.assertFalse(
+    def test_ingress_declares_only_the_panel(self):
+        # Owner amendment 2026-10-24: Ingress exists, but only as the
+        # door to the read-only sidebar panel (app/webui.py) — it is
+        # authenticated by Home Assistant, publishes no host port, and
+        # declares no custom ingress entry page.
+        for key in ("ingress", "ingress_port", "panel_icon", "panel_title"):
+            self.assertTrue(
                 self.config.get(key),
-                f"config.yaml declares {key!r}: no Ingress / no web UI "
-                "— there is no door to knock on",
+                f"config.yaml does not declare {key!r}: the read-only "
+                "sidebar panel is sanctioned and needs it",
             )
+        self.assertFalse(
+            self.config.get("ingress_entry"),
+            "config.yaml declares 'ingress_entry': the panel serves "
+            "its own root page; no custom entry is sanctioned",
+        )
 
     def test_claims_exactly_the_supported_arches(self):
         arch = [str(a).lower() for a in (self.config.get("arch") or [])]

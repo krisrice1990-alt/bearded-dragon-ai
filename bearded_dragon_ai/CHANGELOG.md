@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.5.0 (2026-10-24)
+
+- Added: a sidebar panel, "Animal Detector", served through Home
+  Assistant Ingress while the add-on is running. It is read-only
+  and shows the latest frame the detector fetched, presence per
+  class with confidence and last-seen time, an Events list
+  (appearances and disappearances, with the snapshot saved at the
+  moment of the change), the saved snapshots gallery, and a
+  System section: detector mode, scan interval, confidence
+  threshold, camera failures today, snapshot count, and how many
+  uncertain frames are waiting to be labelled.
+- Added: a `panel_enabled` option (default on) that turns the
+  sidebar panel off.
+- Added: optional live camera view on the panel. Paste your
+  camera's RTSP stream URL into the new `live_stream_url` option
+  (stored masked in the configuration form) and the panel's frame
+  view becomes smooth live video (MJPEG). The stream is view-only
+  — detection still runs on frames fetched through Home Assistant
+  and is unchanged. On armv7 there is no decoder wheel available,
+  so the live view is unavailable there and the panel falls back
+  to the latest-frame view.
+- Security note: the panel is the one deliberate exception to
+  this add-on's previous no-web-UI posture. It is reachable only
+  through Home Assistant's authenticated Ingress — the viewer
+  must already be logged in to Home Assistant — and no port is
+  published on the host or the network. The page has no controls
+  or actions and never calls a Home Assistant service; detection
+  remains detection-only, and all other traffic (camera proxy
+  frames in, MQTT presence out) is unchanged.
+
 ## 1.4.1
 
 - Camera auto-detect: leave the Camera entity setting blank (or

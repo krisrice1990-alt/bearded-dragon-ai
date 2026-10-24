@@ -46,7 +46,7 @@ RUN if [ "$(uname -m)" = "armv7l" ]; then \
 # If the cpuinfo check itself fails, the build falls back to the legacy
 # set — the safe direction, since that stack also runs fine on modern
 # CPUs.
-COPY requirements.txt requirements-legacy-cpu.txt requirements-armv7.txt /tmp/
+COPY requirements.txt requirements-legacy-cpu.txt requirements-armv7.txt requirements-live.txt /tmp/
 RUN if [ "$(uname -m)" = "armv7l" ]; then \
         echo "armv7 detected: installing NCNN-engine requirements"; \
         pip install --no-cache-dir --prefer-binary --break-system-packages -r /tmp/requirements-armv7.txt; \
@@ -56,7 +56,13 @@ RUN if [ "$(uname -m)" = "armv7l" ]; then \
     else \
         pip install --no-cache-dir --prefer-binary -r /tmp/requirements.txt; \
     fi \
-    && rm -f /tmp/requirements.txt /tmp/requirements-legacy-cpu.txt /tmp/requirements-armv7.txt
+    && if [ "$(uname -m)" != "armv7l" ]; then \
+        echo "installing live-view requirements (OpenCV headless for the panel's optional RTSP view)"; \
+        pip install --no-cache-dir --prefer-binary -r /tmp/requirements-live.txt; \
+    else \
+        echo "armv7: no OpenCV wheel for this architecture - skipping live-view requirements; the panel will use the latest-frame view"; \
+    fi \
+    && rm -f /tmp/requirements.txt /tmp/requirements-legacy-cpu.txt /tmp/requirements-armv7.txt /tmp/requirements-live.txt
 
 COPY run.sh /
 COPY app /app

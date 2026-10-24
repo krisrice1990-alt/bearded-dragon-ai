@@ -2,8 +2,9 @@
 
 Loop (every ``scan_interval`` seconds):
   1. Pull one JPEG frame for the configured camera via Home Assistant's
-     authenticated camera_proxy (Supervisor token — this add-on never
-     holds camera credentials).
+     authenticated camera_proxy (Supervisor token; detection never uses
+     camera credentials directly — the only credential the add-on may
+     hold is the optional view-only live-stream URL, app/liveview.py).
   2. Run the FULL frame through the detector (user's ONNX model, or the
      motion fallback). No motion gate: a motionless animal still counts.
   3. Publish presence per class via MQTT discovery (binary_sensor +
@@ -54,8 +55,10 @@ from camera_resolve import CameraResolveError, resolve_camera_entity  # noqa: E4
 from config import ConfigError, load_config  # noqa: E402
 from detector import make_detector  # noqa: E402
 from ha_api import HAError, HomeAssistantAPI  # noqa: E402
+from liveview import LiveView  # noqa: E402
 from mqtt_pub import MqttError, MqttPublisher, resolve_mqtt_settings  # noqa: E402
 from uncertain import UncertainFrameCollector  # noqa: E402
+from webui import PanelServer, PanelState  # noqa: E402
 
 log = logging.getLogger("animal_detector")
 
@@ -162,13 +165,15 @@ class Worker:
     """One poll cycle, factored for testability (run_once)."""
 
     def __init__(self, config: dict, ha, detector, publisher, collector,
-                 tracker=None):
+                 tracker=None, panel=None):
         self.config = config
         self.ha = ha
         self.detector = detector
         self.publisher = publisher
         self.collector = collector
         self.tracker = tracker
+        self.panel = panel
+        self._panel_conf: dict = {}
         self._activity_published: dict[str, tuple] = {}
         self._last_env_read = 0.0
         self.env_interval = float(config.get("env_read_interval", 60.0))
@@ -251,6 +256,10 @@ class Worker:
                 self._publish_activity(heartbeat_due)
                 self.export_activity()
             self._publish_diagnostics(heartbeat_due)
+            if self.panel is not None:
+                self.panel.update(
+                    camera_ok=False,
+                    failures_today=self._failures_today)
             return summary
         # Camera health: a successful fetch closes any offline bout
         # (one recovery notification), and the frame hash drives
@@ -281,6 +290,7 @@ class Worker:
             best = max(confs) if confs else 0.0
             best_overall = max(best_overall, best)
             present = best >= self.threshold
+            self._panel_conf[cls] = best if confs else None
             if present:
                 self._last_seen[cls] = now_iso
             signature = (present, self._last_seen.get(cls))
@@ -325,6 +335,21 @@ class Worker:
             jpeg, best_overall, low=self.low, high=self.threshold
         )
         summary["uncertain_saved"] = saved
+        if self.panel is not None:
+            for cls in changed:
+                self.panel.add_event(
+                    "appeared" if summary["present"][cls] else "disappeared",
+                    cls, now_iso,
+                    snapshot=summary.get("snapshot_saved"))
+            self.panel.update(
+                frame=jpeg,
+                frame_at=self._last_frame_iso,
+                present=dict(summary["present"]),
+                confidence=dict(self._panel_conf),
+                last_seen=dict(self._last_seen),
+                camera_ok=True,
+                stale=self._stale,
+                failures_today=self._failures_today)
         return summary
 
     def _save_snapshot(self, jpeg: bytes, changed_classes: list[str]):
@@ -628,8 +653,43 @@ def main() -> int:
             tracker = ActivityTracker(config)
             log.info(
                 "activity tracking enabled (db: %s)", tracker.db_path)
+        panel = None
+        if config.get("panel_enabled", True):
+            panel = PanelState(
+                config["camera_entity"],
+                mode,
+                str(config.get(
+                    "snapshot_dir", "/share/animal_detector/snapshots")),
+                str(config.get("uncertain_dir", "/data/uncertain")),
+            )
+            panel.set_meta(
+                scan_interval_s=float(config.get("scan_interval", 10.0)),
+                confidence_threshold=float(
+                    config.get("confidence_threshold", 0.45)),
+            )
         worker = Worker(config, ha, detector, publisher, collector,
-                        tracker=tracker)
+                        tracker=tracker, panel=panel)
+        panel_server = None
+        if panel is not None:
+            panel_server = PanelServer(
+                panel, int(config.get("panel_port", 8099)))
+            try:
+                panel_server.start()
+            except OSError as exc:
+                # The panel is only a view; the detector must run
+                # even if the panel cannot start.
+                log.error("sidebar panel could not start: %s", exc)
+                panel_server = None
+        live_view = None
+        if panel is not None:
+            # The live view lives on the panel: no panel, no live
+            # view. View-only (app/liveview.py) — detection never
+            # uses the stream, and the URL is never logged.
+            live_url = str(config.get("live_stream_url", "")).strip()
+            if live_url:
+                live_view = LiveView(live_url)
+                panel.attach_live(live_view)
+                live_view.start()
         if tracker is not None:
             worker.export_activity()
         try:
@@ -637,6 +697,10 @@ def main() -> int:
         except KeyboardInterrupt:
             pass
         finally:
+            if live_view is not None:
+                live_view.stop()
+            if panel_server is not None:
+                panel_server.stop()
             publisher.disconnect()
             if tracker is not None:
                 tracker.close()

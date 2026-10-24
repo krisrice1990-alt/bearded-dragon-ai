@@ -39,6 +39,36 @@ and the same software recognizes that instead.
    minutes/visits today, hide, active and rest minutes) alongside
    presence — see `docs/ACTIVITY_AND_DASHBOARD.md`.
 
+## Sidebar panel
+
+Once the add-on is running, it appears in Home Assistant's sidebar
+as **Animal Detector**. The page is served through Home Assistant
+Ingress — you must already be logged in to Home Assistant to see
+it, and no port is published on the host or the network for it.
+It is read-only: it displays what the detector sees and has no
+controls or actions. It shows:
+
+- The latest frame the detector fetched from the camera.
+- Optional live video: paste an RTSP stream URL from your camera
+  app into the `live_stream_url` option (stored masked) and the
+  frame view becomes smooth live video. Leave it blank to keep
+  the frame view. The stream is used only for this view —
+  detection is unchanged — and live video is not available on
+  armv7, where the frame view is used instead.
+- Presence for each class, with confidence and last-seen time.
+- An Events list: each appearance and disappearance, with the
+  snapshot saved at the moment of the change.
+- The saved snapshots gallery.
+- A System section: detector mode, scan interval, confidence
+  threshold, camera failures today, snapshot count, and how many
+  uncertain frames are waiting to be labelled — the frames the
+  model was unsure about, saved for the next round of training
+  data.
+
+The page never calls a Home Assistant service and cannot change
+anything. The `panel_enabled` option (default on) in the add-on's
+configuration turns the page off entirely.
+
 ## Optional activity tracking
 
 Presence is the core job. If you turn on `activity_enabled`, the
@@ -103,9 +133,13 @@ python3 simulated_live_test.py --photo <a photo of your animal>
 
 ## Security posture
 
-- **No inbound surface at all**: no listening ports, no Ingress panel,
-  no web UI. Every connection is outbound (frames in via the
-  Supervisor-authenticated camera proxy; presence out via MQTT).
+- **One read-only inbound surface**: the sidebar panel (above) is
+  served through Home Assistant's authenticated Ingress — reachable
+  only by a user already logged in to Home Assistant, read-only,
+  with no controls, and no port published on the host or network.
+  It can be turned off with the `panel_enabled` option. Everything
+  else is outbound only: frames in via the Supervisor-authenticated
+  camera proxy; presence out via MQTT.
 - **Authenticated everywhere**: Supervisor token for the HA API;
   MQTT with username/password (TLS supported) — anonymous is a
   configuration error, not a default.

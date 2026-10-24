@@ -1,0 +1,312 @@
+"""Sidebar panel: PanelState data behaviour + HTTP surface.
+
+The panel is read-only by construction (see app/webui.py): these
+tests pin the state bookkeeping, the snapshot-serving refusals
+(traversal can never escape the snapshot dir), and the HTTP contract
+(GET only; everything else 405; unknown paths 404).
+"""
+import json
+import os
+import socket
+import sys
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+
+sys.path.insert(
+    0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "app")))
+
+from liveview import LiveView  # noqa: E402
+from webui import PanelServer, PanelState  # noqa: E402
+
+SNAP_A = "20261024_113052_bearded_dragon.jpg"
+SNAP_B = "20261024_120510_bearded_dragon.jpg"
+
+
+class FakeLiveSource:
+    """LiveView stand-in: latest()/ok() over a queue of frames."""
+
+    def __init__(self, frames=(), ok=True):
+        self._frames = list(frames)
+        self._ok = ok
+        self._latest = None
+        self._seq = 0
+
+    def latest(self):
+        if self._frames:
+            self._latest = self._frames.pop(0)
+            self._seq += 1
+        return self._latest, self._seq
+
+    def ok(self):
+        return self._ok
+
+
+class PanelStateCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.snaps = os.path.join(self._tmp.name, "snapshots")
+        self.uncertain = os.path.join(self._tmp.name, "uncertain")
+        os.makedirs(self.snaps)
+        os.makedirs(self.uncertain)
+        self.state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain)
+
+    def write_snap(self, name, body=b"\xff\xd8snap"):
+        with open(os.path.join(self.snaps, name), "wb") as fh:
+            fh.write(body)
+
+
+class TestPanelState(PanelStateCase):
+    def test_initial_status(self):
+        status = self.state.status()
+        self.assertEqual(status["camera_entity"], "camera.terrarium")
+        self.assertEqual(status["mode"], "model")
+        self.assertIsNone(status["camera_ok"])
+        self.assertFalse(status["has_frame"])
+        self.assertIsNone(status["frame_at"])
+        self.assertEqual(status["classes"], [])
+        self.assertEqual(status["events"], [])
+        self.assertEqual(status["snapshots"], [])
+        self.assertEqual(status["snapshot_count"], 0)
+        self.assertEqual(status["uncertain_waiting"], 0)
+
+    def test_update_status_roundtrip(self):
+        self.state.set_meta(scan_interval_s=10.0, confidence_threshold=0.45)
+        self.state.update(
+            frame=b"\xff\xd8frame",
+            frame_at="2026-10-24T11:30:52-02:30",
+            present={"bearded_dragon": True, "cat": False},
+            confidence={"bearded_dragon": 0.9, "cat": None},
+            last_seen={"bearded_dragon": "2026-10-24T11:30:52-02:30"},
+            camera_ok=True,
+            stale=False,
+            failures_today=2,
+        )
+        status = self.state.status()
+        self.assertTrue(status["has_frame"])
+        self.assertEqual(status["frame_at"], "2026-10-24T11:30:52-02:30")
+        self.assertEqual(self.state.frame(), b"\xff\xd8frame")
+        self.assertTrue(status["camera_ok"])
+        self.assertEqual(status["failures_today"], 2)
+        self.assertEqual(status["meta"]["scan_interval_s"], 10.0)
+        classes = {c["name"]: c for c in status["classes"]}
+        self.assertEqual(set(classes), {"bearded_dragon", "cat"})
+        self.assertTrue(classes["bearded_dragon"]["present"])
+        self.assertAlmostEqual(classes["bearded_dragon"]["confidence"], 0.9)
+        self.assertEqual(
+            classes["bearded_dragon"]["last_seen"], "2026-10-24T11:30:52-02:30")
+        self.assertFalse(classes["cat"]["present"])
+        self.assertIsNone(classes["cat"]["confidence"])
+        self.assertIsNone(classes["cat"]["last_seen"])
+
+    def test_camera_failure_update_keeps_frame(self):
+        self.state.update(frame=b"\xff\xd8frame", camera_ok=True)
+        self.state.update(camera_ok=False, failures_today=3)
+        status = self.state.status()
+        self.assertFalse(status["camera_ok"])
+        self.assertEqual(status["failures_today"], 3)
+        self.assertTrue(status["has_frame"])
+
+    def test_events_newest_first_and_snapshot_basename(self):
+        self.state.add_event(
+            "appeared", "bearded_dragon", "2026-10-24T11:30:52-02:30",
+            snapshot="/share/animal_detector/snapshots/" + SNAP_A)
+        self.state.add_event(
+            "disappeared", "bearded_dragon", "2026-10-24T12:05:10-02:30")
+        events = self.state.status()["events"]
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]["kind"], "disappeared")
+        self.assertEqual(events[0]["class"], "bearded_dragon")
+        self.assertIsNone(events[0]["snapshot"])
+        self.assertEqual(events[1]["kind"], "appeared")
+        self.assertEqual(events[1]["snapshot"], SNAP_A)
+
+    def test_snapshots_listing_excludes_non_snapshots(self):
+        self.write_snap(SNAP_A)
+        self.write_snap(SNAP_B)
+        self.write_snap("notes.txt")
+        os.makedirs(os.path.join(self.snaps, "20261024_130000_dir.jpg"))
+        status = self.state.status()
+        # Newest first; the .txt file and the directory are excluded.
+        self.assertEqual(status["snapshots"], [SNAP_B, SNAP_A])
+        self.assertEqual(status["snapshot_count"], 2)
+        self.assertEqual(self.state.snapshots(limit=1), [SNAP_B])
+
+    def test_snapshot_bytes_and_traversal_refusals(self):
+        self.write_snap(SNAP_A, b"\xff\xd8real")
+        self.assertEqual(self.state.snapshot_bytes(SNAP_A), b"\xff\xd8real")
+        self.assertIsNone(self.state.snapshot_bytes("../" + SNAP_A))
+        self.assertIsNone(self.state.snapshot_bytes("..%2f" + SNAP_A))
+        self.assertIsNone(self.state.snapshot_bytes(".." + SNAP_A))
+        self.assertIsNone(self.state.snapshot_bytes("/etc/passwd"))
+        self.assertIsNone(self.state.snapshot_bytes(""))
+        # Well-formed name that simply does not exist.
+        self.assertIsNone(
+            self.state.snapshot_bytes("20260101_000000_bearded_dragon.jpg"))
+
+    def test_uncertain_count(self):
+        for name in ("uncertain_20261024-113000_0.30.jpg",
+                     "uncertain_20261024-113100_0.31.jpg",
+                     "other.jpg"):
+            with open(os.path.join(self.uncertain, name), "wb") as fh:
+                fh.write(b"x")
+        self.assertEqual(self.state.status()["uncertain_waiting"], 2)
+
+    def test_live_defaults_off(self):
+        status = self.state.status()
+        self.assertFalse(status["live"])
+        self.assertFalse(status["live_ok"])
+        self.assertFalse(self.state.has_live())
+        self.assertEqual(self.state.live_latest(), (None, 0))
+
+    def test_live_attached_mirrors_source(self):
+        source = FakeLiveSource(frames=[b"\xff\xd8L1"], ok=True)
+        self.state.attach_live(source)
+        status = self.state.status()
+        self.assertTrue(status["live"])
+        self.assertTrue(status["live_ok"])
+        self.assertTrue(self.state.has_live())
+        self.assertEqual(self.state.live_latest(), (b"\xff\xd8L1", 1))
+
+    def test_live_attached_not_ok(self):
+        self.state.attach_live(FakeLiveSource(ok=False))
+        status = self.state.status()
+        self.assertTrue(status["live"])
+        self.assertFalse(status["live_ok"])
+
+    def test_live_stream_url_never_in_status(self):
+        url = "rtsp://user:secretpass@192.0.2.10:554/stream1"
+
+        class _Cap:
+            def read(self):
+                return False, None
+
+            def release(self):
+                pass
+
+        live = LiveView(url, capture_factory=lambda u: _Cap(),
+                        encoder=lambda frame: b"JPEG")
+        self.addCleanup(live.stop)
+        self.state.attach_live(live)
+        payload = json.dumps(self.state.status())
+        self.assertNotIn("secretpass", payload)
+        self.assertNotIn(url, payload)
+        status = self.state.status()
+        self.assertTrue(status["live"])
+
+    def test_missing_directories_are_empty(self):
+        state = PanelState(
+            "camera.terrarium", "motion",
+            os.path.join(self._tmp.name, "nope"),
+            os.path.join(self._tmp.name, "alsonope"))
+        status = state.status()
+        self.assertEqual(status["snapshots"], [])
+        self.assertEqual(status["snapshot_count"], 0)
+        self.assertEqual(status["uncertain_waiting"], 0)
+        self.assertIsNone(state.snapshot_bytes(SNAP_A))
+
+
+class TestPanelHttp(PanelStateCase):
+    def setUp(self):
+        super().setUp()
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def test_index_page(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        self.assertIn(b"Animal Detector", body)
+
+    def test_status_json(self):
+        self.state.update(
+            present={"bearded_dragon": True},
+            confidence={"bearded_dragon": 0.9}, camera_ok=True)
+        code, body = self.fetch("/api/status")
+        self.assertEqual(code, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["camera_entity"], "camera.terrarium")
+        self.assertIn("classes", payload)
+        self.assertIn("events", payload)
+        self.assertEqual(payload["classes"][0]["name"], "bearded_dragon")
+
+    def test_frame_404_then_200_exact_bytes(self):
+        code, _ = self.fetch("/frame.jpg")
+        self.assertEqual(code, 404)
+        self.state.update(frame=b"\xff\xd8\x00exact-frame")
+        code, body = self.fetch("/frame.jpg")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, b"\xff\xd8\x00exact-frame")
+
+    def test_snapshot_over_http(self):
+        self.write_snap(SNAP_A, b"\xff\xd8snapbytes")
+        code, body = self.fetch("/snapshots/" + SNAP_A)
+        self.assertEqual(code, 200)
+        self.assertEqual(body, b"\xff\xd8snapbytes")
+
+    def test_snapshot_traversal_over_http_404(self):
+        self.write_snap(SNAP_A)
+        code, _ = self.fetch("/snapshots/..%2f..%2fconfig.yaml")
+        self.assertEqual(code, 404)
+        code, _ = self.fetch("/snapshots/%2e%2e%2fsecret.jpg")
+        self.assertEqual(code, 404)
+
+    def test_status_json_live_flags_default_off(self):
+        code, body = self.fetch("/api/status")
+        self.assertEqual(code, 200)
+        payload = json.loads(body)
+        self.assertFalse(payload["live"])
+        self.assertFalse(payload["live_ok"])
+
+    def test_live_mjpg_404_without_source(self):
+        code, _ = self.fetch("/live.mjpg")
+        self.assertEqual(code, 404)
+
+    def test_live_mjpg_streams_multipart_frames(self):
+        self.state.attach_live(FakeLiveSource(
+            frames=[b"\xff\xd8LIVE1", b"\xff\xd8LIVE2"]))
+        # Raw socket: read only until the frames have arrived, then
+        # close — the stream itself never ends, so the read must be
+        # bounded by what we wait for, never by EOF.
+        with socket.create_connection(
+                ("127.0.0.1", self.server.port), timeout=5) as sock:
+            sock.sendall(
+                b"GET /live.mjpg HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            buf = b""
+            while b"\xff\xd8LIVE2" not in buf and len(buf) < 65536:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+        self.assertIn(b"multipart/x-mixed-replace; boundary=frame", buf)
+        self.assertIn(b"--frame\r\n", buf)
+        self.assertIn(b"Content-Type: image/jpeg", buf)
+        self.assertIn(b"\xff\xd8LIVE1", buf)
+        self.assertIn(b"\xff\xd8LIVE2", buf)
+
+    def test_post_is_405(self):
+        code, _ = self.fetch("/", method="POST", data=b"{}")
+        self.assertEqual(code, 405)
+        code, _ = self.fetch("/api/status", method="PUT", data=b"{}")
+        self.assertEqual(code, 405)
+
+    def test_unknown_path_404(self):
+        code, _ = self.fetch("/nope")
+        self.assertEqual(code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
