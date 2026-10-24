@@ -7,6 +7,7 @@ tests pin the state bookkeeping, the snapshot-serving refusals
 """
 import json
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -19,7 +20,7 @@ sys.path.insert(
     0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "app")))
 
 from liveview import LiveView  # noqa: E402
-from selfconfig import settings_fields  # noqa: E402
+from selfconfig import OPTION_KINDS, SelfConfigWriter, settings_fields  # noqa: E402
 from webui import PanelServer, PanelState  # noqa: E402
 
 SNAP_A = "20261024_113052_bearded_dragon.jpg"
@@ -514,6 +515,437 @@ class TestPanelSettingsForm(PanelStateCase):
             path="/api/status")
         self.assertEqual(code, 405)
         self.assertEqual(self.saved, [])
+
+    # -- grouped settings menus (v1.5.3) ------------------------------
+    # The grouping is client-side rendering in the page's script:
+    # the tests parse the SETTINGS_GROUPS table the page is served
+    # with — that table is what renderSettings() builds the menus
+    # from, so pinning it pins the rendered form.
+    EXPECTED_GROUPS = [
+        ("Camera & scanning",
+         ["camera_entity", "scan_interval", "analysis_width"]),
+        ("Detection",
+         ["motion_threshold", "min_blob_area", "confidence_threshold",
+          "moving_motion_threshold"]),
+        ("Zones & behaviour",
+         ["basking_zone", "hide_zone", "feed_zone",
+          "basking_settle_seconds", "hide_timeout_minutes",
+          "activity_enabled", "activity_gap_seconds"]),
+        ("Teach the AI",
+         ["model_path"]),
+        ("AI model",
+         ["model_sha256", "labelmap_path"]),
+        ("Snapshots & storage",
+         ["snapshot_on_event", "max_snapshots",
+          "retention_days_observations", "retention_days_summaries",
+          "retention_days_snapshots"]),
+        ("Live view & panel",
+         ["panel_enabled", "live_stream_url"]),
+        ("Connection (MQTT)",
+         ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username",
+          "mqtt_password", "discovery_prefix"]),
+        ("Notifications",
+         ["notify_service", "notify_events"]),
+        ("System", ["log_level"]),
+    ]
+
+    def _groups_from_page(self, body):
+        text = body.decode("utf-8")
+        start = text.index("const SETTINGS_GROUPS")
+        end = text.index("];", start)
+        table = text[start:end]
+        groups = []
+        for title, keys_blob in re.findall(
+                r'\{title: "([^"]+)", keys: \[([^\]]*)\]\}', table):
+            groups.append(
+                (title, re.findall(r'"([^"]+)"', keys_blob)))
+        return groups, text
+
+    def test_settings_menus_present_in_order(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        groups, text = self._groups_from_page(body)
+        self.assertEqual(
+            [title for title, _keys in groups],
+            [title for title, _keys in self.EXPECTED_GROUPS])
+        # The menus also appear in that order in the groups table
+        # (scoped there: a title like "AI model" also occurs in
+        # unrelated page script outside the table).
+        start = text.index("const SETTINGS_GROUPS")
+        positions = [text.index(f'"{title}"', start) for title, _ in groups]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_teach_the_ai_menu_immediately_before_ai_model(self):
+        # Part C (v1.5.3): the chooser's home is its own menu,
+        # directly before "AI model", which keeps only the two
+        # advanced path fields. model_path appears in exactly
+        # one group — the fallback text field can never render
+        # in both menus.
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        groups, _text = self._groups_from_page(body)
+        titles = [title for title, _keys in groups]
+        teach_at = titles.index("Teach the AI")
+        self.assertEqual(titles[teach_at + 1], "AI model")
+        by_title = dict(groups)
+        self.assertEqual(by_title["Teach the AI"], ["model_path"])
+        self.assertEqual(
+            by_title["AI model"], ["model_sha256", "labelmap_path"])
+        self.assertEqual(len(groups), 10)
+
+    def test_chooser_renders_inside_teach_menu_branch(self):
+        # The menus are built client-side, so placement is pinned
+        # at the source: the chooser call must sit inside the
+        # "Teach the AI" branch of the group loop, and the
+        # "AI model" branch must not call it.
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        teach = text.index('group.title === "Teach the AI"')
+        ai_model = text.index('group.title === "AI model"')
+        chooser_call = text.index("modelChooserHtml()", teach)
+        self.assertLess(teach, chooser_call)
+        self.assertLess(chooser_call, ai_model)
+        ai_branch = text[ai_model:text.index("} else {", ai_model)]
+        self.assertNotIn("modelChooserHtml", ai_branch)
+        self.assertIn("Advanced — file paths", ai_branch)
+
+    def test_settings_menus_group_every_field_exactly_once(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        groups, _text = self._groups_from_page(body)
+        self.assertEqual(groups, self.EXPECTED_GROUPS)
+        flat = [key for _title, keys in groups for key in keys]
+        # Amendment #3 (v1.5.3): the app has 33 options and the
+        # panel renders every one of them exactly once. The
+        # removed temperature_entity / humidity_entity exist
+        # nowhere — no Environment sensors menu.
+        self.assertEqual(len(OPTION_KINDS), 33)
+        self.assertEqual(len(flat), 33)
+        self.assertEqual(len(set(flat)), 33, "a key is rendered twice")
+        code, body = self.fetch("/api/status")
+        self.assertEqual(code, 200)
+        panel_keys = {
+            field["key"]
+            for field in json.loads(body)["settings_form"]["fields"]
+        }
+        self.assertEqual(set(flat), panel_keys)
+        self.assertEqual(set(flat), set(OPTION_KINDS))
+
+    def test_removed_env_fields_never_in_page_or_status(self):
+        for path in ("/", "/api/status"):
+            code, body = self.fetch(path)
+            self.assertEqual(code, 200)
+            self.assertNotIn(b"temperature_entity", body)
+            self.assertNotIn(b"humidity_entity", body)
+            self.assertNotIn(b"Environment sensors", body)
+
+    def test_settings_menus_collapsible_first_open_only(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        # Accordion markup + pure client-side toggle, no round-trip.
+        for marker in (b'data-group=', b'data-menu-toggle',
+                       b'data-menu-body', b'class="menu"',
+                       b'class="menu-head"', b'class="menu-body"',
+                       b'addEventListener("click"'):
+            self.assertIn(marker, body)
+        # First menu open, the rest collapsed by default.
+        self.assertIn(b"gi === 0", body)
+        self.assertIn(b'aria-expanded', body)
+        self.assertIn(b"hidden", body)
+        # The form is built once: the 3-second refresh must not
+        # rebuild it (which would wipe typed edits / menu state).
+        self.assertIn(b"if (formBuilt) return", body)
+
+    def test_settings_form_single_form_single_save(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        self.assertEqual(body.count(b'<form id="settingsform">'), 1)
+        self.assertEqual(body.count(b"Save settings"), 1)
+        self.assertIn(
+            b'<button type="submit" class="savebtn">Save settings</button>',
+            body)
+        # Menu headers are plain buttons, never submit buttons:
+        # opening a menu cannot submit the form.
+        self.assertIn(b'<button type="button" class="menu-head"', body)
+
+    def test_settings_menus_preserve_field_help_and_hints(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        # Zone help text and the password keep-current hint survive
+        # the regrouping unchanged.
+        self.assertIn(
+            b"x1,y1,x2,y2 \xe2\x80\x94 fractions of the frame, 0 to 1.",
+            body)
+        self.assertIn(b"Leave blank to keep the current value.", body)
+
+
+class TestPanelModelPicker(PanelStateCase):
+    """'What to look for' chooser (v1.5.3): model-file scan,
+    labelmap class names, AI status, save-through-picker."""
+
+    def setUp(self):
+        super().setUp()
+        self.model_dir = os.path.join(self._tmp.name, "appfolder")
+        self.sub_dir = os.path.join(self.model_dir, "models")
+        deep = os.path.join(self.model_dir, "deep", "deeper")
+        os.makedirs(self.sub_dir)
+        os.makedirs(deep)
+
+        def put(path, body=b"x"):
+            with open(path, "wb") as fh:
+                fh.write(body)
+
+        self.onnx = os.path.join(self.model_dir, "bearded_dragon.onnx")
+        put(self.onnx, b"onnx-bytes")
+        # The stem labelmap for the ONNX above (derived lookup).
+        self.stem_labelmap = os.path.join(
+            self.model_dir, "bearded_dragon.txt")
+        put(self.stem_labelmap, b"0 bearded_dragon\n1 heating_lamp\n")
+        put(os.path.join(self.model_dir, "bearded_dragon.ncnn.bin"))
+        put(os.path.join(self.sub_dir, "kitty.ncnn.param"), b"param")
+        put(os.path.join(self.sub_dir, "kitty.onnx"), b"onnx2")
+        put(os.path.join(deep, "deep.onnx"), b"too deep")
+        put(os.path.join(self.model_dir, "notes.md"), b"not a model")
+        # Server state for the page + save-through tests.
+        self.fields = settings_fields()
+        self.saved = []
+        self.state2 = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings={"model_path": self.onnx},
+            settings_fields=self.fields,
+            on_save=self._save, model_dir=self.model_dir)
+        self.server = PanelServer(self.state2, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def _save(self, submitted):
+        self.saved.append(submitted)
+        return True, "Settings saved."
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def make_state(self, mode="motion", settings=None, model_dir=None):
+        return PanelState(
+            "camera.terrarium", mode, self.snaps, self.uncertain,
+            settings=settings or {},
+            model_dir=self.model_dir if model_dir is None else model_dir)
+
+    def test_scan_finds_root_and_one_level_only(self):
+        status = self.make_state().status()
+        files = status["model_files"]
+        self.assertEqual(
+            [f["name"] for f in files],
+            ["bearded_dragon.onnx", "kitty.ncnn.param", "kitty.onnx"])
+        self.assertEqual(files[0]["path"], self.onnx)
+        self.assertEqual(
+            files[1]["path"],
+            os.path.join(self.sub_dir, "kitty.ncnn.param"))
+        paths = [f["path"] for f in files]
+        self.assertNotIn(
+            os.path.join(self.model_dir, "deep", "deeper", "deep.onnx"),
+            paths)
+
+    def test_scan_empty_when_folder_missing_or_unset(self):
+        missing = os.path.join(self._tmp.name, "no-such-folder")
+        self.assertEqual(
+            self.make_state(model_dir=missing).status()["model_files"], [])
+        plain = PanelState(
+            "camera.terrarium", "motion", self.snaps, self.uncertain)
+        self.assertEqual(plain.status()["model_files"], [])
+
+    def test_ai_status_on_and_classes_from_explicit_labelmap(self):
+        custom = os.path.join(self._tmp.name, "custom_labels.txt")
+        with open(custom, "w", encoding="utf-8") as fh:
+            fh.write("cat\ndog\n")
+        state = self.make_state(mode="model", settings={
+            "model_path": self.onnx, "labelmap_path": custom})
+        ai = state.status()["ai_status"]
+        self.assertTrue(ai["ai_on"])
+        self.assertEqual(ai["mode"], "model")
+        self.assertEqual(ai["classes"], ["cat", "dog"])
+
+    def test_ai_status_classes_derived_from_model_path(self):
+        state = self.make_state(mode="model", settings={
+            "model_path": self.onnx, "labelmap_path": ""})
+        self.assertEqual(
+            state.status()["ai_status"]["classes"],
+            ["bearded_dragon", "heating_lamp"])
+
+    def test_ai_status_classes_derived_labelmap_txt_fallback(self):
+        folder = os.path.join(self._tmp.name, "derived2")
+        os.makedirs(folder)
+        model = os.path.join(folder, "pet.onnx")
+        with open(model, "wb") as fh:
+            fh.write(b"onnx")
+        with open(os.path.join(folder, "labelmap.txt"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("0 pet_bird\n")
+        state = self.make_state(mode="model", settings={
+            "model_path": model, "labelmap_path": ""})
+        self.assertEqual(
+            state.status()["ai_status"]["classes"], ["pet_bird"])
+
+    def test_ai_status_unavailable_never_guessed(self):
+        # Model with no labelmap beside it and none configured.
+        kitty = os.path.join(self.sub_dir, "kitty.onnx")
+        state = self.make_state(mode="model", settings={
+            "model_path": kitty, "labelmap_path": ""})
+        self.assertIsNone(state.status()["ai_status"]["classes"])
+        # An explicit labelmap that cannot be read wins — and
+        # fails honestly — instead of falling back to a guess.
+        state = self.make_state(mode="model", settings={
+            "model_path": self.onnx,
+            "labelmap_path": os.path.join(self._tmp.name, "missing.txt")})
+        self.assertIsNone(state.status()["ai_status"]["classes"])
+        # No model configured at all.
+        state = self.make_state(mode="motion", settings={})
+        ai = state.status()["ai_status"]
+        self.assertFalse(ai["ai_on"])
+        self.assertIsNone(ai["classes"])
+
+    def test_ai_status_off_for_motion_modes(self):
+        for mode in ("motion", "motion (model unavailable)"):
+            state = self.make_state(mode=mode, settings={
+                "model_path": self.onnx})
+            self.assertFalse(state.status()["ai_status"]["ai_on"])
+
+    def test_status_json_carries_picker_data_over_http(self):
+        code, body = self.fetch("/api/status")
+        self.assertEqual(code, 200)
+        payload = json.loads(body)
+        self.assertEqual(
+            [f["name"] for f in payload["model_files"]],
+            ["bearded_dragon.onnx", "kitty.ncnn.param", "kitty.onnx"])
+        self.assertEqual(
+            payload["ai_status"]["classes"],
+            ["bearded_dragon", "heating_lamp"])
+        self.assertTrue(payload["ai_status"]["ai_on"])
+
+    def test_page_contains_picker_rendering(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        for marker in (
+                "Teach the AI",
+                "What to look for",
+                '<select id="f_model_path" name="model_path">',
+                "None — motion only",
+                "No model files in the app folder yet — "
+                "the AI has nothing to look for.",
+                "AI detection: ",
+                "ON — model",
+                "OFF — motion only",
+                "Looking for: ",
+                "class names unavailable",
+                "Advanced — file paths"):
+            self.assertIn(marker, text)
+
+    def test_save_through_picker_posts_chosen_path(self):
+        kitty = os.path.join(self.sub_dir, "kitty.onnx")
+        values = form_values(
+            self.fields, token=self.state2.form_token, model_path=kitty)
+        code, body = self.fetch(
+            "/settings", method="POST",
+            data=urllib.parse.urlencode(values).encode("utf-8"))
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertEqual(self.saved[-1]["model_path"], kitty)
+
+    def test_save_through_picker_none_posts_empty_path(self):
+        values = form_values(
+            self.fields, token=self.state2.form_token, model_path="")
+        code, body = self.fetch(
+            "/settings", method="POST",
+            data=urllib.parse.urlencode(values).encode("utf-8"))
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertEqual(self.saved[-1]["model_path"], "")
+
+
+class TestPanelEnvOptionsRemoved(PanelStateCase):
+    """Amendment #3 (v1.5.3): temperature_entity / humidity_entity
+    were removed from the build entirely. The panel's field list
+    is the app's 33 options with no sign of them, and a real panel
+    save through the real SelfConfigWriter writes exactly those
+    33 keys — the removed ones are not written back."""
+
+    def setUp(self):
+        super().setUp()
+        from config import DEFAULTS
+        import main as worker_main
+
+        self.current = dict(DEFAULTS)
+        self.current.update({
+            "camera_entity": "camera.terrarium",
+            "scan_interval": 10,
+        })
+        self.calls = []
+        self.writer = SelfConfigWriter(
+            self.current, transport=self._transport)
+        self.state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings=worker_main.panel_settings(self.current),
+            settings_fields=settings_fields(),
+            on_save=self.writer.save)
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def _transport(self, method, path, payload):
+        self.calls.append((method, path, payload))
+        return 200, b"{}"
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def test_panel_fields_have_no_env_keys(self):
+        status = self.state.status()
+        fields = status["settings_form"]["fields"]
+        self.assertEqual(len(fields), 33)
+        keys = {field["key"] for field in fields}
+        self.assertNotIn("temperature_entity", keys)
+        self.assertNotIn("humidity_entity", keys)
+        self.assertNotIn("temperature_entity", status["settings"])
+        self.assertNotIn("humidity_entity", status["settings"])
+
+    def test_panel_save_writes_no_env_keys(self):
+        fields = self.state.status()["settings_form"]["fields"]
+        values = form_values(
+            fields, token=self.state.form_token, scan_interval="25",
+            camera_entity="camera.terrarium", notify_service="",
+            activity_gap_seconds="300")
+        code, body = self.fetch(
+            "/settings", method="POST",
+            data=urllib.parse.urlencode(values).encode("utf-8"))
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        options_calls = [
+            payload for _m, path, payload in self.calls
+            if path.endswith("/options")]
+        self.assertEqual(len(options_calls), 1)
+        written = options_calls[0]["options"]
+        # The change went through…
+        self.assertEqual(written["scan_interval"], 25)
+        # …and the written set is exactly the app's 33 options.
+        self.assertEqual(set(written), set(OPTION_KINDS))
+        self.assertNotIn("temperature_entity", written)
+        self.assertNotIn("humidity_entity", written)
 
 
 if __name__ == "__main__":

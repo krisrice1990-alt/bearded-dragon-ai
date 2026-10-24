@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.5.3 (2026-10-24)
+
+- Changed: the sidebar panel's Settings form is now grouped
+  into collapsible menus (Camera & scanning, Detection, Zones
+  & behaviour, Teach the AI, AI model, Snapshots & storage,
+  Live view & panel, Connection (MQTT), Notifications,
+  System) instead of one long list. It is still one form with
+  one Save button, and nothing else changed — the save flow,
+  validation, and settings themselves are exactly as in 1.5.2.
+- Removed: the `temperature_entity` / `humidity_entity`
+  settings and the temperature/humidity figures in the daily
+  activity summaries are gone — the add-on no longer asks for
+  enclosure temperature/humidity sensors or reads them. (The
+  owner has no such sensors; the settings were dead weight.)
+  Existing activity databases keep working unchanged — the
+  old columns are simply left unused — and an options file
+  saved by 1.5.2 that still lists the two settings loads fine;
+  they are ignored.
+- Added: a "Teach the AI" spot in the settings — its own menu,
+  with a "What to look for" chooser. Instead of typing a file
+  path, pick the model from a dropdown of the model files
+  actually in `/share/animal_detector` (`.onnx` and
+  `.ncnn.param` files, in that folder or one subfolder deep),
+  or "None — motion only". If no model files are there, the
+  menu says so plainly ("No model files in the app folder yet
+  — the AI has nothing to look for") and the path field stays
+  as a fallback. Under the chooser the menu shows, in plain
+  words, whether AI detection is on (the app's real detector
+  mode) and what the model looks for — the class names from
+  its labelmap, or "class names unavailable" when that file
+  can't be read. The `model_sha256` and `labelmap_path`
+  fields stay in the AI model menu below as advanced fields,
+  unchanged. Picking a file saves through the same settings
+  save as everything else; the folder scan and labelmap read
+  are display-only.
+
 ## 1.5.2 (2026-10-24)
 
 - Added: the sidebar panel's System section now shows a live

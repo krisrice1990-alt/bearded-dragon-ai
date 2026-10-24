@@ -47,8 +47,6 @@ DEFAULTS = {
     # default: presence behaviour is unchanged until it is switched on.
     "activity_enabled": False,
     "activity_gap_seconds": 300,
-    "temperature_entity": "",
-    "humidity_entity": "",
     "snapshot_on_event": True,
     # Read-only sidebar panel (app/webui.py), served via Home Assistant
     # Ingress only — no host port is published. panel_port must match
@@ -181,15 +179,6 @@ def validate_config(cfg: dict) -> dict:
     if not 30 <= int(cfg["activity_gap_seconds"]) <= 3600:
         raise ConfigError(
             "activity_gap_seconds must be between 30 and 3600 seconds")
-
-    for key in ("temperature_entity", "humidity_entity"):
-        value = str(cfg[key]).strip()
-        if value and "." not in value:
-            raise ConfigError(
-                f"{key} must be a Home Assistant entity id like "
-                f"'sensor.terrarium_temperature', got {value!r}"
-            )
-        cfg[key] = value
 
     level = str(cfg["log_level"]).lower()
     if level not in LOG_LEVELS:

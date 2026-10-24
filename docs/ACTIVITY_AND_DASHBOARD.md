@@ -144,29 +144,14 @@ fit how your animal uses the enclosure.
 |---|---|---|
 | `basking_settle_seconds` | `120` | The animal must be detected in the basking zone continuously for this long before a basking visit counts. Walking through the zone does not start a visit. If detections drop out for less than `activity_gap_seconds` (below) during that time, the clock keeps running |
 | `activity_gap_seconds` | `300` | Short gaps in detection — a scan or two missed, a brief camera hiccup — are recorded as **unknown** time, up to this many seconds. Unknown time is never counted as basking, hiding, active, resting, or absent. A longer gap ends the current session at the last actual detection |
-| `hide_timeout_minutes` | `30` | How long the animal can stay in the hide zone, or go completely unseen, before the `hiding_long` notification fires (Step 2.5). It fires **once per bout** — it does not repeat while the same bout continues |
+| `hide_timeout_minutes` | `30` | How long the animal can stay in the hide zone, or go completely unseen, before the `hiding_long` notification fires (Step 2.4). It fires **once per bout** — it does not repeat while the same bout continues |
 | `moving_motion_threshold` | `0.02` | Movement between one scan and the next, as a fraction of frame size, that separates **resting** from **active**. Centre moved less than this = resting; more = active. Smaller values make "active" easier to trigger |
 
 Time when the camera itself fails is also unknown time, for as long
 as the failure lasts — the same rule as presence, where a camera
 failure never publishes a fake "absent".
 
-### Step 2.4 — Optional temperature and humidity
-
-If you already have temperature and humidity sensors in Home
-Assistant for the enclosure, you can have the daily summary record
-them alongside the activity totals (Section 5), so you can see, for
-example, whether low-activity days line up with low-temperature days.
-
-| Option | Set it to | What it is |
-|---|---|---|
-| `temperature_entity` | *(blank)* | Entity id of an existing temperature sensor, e.g. `sensor.terrarium_temperature`. Leave blank to skip |
-| `humidity_entity` | *(blank)* | Entity id of an existing humidity sensor, e.g. `sensor.terrarium_humidity`. Leave blank to skip |
-
-These are **read-only**. The add-on reads the sensors' states; it
-never writes to them and never controls anything based on them.
-
-### Step 2.5 — Optional notifications
+### Step 2.4 — Optional notifications
 
 These events work through the same `notify_service` /
 `notify_events` settings as the crash notification (see the install
@@ -186,7 +171,7 @@ Add the ones you want to `notify_events`, and set `notify_service`
 One or two failed fetches never send anything — short hiccups are
 ignored by design.
 
-### Step 2.6 — Restart and check
+### Step 2.5 — Restart and check
 
 Restart the add-on and check the **Log** tab. Then go to
 **Settings → Devices & services → Devices**, open the
@@ -318,10 +303,7 @@ basking minutes, basking visits, hide minutes, active minutes, rest
 minutes, and unknown minutes — are stored as a daily summary in the
 local history database (Section 6) and published as attributes on the
 `basking_minutes_today` sensor, so you can read recent days without
-digging through Home Assistant's recorder history. If you set
-`temperature_entity` / `humidity_entity` (Step 2.4), the day's
-minimum, maximum, and average temperature and average humidity are
-stored and published with the same summary.
+digging through Home Assistant's recorder history.
 
 **Routine baseline.** A single day means little on its own, so once
 at least **7 days** of summaries exist, the add-on also publishes a
@@ -333,7 +315,7 @@ should not drag the "usual" figure around. Until 7 days exist there
 is no baseline, and that is the correct state, not an error.
 
 **The unusual-pattern flag.** If you enabled the `activity_unusual`
-notification event (Step 2.5), then once a full **14 days** of
+notification event (Step 2.4), then once a full **14 days** of
 baseline exist, the add-on checks late each afternoon: if today's
 basking time so far is far below the baseline — the kind of
 difference that is not explained by normal day-to-day variation —
@@ -430,8 +412,7 @@ with this add-on.
 | `hiding_long` fires when the animal is visibly out of its hide | The animal has gone *unseen* for `hide_timeout_minutes` — unseen counts toward this event as well as time in the hide, by design, because the add-on cannot tell "hidden" from "not detected" | Check whether the presence sensor was detecting during that period. If detections were dropping out, fix detection (or raise `hide_timeout_minutes`). If the animal was sitting somewhere outside both zones and out of the model's confidence, that is a zones/model limit — see Section 1 |
 | Camera status shows `stale`, or a `camera_stale` notification arrived | The camera (or its Home Assistant integration) is returning the same image again and again — a frozen stream. Activity totals for the stale period are recorded as unknown, not guessed | Open the camera in Home Assistant and check whether the picture actually changes. Restart the camera or its integration. A single still-looking scene is not enough to trigger this: the frame must be *byte-identical* for over 10 minutes |
 | Camera status shows `offline` and failures today keeps climbing | Frame fetches are failing — the same failure the log reports as `camera fetch failed` | Fix the camera in Home Assistant first (install guide Troubleshooting). Presence is *not* being marked absent meanwhile; the add-on simply publishes nothing new |
-| Activity sensors missing entirely, presence sensors fine | Activity tracking is off, or the add-on version predates the feature | Confirm `activity_enabled: true`, restart the add-on, and check the device page (Step 2.6). If the option does not exist on the Configuration tab, update the add-on first |
-| Temperature / humidity missing from the daily summary | `temperature_entity` / `humidity_entity` blank, or pointing at an entity that does not exist | Check the exact entity ids in **Developer tools → States**. A blank setting disables that reading by design; a wrong id reads nothing |
+| Activity sensors missing entirely, presence sensors fine | Activity tracking is off, or the add-on version predates the feature | Confirm `activity_enabled: true`, restart the add-on, and check the device page (Step 2.5). If the option does not exist on the Configuration tab, update the add-on first |
 
 **If you get stuck, report these things** (in addition to the three
 items in the install guide): the values of `basking_zone`,

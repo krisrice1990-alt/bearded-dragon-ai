@@ -41,8 +41,7 @@ Accounting model (per class, per local day):
 
 Storage is stdlib sqlite3 only: a ``sessions`` table (one row per
 closed session) and a ``daily_summaries`` table (one row per class per
-day, upserted as counters change, carrying optional temperature /
-humidity aggregates sampled from Home Assistant sensors). Retention:
+day, upserted as counters change). Retention:
 sessions are pruned after ``retention_days_observations``, summaries
 after ``retention_days_summaries``. :meth:`ActivityTracker.export_all`
 writes both tables to CSV and :meth:`ActivityTracker.backup_db`
@@ -187,16 +186,17 @@ class ActivityTracker:
                 basking_visits INTEGER DEFAULT 0,
                 first_seen TEXT,
                 last_seen TEXT,
-                temp_min REAL,
-                temp_max REAL,
-                temp_avg REAL,
-                humidity_avg REAL,
-                temp_count INTEGER DEFAULT 0,
-                humidity_count INTEGER DEFAULT 0,
                 PRIMARY KEY (date, class)
             )
             """
         )
+        # Databases created by 1.5.2 and earlier carry extra
+        # temp_*/humidity_* columns in daily_summaries (the removed
+        # enclosure-sensor sampling). CREATE TABLE IF NOT EXISTS
+        # leaves an existing table untouched, those columns simply
+        # stay unused, and every statement below names its columns
+        # explicitly — so an existing database opens and updates
+        # with no migration and nothing is destroyed.
         # Migrate databases created before the feed zone existed:
         # daily_summaries gains a feed_s column (existing rows get 0).
         summary_cols = [
@@ -209,9 +209,6 @@ class ActivityTracker:
                 " ADD COLUMN feed_s REAL DEFAULT 0")
         self._db.commit()
         self._states: dict[str, _ClassState] = {}
-        # Enclosure environment aggregates for one local date.
-        self._env_date: str | None = None
-        self._env = self._fresh_env()
         self._prune(datetime.now().astimezone())
 
     # -- construction helpers -------------------------------------------
@@ -224,17 +221,6 @@ class ActivityTracker:
             return vals
         except (TypeError, ValueError):
             return list(default)
-
-    @staticmethod
-    def _fresh_env() -> dict:
-        return {
-            "temp_min": None,
-            "temp_max": None,
-            "temp_sum": 0.0,
-            "temp_count": 0,
-            "hum_sum": 0.0,
-            "hum_count": 0,
-        }
 
     def close(self) -> None:
         try:
@@ -307,23 +293,13 @@ class ActivityTracker:
 
     def _upsert_summary(self, class_name: str, st: _ClassState) -> None:
         c = st.counters
-        env_match = self._env_date == st.date
-        temp_avg = (
-            self._env["temp_sum"] / self._env["temp_count"]
-            if env_match and self._env["temp_count"] else None
-        )
-        hum_avg = (
-            self._env["hum_sum"] / self._env["hum_count"]
-            if env_match and self._env["hum_count"] else None
-        )
         self._db.execute(
             """
             INSERT INTO daily_summaries (
                 date, class, basking_s, hide_s, feed_s, elsewhere_s,
                 unknown_s, active_s, rest_s, basking_visits, first_seen,
-                last_seen, temp_min, temp_max, temp_avg, humidity_avg,
-                temp_count, humidity_count
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                last_seen
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(date, class) DO UPDATE SET
                 basking_s = excluded.basking_s,
                 hide_s = excluded.hide_s,
@@ -342,27 +318,7 @@ class ActivityTracker:
                 c["elsewhere_s"], c["unknown_s"], c["active_s"],
                 c["rest_s"],
                 st.basking_visits, st.first_seen, st.last_seen,
-                self._env["temp_min"] if env_match else None,
-                self._env["temp_max"] if env_match else None,
-                temp_avg, hum_avg,
-                self._env["temp_count"] if env_match else 0,
-                self._env["hum_count"] if env_match else 0,
             ),
-        )
-        if env_match:
-            self._write_env_columns(st.date)
-        self._db.commit()
-
-    def _write_env_columns(self, date_str: str) -> None:
-        env = self._env
-        temp_avg = env["temp_sum"] / env["temp_count"] if env["temp_count"] else None
-        hum_avg = env["hum_sum"] / env["hum_count"] if env["hum_count"] else None
-        self._db.execute(
-            "UPDATE daily_summaries SET temp_min = ?, temp_max = ?,"
-            " temp_avg = ?, humidity_avg = ?, temp_count = ?,"
-            " humidity_count = ? WHERE date = ?",
-            (env["temp_min"], env["temp_max"], temp_avg, hum_avg,
-             env["temp_count"], env["hum_count"], date_str),
         )
         self._db.commit()
 
@@ -680,26 +636,6 @@ class ActivityTracker:
                     f"({base / 60:.0f} min) for {class_name}"
                 ),
             })
-
-    # -- environment (Phase 4) ---------------------------------------------
-    def observe_env(self, now: datetime, temperature: float | None,
-                    humidity: float | None) -> None:
-        """Sample enclosure temperature/humidity into today's summary."""
-        date_str = now.date().isoformat()
-        if self._env_date != date_str:
-            self._env_date = date_str
-            self._env = self._fresh_env()
-        env = self._env
-        if temperature is not None:
-            t = float(temperature)
-            env["temp_min"] = t if env["temp_min"] is None else min(env["temp_min"], t)
-            env["temp_max"] = t if env["temp_max"] is None else max(env["temp_max"], t)
-            env["temp_sum"] += t
-            env["temp_count"] += 1
-        if humidity is not None:
-            env["hum_sum"] += float(humidity)
-            env["hum_count"] += 1
-        self._write_env_columns(date_str)
 
     # -- export + backup -------------------------------------------------
     def export_all(self) -> tuple[str, str]:

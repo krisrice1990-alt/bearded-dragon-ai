@@ -41,6 +41,28 @@ module exists, in the narrowest shape that delivers it:
   the real Update button lives. An add-on cannot update itself —
   the Supervisor blocks it — so the panel never tries; the banner
   is a signpost, not an installer.
+- Grouped settings menus (v1.5.3). The settings form's fields are
+  grouped into collapsible menus purely for presentation: one
+  form, one Save button, pure client-side show/hide, and the
+  save flow, token, validation and Supervisor write are exactly
+  as in v1.5.2.
+- "What to look for" chooser (v1.5.3). In its own settings
+  menu, "Teach the AI" (Part C — the owner's dedicated spot for
+  teaching the app, not buried in a paths menu), model_path is
+  a dropdown of the model files actually present in the app's
+  model folder (PanelState's model_dir, scanned display-only
+  by _scan_model_files: *.onnx / *.ncnn.param in the folder
+  and one level of subfolders), plus "None — motion only";
+  with no files present the raw text field stays as a fallback
+  and the menu says plainly that there are none. Under it,
+  read-only plain-words status: the running app's real detector
+  mode and the class names read from the configured model's
+  labelmap (_model_class_names — explicit labelmap_path or
+  derived from the model path; unreadable means "class names
+  unavailable", never a guess). The "AI model" menu below it
+  keeps only the advanced model_sha256 / labelmap_path text
+  fields. The scan and the labelmap read write nothing; the
+  only write remains POST /settings.
 - Standard library only; no new dependencies.
 
 PanelState is updated by the worker in main.py; PanelServer runs it
@@ -68,6 +90,117 @@ log = logging.getLogger("animal_detector.panel")
 
 _SNAP_NAME = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:jpg|jpeg|png)$", re.IGNORECASE)
+
+#: Model files the "What to look for" chooser offers (v1.5.3):
+#: ONNX models and NCNN param files. The .ncnn.bin half is never
+#: offered on its own — it is not a selectable model by itself.
+_MODEL_SUFFIXES = (".onnx", ".ncnn.param")
+
+
+def _scan_model_files(root: str | None) -> list[dict]:
+    """Model files in ``root`` and its subfolders one level deep.
+
+    Display-only: a listing, never a write. Returns
+    [{"name": file name, "path": full path}] sorted by name; a
+    missing or unreadable folder is simply an empty list.
+    """
+    if not root:
+        return []
+    found: list[dict] = []
+
+    def _add_dir(dirpath: str) -> None:
+        try:
+            names = sorted(os.listdir(dirpath))
+        except OSError:
+            return
+        for name in names:
+            full = os.path.join(dirpath, name)
+            if os.path.isfile(full) \
+                    and name.lower().endswith(_MODEL_SUFFIXES):
+                found.append({"name": name, "path": full})
+
+    _add_dir(root)
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return found
+    for name in entries:
+        full = os.path.join(root, name)
+        if os.path.isdir(full):
+            _add_dir(full)
+    found.sort(key=lambda item: (item["name"].lower(), item["path"]))
+    return found
+
+
+def _read_labelmap_names(path: str) -> list[str] | None:
+    """Class names from ONE labelmap file, or None if unreadable.
+
+    Same file shapes app/detector.py's load_labelmap accepts —
+    ``0 name`` indexed lines or plain one-name-per-line — parsed
+    here with the standard library only (the panel never imports
+    the detector). A file that cannot be read or does not parse
+    is None: the page then says the names are unavailable, and
+    nothing is ever guessed.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    indexed: dict[int, str] = {}
+    plain: list[str] = []
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split(None, 1)
+        if parts[0].isdigit() and len(parts) == 2:
+            indexed[int(parts[0])] = parts[1].strip()
+        else:
+            plain.append(s)
+    if indexed and plain:
+        return None
+    if indexed:
+        if sorted(indexed) != list(range(len(indexed))):
+            return None
+        return [indexed[i] for i in range(len(indexed))]
+    if plain:
+        return plain
+    return None
+
+
+def _model_class_names(model_path: str, labelmap_path: str) -> list[str] | None:
+    """What the configured model looks for, from its labelmap.
+
+    An explicit ``labelmap_path`` wins and is the only file tried
+    (mirroring the detector). Otherwise the labelmap is derived
+    from the model path the same way the app's NCNN paths are
+    derived (same folder, same stem): ``<stem>.txt``, then a
+    ``labelmap.txt`` in the model's folder. None when no model
+    is configured or no candidate can be read.
+    """
+    labelmap_path = (labelmap_path or "").strip()
+    if labelmap_path:
+        return _read_labelmap_names(labelmap_path)
+    model_path = (model_path or "").strip()
+    if not model_path:
+        return None
+    lowered = model_path.lower()
+    if lowered.endswith(".onnx"):
+        stem = model_path[:-len(".onnx")]
+    elif lowered.endswith(".ncnn.param"):
+        stem = model_path[:-len(".ncnn.param")]
+    else:
+        stem = os.path.splitext(model_path)[0]
+    candidates = [
+        stem + ".txt",
+        os.path.join(os.path.dirname(model_path), "labelmap.txt"),
+    ]
+    for candidate in dict.fromkeys(candidates):
+        names = _read_labelmap_names(candidate)
+        if names is not None:
+            return names
+    return None
 
 _PAGE_HTML = r"""
 <!DOCTYPE html>
@@ -175,6 +308,17 @@ _PAGE_HTML = r"""
   .field .hint { font-size: 11.5px; color: var(--dim); margin-top: 3px; }
   .field.check { display: flex; gap: 9px; align-items: center; }
   .field.check label { margin: 0; }
+  .menu { border: 1px solid var(--line); border-radius: 14px;
+        margin: 10px 0; overflow: hidden; background: rgba(0,0,0,.12); }
+  .menu-head { width: 100%; display: flex; align-items: center;
+        justify-content: space-between; gap: 10px; padding: 12px 14px;
+        background: #1a2820; color: var(--ink); border: none; cursor: pointer;
+        font-size: 14px; font-weight: 700; text-align: left;
+        font-family: inherit; }
+  .menu-head:hover { background: #1f3126; }
+  .menu-head .chev { color: var(--dim); font-size: 13px; flex: none; }
+  .menu-body { padding: 4px 14px 12px; }
+  .menu-body[hidden] { display: none; }
   .savebtn { margin-top: 12px; padding: 10px 18px; border-radius: 999px;
         border: 1px solid #2b4636; background: #1d2f24; color: var(--mint);
         font-weight: 700; font-size: 14px; cursor: pointer; }
@@ -339,6 +483,18 @@ function render(s){
     '<div class="v ' + t[2] + '">' + esc(t[1]) + '</div></div>').join("");
   renderSettings(s);
 }
+const SETTINGS_GROUPS = [
+  {title: "Camera & scanning", keys: ["camera_entity", "scan_interval", "analysis_width"]},
+  {title: "Detection", keys: ["motion_threshold", "min_blob_area", "confidence_threshold", "moving_motion_threshold"]},
+  {title: "Zones & behaviour", keys: ["basking_zone", "hide_zone", "feed_zone", "basking_settle_seconds", "hide_timeout_minutes", "activity_enabled", "activity_gap_seconds"]},
+  {title: "Teach the AI", keys: ["model_path"]},
+  {title: "AI model", keys: ["model_sha256", "labelmap_path"]},
+  {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
+  {title: "Live view & panel", keys: ["panel_enabled", "live_stream_url"]},
+  {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
+  {title: "Notifications", keys: ["notify_service", "notify_events"]},
+  {title: "System", keys: ["log_level"]},
+];
 function renderSettings(s){
   const st = s.settings || {};
   const form = s.settings_form || {};
@@ -356,51 +512,154 @@ function renderSettings(s){
   formBuilt = true;
   const label = k => k.replace(/_/g, " ");
   const cur = k => st[k];
-  const parts = ['<form id="settingsform">'];
-  for (const f of form.fields){
+  const fieldHtml = f => {
     const k = f.key, v = cur(k);
     if (f.kind === "bool"){
-      parts.push('<div class="field check"><input type="checkbox" id="f_' + k +
+      return '<div class="field check"><input type="checkbox" id="f_' + k +
         '" name="' + k + '"' + (v ? " checked" : "") + '><label for="f_' + k +
-        '">' + esc(label(k)) + '</label></div>');
+        '">' + esc(label(k)) + '</label></div>';
     } else if (f.kind === "password"){
-      parts.push('<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
         '</label><input type="password" id="f_' + k + '" name="' + k +
         '" autocomplete="new-password" placeholder="' +
         (v === "set" ? "saved" : "not set") + '">' +
         '<div class="hint">' + (v === "set" ? "Saved. " : "") +
-        'Leave blank to keep the current value.</div></div>');
+        'Leave blank to keep the current value.</div></div>';
     } else if (f.kind === "log_level"){
       const opts = (f.choices || []).map(c =>
         '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") +
         '>' + esc(c) + '</option>').join("");
-      parts.push('<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
         '</label><select id="f_' + k + '" name="' + k + '">' + opts +
-        '</select></div>');
+        '</select></div>';
     } else if (f.kind === "int" || f.kind === "float" || f.kind === "port"){
-      parts.push('<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
         '</label><input type="number" step="' + (f.kind === "float" ? "any" : "1") +
         '" id="f_' + k + '" name="' + k + '" value="' +
-        esc(v === null || v === undefined ? "" : v) + '"></div>');
+        esc(v === null || v === undefined ? "" : v) + '"></div>';
     } else if (f.kind === "zone"){
-      parts.push('<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
         '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
         esc(Array.isArray(v) ? v.join(",") : "") + '">' +
-        '<div class="hint">x1,y1,x2,y2 — fractions of the frame, 0 to 1.</div></div>');
+        '<div class="hint">x1,y1,x2,y2 — fractions of the frame, 0 to 1.</div></div>';
     } else if (f.kind === "strlist"){
-      parts.push('<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
         '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
         esc(Array.isArray(v) ? v.join(", ") : "") + '">' +
-        '<div class="hint">Comma-separated list.</div></div>');
+        '<div class="hint">Comma-separated list.</div></div>';
     } else {
-      parts.push('<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
         '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
-        esc(v === null || v === undefined ? "" : v) + '"></div>');
+        esc(v === null || v === undefined ? "" : v) + '"></div>';
     }
+  };
+  const byKey = {};
+  for (const f of form.fields) byKey[f.key] = f;
+  const rendered = new Set();
+  // "What to look for" chooser (v1.5.3), the whole body of the
+  // "Teach the AI" menu: model_path as a dropdown of the model
+  // files actually in the app's folder, or the plain text field
+  // as fallback when there are none. Either way it posts as
+  // model_path through the same save flow — no new endpoint, no
+  // new write path.
+  const modelChooserHtml = () => {
+    const ai = s.ai_status || {};
+    const files = Array.isArray(s.model_files) ? s.model_files : [];
+    const current = cur("model_path") || "";
+    const statusLines =
+      '<div class="hint">AI detection: ' +
+      (ai.ai_on ? "ON — model" : "OFF — motion only") + '</div>' +
+      '<div class="hint">Looking for: ' +
+      (ai.classes && ai.classes.length
+        ? esc(ai.classes.join(", ")) : "class names unavailable") +
+      '</div>';
+    if (!files.length){
+      const fmp = byKey["model_path"];
+      return (fmp ? fieldHtml(fmp) : "") +
+        '<div class="hint">No model files in the app folder yet — the AI has nothing to look for.</div>' +
+        statusLines;
+    }
+    const opts = ['<option value=""' + (current ? "" : " selected") +
+      '>None — motion only</option>'];
+    let matched = false;
+    for (const mf of files){
+      const sel = mf.path === current;
+      if (sel) matched = true;
+      opts.push('<option value="' + esc(mf.path) + '"' +
+        (sel ? " selected" : "") + '>' + esc(mf.name) + '</option>');
+    }
+    if (current && !matched){
+      // The saved model lives outside the scanned folder: keep it
+      // selectable so saving never silently drops it.
+      opts.push('<option value="' + esc(current) + '" selected>' +
+        esc(String(current).split("/").pop()) + ' (current)</option>');
+    }
+    return '<div class="field"><label for="f_model_path">' +
+      'What to look for</label>' +
+      '<select id="f_model_path" name="model_path">' + opts.join("") +
+      '</select>' + statusLines + '</div>';
+  };
+  const parts = ['<form id="settingsform">'];
+  SETTINGS_GROUPS.forEach((group, gi) => {
+    const groupFields = group.keys.map(k => byKey[k]).filter(Boolean);
+    if (!groupFields.length) return;
+    const open = gi === 0;
+    parts.push('<div class="menu" data-group="' + esc(group.title) + '">');
+    parts.push('<button type="button" class="menu-head" data-menu-toggle="' +
+      esc(group.title) + '" aria-expanded="' + (open ? "true" : "false") +
+      '"><span>' + esc(group.title) + '</span>' +
+      '<span class="chev" aria-hidden="true">' + (open ? "▾" : "▸") + '</span></button>');
+    parts.push('<div class="menu-body" data-menu-body="' + esc(group.title) + '"' +
+      (open ? "" : " hidden") + '>');
+    if (group.title === "Teach the AI"){
+      // The chooser IS this menu (it renders model_path plus the
+      // read-only AI status lines) — its own spot on the page.
+      if (byKey["model_path"]){
+        rendered.add("model_path");
+        parts.push(modelChooserHtml());
+      }
+    } else if (group.title === "AI model"){
+      // Advanced fields only: model_sha256 / labelmap_path.
+      // model_path itself lives in "Teach the AI" above, so it
+      // still renders exactly once across the page.
+      let advancedShown = false;
+      for (const f of groupFields){
+        if (!advancedShown){
+          advancedShown = true;
+          parts.push('<div class="hint">Advanced — file paths</div>');
+        }
+        rendered.add(f.key); parts.push(fieldHtml(f));
+      }
+    } else {
+      for (const f of groupFields){ rendered.add(f.key); parts.push(fieldHtml(f)); }
+    }
+    parts.push('</div></div>');
+  });
+  const leftover = form.fields.filter(f => !rendered.has(f.key));
+  if (leftover.length){
+    parts.push('<div class="menu" data-group="Other">');
+    parts.push('<button type="button" class="menu-head" data-menu-toggle="Other" ' +
+      'aria-expanded="false"><span>Other</span>' +
+      '<span class="chev" aria-hidden="true">▸</span></button>');
+    parts.push('<div class="menu-body" data-menu-body="Other" hidden>');
+    for (const f of leftover) parts.push(fieldHtml(f));
+    parts.push('</div></div>');
   }
   parts.push('<input type="hidden" name="token" value="' + esc(FORM_TOKEN) + '">');
   parts.push('<button type="submit" class="savebtn">Save settings</button></form>');
   $("settings").innerHTML = parts.join("");
+  document.querySelectorAll("[data-menu-toggle]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const body = btn.parentElement
+        ? btn.parentElement.querySelector(".menu-body") : null;
+      if (!body) return;
+      const open = body.hidden;
+      body.hidden = !open;
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      const chev = btn.querySelector(".chev");
+      if (chev) chev.textContent = open ? "▾" : "▸";
+    });
+  });
   $("settingsform").addEventListener("submit", async ev => {
     ev.preventDefault();
     const msg = $("savemsg");
@@ -436,7 +695,12 @@ class PanelState:
     def __init__(self, camera_entity: str, mode: str, snapshot_dir: str,
                  uncertain_dir: str = "", settings: dict | None = None,
                  sampler=None, settings_fields: list | None = None,
-                 on_save=None, update_checker=None):
+                 on_save=None, update_checker=None, model_dir: str = ""):
+        # "What to look for" chooser (v1.5.3): the folder the panel
+        # scans, display-only, for model files the owner can pick
+        # as model_path (main.py passes /share/animal_detector).
+        # Empty means no scan — the chooser then offers no files.
+        self._model_dir = model_dir or ""
         self.camera_entity = camera_entity
         self.mode = mode
         self.snapshot_dir = snapshot_dir
@@ -613,6 +877,23 @@ class PanelState:
         base["settings_form"] = {
             "enabled": self._on_save is not None,
             "fields": list(self._settings_fields),
+        }
+        # "What to look for" chooser data (v1.5.3), display-only:
+        # the model files actually in the app's model folder right
+        # now, and a plain-words AI status — the running app's real
+        # mode (self.mode, from main.py's detector) plus the class
+        # names read from the configured model's labelmap. Names
+        # that cannot be read are None ("unavailable" on the page),
+        # never guessed.
+        base["model_files"] = _scan_model_files(self._model_dir)
+        _model_path = str(self._settings.get("model_path") or "").strip()
+        _labelmap_path = str(
+            self._settings.get("labelmap_path") or "").strip()
+        base["ai_status"] = {
+            "mode": self.mode,
+            "ai_on": self.mode == "model",
+            "model_path": _model_path,
+            "classes": _model_class_names(_model_path, _labelmap_path),
         }
         if self._update_checker is not None:
             try:

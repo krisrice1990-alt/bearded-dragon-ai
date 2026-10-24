@@ -188,8 +188,6 @@ class Worker:
         self.panel = panel
         self._panel_conf: dict = {}
         self._activity_published: dict[str, tuple] = {}
-        self._last_env_read = 0.0
-        self.env_interval = float(config.get("env_read_interval", 60.0))
         self.threshold = float(config.get("confidence_threshold", 0.45))
         self.low = float(config.get("uncertainty_low", 0.20))
         self.entity = config["camera_entity"]
@@ -338,7 +336,6 @@ class Worker:
         if published_any:
             self._last_publish_at = time.monotonic()
         if self.tracker is not None:
-            self._read_env(now_dt)
             self._publish_activity(heartbeat_due)
             self.export_activity()
         self._publish_diagnostics(heartbeat_due)
@@ -560,45 +557,6 @@ class Worker:
                 publish(cls, snapshot)
                 self._activity_published[cls] = signature
 
-    def _read_env(self, now_dt) -> None:
-        """Sample configured temperature/humidity entities (read-only).
-
-        At most once per env_interval seconds; unparseable or missing
-        states become None and never break the scan cycle.
-        """
-        temp_entity = str(self.config.get("temperature_entity", "")).strip()
-        hum_entity = str(self.config.get("humidity_entity", "")).strip()
-        if not temp_entity and not hum_entity:
-            return
-        now_mono = time.monotonic()
-        if now_mono - self._last_env_read < self.env_interval:
-            return
-        self._last_env_read = now_mono
-
-        def read(entity):
-            if not entity:
-                return None
-            try:
-                state = self.ha.get_state(entity)
-            except Exception as exc:
-                log.debug("env read failed for %s: %s", entity, exc)
-                return None
-            if not isinstance(state, dict):
-                return None
-            try:
-                return float(state.get("state"))
-            except (TypeError, ValueError):
-                log.debug(
-                    "env state for %s is not numeric: %r",
-                    entity, state.get("state"))
-                return None
-
-        try:
-            self.tracker.observe_env(
-                now_dt, read(temp_entity), read(hum_entity))
-        except Exception:
-            log.exception("observe_env failed")
-
     def run_forever(self) -> None:
         interval = int(self.config.get("scan_interval", 10))
         log.info(
@@ -738,6 +696,14 @@ def main() -> int:
                 settings_fields=settings_fields(),
                 on_save=settings_writer.save,
                 update_checker=update_checker.update_available,
+                # "What to look for" chooser (v1.5.3): the panel
+                # scans this folder display-only for model files
+                # the owner can pick as model_path. The detector's
+                # real mode string (``mode`` above, from
+                # make_detector) is already the panel's mode, so
+                # the chooser's AI on/off line is the running
+                # app's actual mode, never a guess.
+                model_dir="/share/animal_detector",
             )
             panel.set_meta(
                 scan_interval_s=float(config.get("scan_interval", 10.0)),

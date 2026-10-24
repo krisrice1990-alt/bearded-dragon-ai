@@ -2,7 +2,8 @@
 
 Covers the zone/session state machine (settle, gaps, rollover,
 retention), movement accounting, hiding_long, the routine baseline,
-the activity_unusual pattern flag, and environment aggregates.
+the activity_unusual pattern flag, and opening databases created
+before the v1.5.3 removal of the enclosure-sensor sampling.
 """
 import os
 import sqlite3
@@ -428,42 +429,82 @@ class TestBaselineAndUnusual(TrackerTestCase):
             [e for e in events if e["type"] == "activity_unusual"], [])
 
 
-class TestEnv(TrackerTestCase):
-    def test_observe_env_aggregates_into_summary(self):
-        tracker = self.make_tracker()
-        t0 = at(24, 8)
-        tracker.observe(t0, CLS, ELSE)  # creates today's summary row
-        tracker.observe_env(t0, 30.0, 40.0)
-        tracker.observe_env(t0 + timedelta(minutes=1), 20.0, 60.0)
-        tracker.observe_env(t0 + timedelta(minutes=2), 25.0, None)
+class TestEnvRemoved(TrackerTestCase):
+    """v1.5.3 amendment #3: the enclosure-sensor sampling is gone.
+
+    - observe_env no longer exists and new databases carry no
+      temp_*/humidity_* columns.
+    - A database created by 1.5.x WITH those columns (Kris's live
+      /share activity.db) still opens, updates, and exports — the
+      legacy columns are simply left unused; nothing is migrated
+      destructively.
+    """
+
+    ENV_COLS = {"temp_min", "temp_max", "temp_avg", "humidity_avg",
+                "temp_count", "humidity_count"}
+
+    def _summary_columns(self):
         db = sqlite3.connect(self.db_path)
         try:
-            row = db.execute(
-                "SELECT temp_min, temp_max, temp_avg, humidity_avg"
-                " FROM daily_summaries WHERE date = '2026-10-24'"
-                " AND class = ?", (CLS,)).fetchone()
+            return {row[1] for row in db.execute(
+                "PRAGMA table_info(daily_summaries)")}
         finally:
             db.close()
-        self.assertEqual(row[0], 20.0)
-        self.assertEqual(row[1], 30.0)
-        self.assertAlmostEqual(row[2], 25.0)
-        self.assertAlmostEqual(row[3], 50.0)
 
-    def test_observe_env_none_samples_ignored(self):
+    def test_observe_env_is_gone_and_new_db_has_no_env_columns(self):
         tracker = self.make_tracker()
-        t0 = at(24, 8)
-        tracker.observe(t0, CLS, ELSE)
-        tracker.observe_env(t0, None, None)
+        self.assertFalse(hasattr(tracker, "observe_env"))
+        tracker.observe(at(24, 8), CLS, ELSE)
+        self.assertEqual(self._summary_columns() & self.ENV_COLS, set())
+
+    def _create_legacy_db(self):
+        db = sqlite3.connect(self.db_path)
+        try:
+            db.execute(
+                "CREATE TABLE daily_summaries ("
+                "date TEXT, class TEXT, basking_s REAL DEFAULT 0,"
+                " hide_s REAL DEFAULT 0, feed_s REAL DEFAULT 0,"
+                " elsewhere_s REAL DEFAULT 0,"
+                " unknown_s REAL DEFAULT 0, active_s REAL DEFAULT 0,"
+                " rest_s REAL DEFAULT 0,"
+                " basking_visits INTEGER DEFAULT 0,"
+                " first_seen TEXT, last_seen TEXT, temp_min REAL,"
+                " temp_max REAL, temp_avg REAL, humidity_avg REAL,"
+                " temp_count INTEGER DEFAULT 0,"
+                " humidity_count INTEGER DEFAULT 0,"
+                " PRIMARY KEY (date, class))")
+            db.execute(
+                "INSERT INTO daily_summaries"
+                " (date, class, basking_s, temp_min, temp_max,"
+                " temp_avg, humidity_avg, temp_count, humidity_count)"
+                " VALUES ('2026-10-24', ?, 600, 20.0, 30.0, 25.0,"
+                " 50.0, 3, 3)", (CLS,))
+            db.commit()
+        finally:
+            db.close()
+
+    def test_existing_db_with_env_columns_opens_and_updates(self):
+        self._create_legacy_db()
+        tracker = self.make_tracker(
+            export_dir=os.path.join(self.tmp.name, "exports"))  # no raise
+        tracker.observe(at(24, 9), CLS, HIDE)
+        snap = tracker.today_snapshot(CLS)
+        self.assertEqual(snap["current_zone"], "hide")
+        # The pre-existing row was updated in place (its legacy
+        # env values are still there, untouched and unused).
         db = sqlite3.connect(self.db_path)
         try:
             row = db.execute(
-                "SELECT temp_avg, humidity_avg FROM daily_summaries"
+                "SELECT hide_s, temp_avg FROM daily_summaries"
                 " WHERE date = '2026-10-24' AND class = ?",
                 (CLS,)).fetchone()
         finally:
             db.close()
-        self.assertIsNone(row[0])
-        self.assertIsNone(row[1])
+        self.assertIsNotNone(row)
+        self.assertAlmostEqual(row[1], 25.0)
+        # Export over the legacy table works too.
+        summaries_csv, _sessions_csv = tracker.export_all()
+        self.assertTrue(os.path.isfile(summaries_csv))
 
 
 if __name__ == "__main__":

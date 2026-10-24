@@ -59,8 +59,10 @@ class TestActivityConfig(unittest.TestCase):
         cfg = load_config("/nonexistent/options.json")
         self.assertFalse(cfg["activity_enabled"])
         self.assertEqual(cfg["activity_gap_seconds"], 300)
-        self.assertEqual(cfg["temperature_entity"], "")
-        self.assertEqual(cfg["humidity_entity"], "")
+        # Removed in v1.5.3 (amendment #3): the enclosure
+        # temperature/humidity sensor options are gone entirely.
+        self.assertNotIn("temperature_entity", cfg)
+        self.assertNotIn("humidity_entity", cfg)
         self.assertEqual(cfg["activity_db_path"],
                          "/share/animal_detector/activity.db")
         # activity_unusual is known but NOT on by default.
@@ -78,14 +80,33 @@ class TestActivityConfig(unittest.TestCase):
         with self.assertRaises(ConfigError):
             load_with({"activity_gap_seconds": 3601})
 
-    def test_env_entities_must_be_entity_ids(self):
+    def test_env_options_removed_from_schema_and_kinds(self):
+        # The removal pin: neither the add-on's config.yaml
+        # (defaults or schema) nor the panel writer's OPTION_KINDS
+        # carries the two keys any more.
+        import yaml
+
+        from selfconfig import OPTION_KINDS
+
+        config_yaml = os.path.join(
+            os.path.dirname(__file__), "..", "config.yaml")
+        with open(config_yaml, encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+        for key in ("temperature_entity", "humidity_entity"):
+            self.assertNotIn(key, data["options"])
+            self.assertNotIn(key, data["schema"])
+            self.assertNotIn(key, OPTION_KINDS)
+        self.assertEqual(len(data["options"]), 33)
+        self.assertEqual(len(OPTION_KINDS), 33)
+
+    def test_old_options_file_with_env_keys_still_loads(self):
+        # An options.json saved by 1.5.2 still contains the two
+        # keys. Loading must not fail — unknown keys are tolerated
+        # (carried inertly in the loaded dict, validated by
+        # nothing, read by nothing).
         cfg = load_with({"temperature_entity": "sensor.terrarium_temp",
                          "humidity_entity": "sensor.terrarium_hum"})
-        self.assertEqual(cfg["temperature_entity"], "sensor.terrarium_temp")
-        with self.assertRaises(ConfigError):
-            load_with({"temperature_entity": "not_an_entity"})
-        with self.assertRaises(ConfigError):
-            load_with({"humidity_entity": "humidity_without_domain"})
+        self.assertEqual(cfg["scan_interval"], 10)
 
     def test_activity_unusual_is_a_known_notify_event(self):
         cfg = load_with({"notify_events": ["activity_unusual"]})
@@ -307,24 +328,15 @@ class TestWorkerActivity(unittest.TestCase):
             worker.run_once()
             self.assertEqual(len(ha.notifications), 1)  # once per bout
 
-    def test_env_entities_read_and_stored(self):
+    def test_worker_never_reads_env_states(self):
+        # Amendment #3: with the env sampling removed, a scan cycle
+        # performs no HA state reads for sensors at all.
         with tempfile.TemporaryDirectory() as tmp:
             worker, client, ha, det, tracker = self.make_worker(
-                tmp, [HIDE_DETECTION],
-                temperature_entity="sensor.terrarium_temp")
+                tmp, [HIDE_DETECTION])
             worker.run_once()
-            self.assertEqual(ha.env_reads, 1)
-            import sqlite3
-            db = sqlite3.connect(os.path.join(tmp, "activity.db"))
-            try:
-                row = db.execute(
-                    "SELECT temp_avg FROM daily_summaries").fetchone()
-            finally:
-                db.close()
-            self.assertIsNotNone(row)
-            self.assertAlmostEqual(row[0], 31.5)
-            worker.run_once()  # within the 60s env interval: no re-read
-            self.assertEqual(ha.env_reads, 1)
+            worker.run_once()
+            self.assertEqual(ha.env_reads, 0)
 
     def test_activity_disabled_means_no_activity_traffic(self):
         with tempfile.TemporaryDirectory() as tmp:
