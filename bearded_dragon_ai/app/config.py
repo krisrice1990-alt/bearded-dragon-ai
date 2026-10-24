@@ -101,8 +101,8 @@ def load_config(path: str = OPTIONS_PATH) -> dict:
     cfg["basking_zone"] = _validate_zone("basking_zone", cfg["basking_zone"])
     cfg["hide_zone"] = _validate_zone("hide_zone", cfg["hide_zone"])
 
-    if not 2 <= int(cfg["scan_interval"]) <= 300:
-        raise ConfigError("scan_interval must be between 2 and 300 seconds")
+    if not 2 <= int(cfg["scan_interval"]) <= 3600:
+        raise ConfigError("scan_interval must be between 2 and 3600 seconds")
 
     level = str(cfg["log_level"]).lower()
     if level not in LOG_LEVELS:

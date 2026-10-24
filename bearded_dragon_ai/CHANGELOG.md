@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.2
+
+- `scan_interval` range widened: pick anything from 2 seconds to
+  1 hour (3600 seconds). Default stays 10 seconds.
+
 ## 1.1.1
 
 - `scan_interval` default back to 10 seconds (owner's choice). The

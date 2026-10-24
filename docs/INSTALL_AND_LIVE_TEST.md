@@ -191,7 +191,7 @@ options. These names are exact — they are the keys in
 | `model_sha256` | `147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688e58700d71d6d` | The v1 model's fingerprint. Recommended: the add-on checks the file against this before loading it (see Troubleshooting if it mismatches). Leave blank only if you are using a different model and do not have its hash |
 | `labelmap_path` | `/share/animal_detector/bearded_dragon.txt` | The class-names file from Step 1.2 |
 | `confidence_threshold` | `0.45` | How sure the model must be before the add-on says "present". This is the tested v1 value — do not tune it during the first live test |
-| `scan_interval` | `10` | Seconds between photos. Allowed range in the code: 2–300 (lower it for near-live checks) |
+| `scan_interval` | `10` | Seconds between photos — pick anything from 2 seconds (near-live) to 3600 (1 hour). Allowed range in the code: 2–3600 |
 | `discovery_prefix` | `homeassistant` | Default MQTT discovery prefix. Leave it unless your MQTT integration uses a different one |
 | `mqtt_host` | *(leave blank)* | Fallback only — see below |
 | `mqtt_port` | `1883` | Fallback only. Use `8883` only with TLS below |

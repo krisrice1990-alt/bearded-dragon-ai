@@ -28,6 +28,30 @@ class TestProfileConfig(unittest.TestCase):
         self.assertIn("uncertainty_low", cfg)
         self.assertIn("uncertain_dir", cfg)
 
+    def test_scan_interval_range_two_seconds_to_one_hour(self):
+        import json
+        import tempfile
+
+        def load_with(value):
+            with tempfile.NamedTemporaryFile(
+                "w", suffix=".json", delete=False
+            ) as fh:
+                json.dump(
+                    {"camera_entity": "camera.x", "scan_interval": value}, fh
+                )
+                path = fh.name
+            try:
+                return load_config(path)
+            finally:
+                os.unlink(path)
+
+        self.assertEqual(load_with(2)["scan_interval"], 2)
+        self.assertEqual(load_with(3600)["scan_interval"], 3600)
+        with self.assertRaises(ConfigError):
+            load_with(1)
+        with self.assertRaises(ConfigError):
+            load_with(3601)
+
     def test_bad_camera_entity_rejected(self):
         import json
         import tempfile
