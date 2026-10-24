@@ -99,8 +99,8 @@ camera's photos — see `dataset/LABELING_GUIDE.md`.
 ## Repository layout
 
 - `bearded_dragon_ai/` — the Home Assistant add-on (headless worker).
-- `examples/profile_01_bearded_dragon/` — profile #1: model, labelmap,
-  example options.
+- `examples/profile_01_bearded_dragon/` — profile #1: labelmap,
+  example options, and where the model goes (release asset, above).
 - `camera_recognizer.py` — standalone front end (photos, folders,
   video, webcam, stream).
 - `simulated_live_test.py` — end-to-end simulated live run.
