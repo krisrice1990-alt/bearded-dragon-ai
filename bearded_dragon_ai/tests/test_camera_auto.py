@@ -21,7 +21,7 @@ from camera_resolve import (  # noqa: E402
     resolve_camera_entity,
 )
 from config import ConfigError, load_config  # noqa: E402
-from ha_api import CameraError, HomeAssistantAPI  # noqa: E402
+from ha_api import CameraError, CameraUnavailable, HomeAssistantAPI  # noqa: E402
 
 
 def load_with(options):
@@ -157,6 +157,65 @@ class TestListCameraEntities(unittest.TestCase):
         api, _seen = self.make_api(200, {"unexpected": True})
         with self.assertRaises(CameraError):
             api.list_camera_entities()
+
+
+class TestFetchSnapshotRetry(unittest.TestCase):
+    """fetch_snapshot retries once on a 5xx (v1.9.3).
+
+    Home Assistant's camera proxy fails flakily — the owner's
+    camera recovered on its own twice in one evening — so one
+    retry after a short pause turns a flaky cycle into a good
+    frame instead of a counted failure. A 404 stays immediate:
+    a missing entity does not appear in two seconds.
+    """
+    JPEG = b"\xff\xd8" + b"x" * 200
+
+    def make_api(self, script):
+        api = HomeAssistantAPI(token="<redacted>")
+        calls = []
+
+        def fake_request(method, path, payload=None):
+            calls.append(path)
+            return script.pop(0)
+
+        api._request = fake_request
+        return api, calls
+
+    def test_retries_once_on_500_then_succeeds(self):
+        api, calls = self.make_api([(500, b""), (200, self.JPEG)])
+        sleeps = []
+        out = api.fetch_snapshot(
+            "camera.terrarium", _sleep=sleeps.append)
+        self.assertEqual(out, self.JPEG)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(sleeps, [2.0])
+
+    def test_gives_up_after_retry(self):
+        api, calls = self.make_api([(500, b""), (500, b"")])
+        sleeps = []
+        with self.assertRaises(CameraError):
+            api.fetch_snapshot(
+                "camera.terrarium", _sleep=sleeps.append)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(sleeps, [2.0])
+
+    def test_no_retry_on_404(self):
+        api, calls = self.make_api([(404, b"")])
+        sleeps = []
+        with self.assertRaises(CameraUnavailable):
+            api.fetch_snapshot(
+                "camera.terrarium", _sleep=sleeps.append)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sleeps, [])
+
+    def test_no_retry_or_sleep_on_success(self):
+        api, calls = self.make_api([(200, self.JPEG)])
+        sleeps = []
+        out = api.fetch_snapshot(
+            "camera.terrarium", _sleep=sleeps.append)
+        self.assertEqual(out, self.JPEG)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sleeps, [])
 
 
 if __name__ == "__main__":

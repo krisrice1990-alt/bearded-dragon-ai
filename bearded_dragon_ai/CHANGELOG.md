@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.9.4 (2026-10-24)
+
+- Changed: the settings menus wear the Figma panel look.
+  Gradient cards with a 20px radius, an amber edge on the
+  open menu, amber focus on fields, amber checkboxes, and
+  an amber Save settings button. Same fields, same save —
+  only the look changed.
+- Removed: the "Live view & panel" settings menu, the
+  owner's call. The live view already works without a URL
+  to type, and the panel is the app itself, so neither is
+  a setting to change from inside the panel. Both options
+  still live in the add-on options and survive every save
+  — the save handler skips them when absent, so an absent
+  panel_enabled can never parse as False and switch the
+  panel off. Eight menus now, 27 fields.
+
+## 1.9.3 (2026-10-24)
+
+- Fixed: a flaky camera proxy no longer kills a whole scan
+  cycle on the first failure. fetch_snapshot retries once,
+  two seconds later, on a 5xx answer (500/502/503/504) —
+  the owner's camera recovered on its own twice in one
+  evening while the proxy kept 500ing in between. A 404
+  stays immediate: a missing camera does not appear in
+  two seconds.
+- Added: the panel now says WHY the camera is down, not
+  just that it is. The worker keeps the last fetch error
+  verbatim (e.g. "camera_proxy ... returned HTTP 500") and
+  it shows in the panel status, in the full report (Camera
+  section and Problems), and as a hover tooltip on the
+  "Camera unreachable" badge. Cleared on the next good
+  frame. No more pulling the add-on logs to tell a dead
+  camera from a broken proxy path.
+
 ## 1.9.2 (2026-10-24)
 
 - Added: Spike art inside the app. The panel now opens

@@ -96,6 +96,23 @@ class TestFullReport(ReportCase):
         self.assertIn("Presence events kept: 1", report)
         self.assertIn("None noted.", report)
 
+    def test_report_shows_last_camera_error(self):
+        # v1.9.3: when the camera is down, the report says WHY
+        # (the proxy's answer), not just that it is offline —
+        # the owner should not have to pull the add-on logs to
+        # tell a dead camera from a broken proxy path.
+        state = self.make_state()
+        state.update(
+            camera_ok=False, failures_today=10,
+            camera_error="camera_proxy for camera.terrarium "
+                         "returned HTTP 500")
+        report = state.full_report()
+        self.assertIn(
+            "Camera last error: camera_proxy for camera.terrarium "
+            "returned HTTP 500", report)
+        state.update(camera_error=None)
+        self.assertNotIn("Camera last error:", state.full_report())
+
     def test_report_never_prints_secrets(self):
         # Even with RAW secret values handed in (the caller
         # normally masks them first), the report must print

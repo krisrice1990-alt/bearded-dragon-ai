@@ -163,6 +163,37 @@ class WorkerTestCase(unittest.TestCase):
         return worker, client, ha, tracker
 
 
+class RecordingPanel:
+    """Panel stand-in recording every update() call's kwargs."""
+
+    def __init__(self):
+        self.updates = []
+        self.events = []
+
+    def update(self, **kwargs):
+        self.updates.append(dict(kwargs))
+
+    def add_event(self, kind, cls, at, snapshot=None):
+        self.events.append((kind, cls, at, snapshot))
+
+
+class TestCameraErrorTracking(WorkerTestCase):
+    def test_worker_reports_last_camera_error_to_panel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker, client, ha, tracker = self.make_worker(tmp)
+            panel = RecordingPanel()
+            worker.panel = panel
+            ha.fail = True
+            worker.run_once()
+            self.assertEqual(panel.updates[-1]["camera_ok"], False)
+            self.assertIn("offline (fake)",
+                          panel.updates[-1]["camera_error"])
+            ha.fail = False
+            worker.run_once()  # recovery clears the error
+            self.assertEqual(panel.updates[-1]["camera_ok"], True)
+            self.assertIsNone(panel.updates[-1]["camera_error"])
+
+
 class TestOfflineBout(WorkerTestCase):
     def test_bout_opens_at_three_and_recovers_once(self):
         with tempfile.TemporaryDirectory() as tmp:

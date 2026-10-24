@@ -219,6 +219,11 @@ class Worker:
         self._last_frame_iso: str | None = None
         self._failures_date: str | None = None
         self._failures_today = 0
+        # Last camera fetch error, verbatim (v1.9.3): the panel
+        # and the full report show WHY the camera is down
+        # ("camera_proxy ... returned HTTP 500") instead of just
+        # that it is offline. Cleared on the next good frame.
+        self._last_camera_error: str | None = None
         self._diag_signature: tuple | None = None
         # Activity CSV export + db backup triggers (tracker only).
         self._export_started = False
@@ -243,6 +248,7 @@ class Worker:
             # Camera down ≠ animal absent: publish nothing this cycle.
             log.warning("camera fetch failed: %s", exc)
             summary["camera_ok"] = False
+            self._last_camera_error = str(exc)
             self._last_fetch_ok = False
             self._consec_failures += 1
             self._note_failure_today()
@@ -273,6 +279,7 @@ class Worker:
                 self.panel.update(
                     camera_ok=False,
                     failures_today=self._failures_today,
+                    camera_error=self._last_camera_error,
                     candidate=None,
                     detections=[])
             return summary
@@ -288,6 +295,7 @@ class Worker:
                 f"after {self._consec_failures} failed attempt(s).")
         self._consec_failures = 0
         self._last_fetch_ok = True
+        self._last_camera_error = None
         self._last_frame_iso = datetime.now().astimezone().isoformat()
         self._update_frame_streak(jpeg)
 
@@ -392,6 +400,7 @@ class Worker:
                 camera_ok=True,
                 stale=self._stale,
                 failures_today=self._failures_today,
+                camera_error=None,
                 candidate=candidate,
                 detections=panel_detections)
         return summary

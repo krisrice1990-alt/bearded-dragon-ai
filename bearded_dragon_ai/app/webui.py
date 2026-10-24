@@ -77,7 +77,10 @@ module exists, in the narrowest shape that delivers it:
   the real Update button lives. An add-on cannot update itself —
   the Supervisor blocks it — so the panel never tries; the banner
   is a signpost, not an installer.
-- Grouped settings menus (v1.5.3; nine menus since v1.5.4).
+- Grouped settings menus (v1.5.3; eight menus since v1.9.4 —
+  the "Live view & panel" menu went away then, the owner's
+  call: the live view works without a URL and the panel is
+  the app itself).
   The settings form's fields are grouped into collapsible
   menus purely for presentation: one form, one Save button,
   pure client-side show/hide, and the save flow, token,
@@ -551,22 +554,31 @@ _PAGE_HTML = r"""
   .field input[type="password"], .field select { width: 100%;
         padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line);
         background: #0d130f; color: var(--ink); font-size: 14px; }
+  .field input[type="text"]:focus, .field input[type="number"]:focus,
+  .field input[type="password"]:focus, .field select:focus {
+        outline: none; border-color: var(--amber); }
+  .field.check input { accent-color: var(--amber); }
   .field .hint { font-size: 11.5px; color: var(--dim); margin-top: 3px; }
   .field.check { display: flex; gap: 9px; align-items: center; }
   .field.check label { margin: 0; }
-  .menu { border: 1px solid var(--line); border-radius: 14px;
-        margin: 10px 0; overflow: hidden; background: rgba(0,0,0,.12); }
+  .menu { border: 1px solid var(--line); border-radius: 20px;
+        margin: 12px 0; overflow: hidden; position: relative;
+        background: linear-gradient(165deg, #182720, var(--card)); }
+  .menu.open { border-color: #57471f; }
+  .menu.open::before { content: ""; position: absolute; left: 0;
+        top: 0; bottom: 0; width: 3px; background: var(--amber); }
   .menu-head { width: 100%; display: flex; align-items: center;
-        justify-content: space-between; gap: 10px; padding: 12px 14px;
-        background: #1a2820; color: var(--ink); border: none; cursor: pointer;
-        font-size: 14px; font-weight: 700; text-align: left;
+        justify-content: space-between; gap: 10px; padding: 14px 16px;
+        background: transparent; color: var(--ink); border: none; cursor: pointer;
+        font-size: 15px; font-weight: 700; text-align: left;
         font-family: inherit; }
-  .menu-head:hover { background: #1f3126; }
+  .menu-head:hover { background: rgba(255,255,255,.03); }
   .menu-head .chev { color: var(--dim); font-size: 13px; flex: none; }
-  .menu-body { padding: 4px 14px 12px; }
+  .menu.open .chev { color: var(--amber); }
+  .menu-body { padding: 2px 16px 14px; }
   .menu-body[hidden] { display: none; }
-  .savebtn { margin-top: 12px; padding: 10px 18px; border-radius: 999px;
-        border: 1px solid #2b4636; background: #1d2f24; color: var(--mint);
+  .savebtn { margin-top: 14px; padding: 11px 22px; border-radius: 999px;
+        border: none; background: #f0b95c; color: #1a1408;
         font-weight: 700; font-size: 14px; cursor: pointer; }
   #savemsg { margin-top: 10px; font-size: 13.5px; }
   #savemsg.ok { color: var(--mint); } #savemsg.err { color: #f0a3a3; }
@@ -886,6 +898,7 @@ function render(s){
   else if (!s.camera_ok){ cam.innerHTML = '<span class="dot"></span>Camera unreachable'; cam.className = "badge bad"; }
   else if (s.stale){ cam.innerHTML = '<span class="dot"></span>Frozen frame'; cam.className = "badge warn"; }
   else { cam.innerHTML = '<span class="dot"></span>Camera OK'; cam.className = "badge"; }
+  cam.title = s.camera_error || "";
   $("modetext").textContent = (s.mode === "model" ? "AI model" : "Motion only") +
     " · " + s.camera_entity;
   $("frameat").textContent = s.live
@@ -997,7 +1010,6 @@ const SETTINGS_GROUPS = [
   {title: "Zones & behaviour", keys: ["basking_settle_seconds", "hide_timeout_minutes", "activity_enabled", "activity_gap_seconds"]},
   {title: "AI model", keys: ["model_sha256", "labelmap_path"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
-  {title: "Live view & panel", keys: ["panel_enabled", "live_stream_url"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
   {title: "Notifications", keys: ["notify_service", "notify_events"]},
   {title: "System", keys: ["log_level"]},
@@ -1229,13 +1241,25 @@ function renderSettings(s){
   // zones_json (v1.7.0) is the Zones drawer's storage, not a
   // settings-menu field either — same fence as the zone keys.
   if (byKey["zones_json"]) rendered.add("zones_json");
+  // panel_enabled / live_stream_url are NOT settings-menu
+  // fields either (v1.9.4, the owner's "don't need live view
+  // and panel"): the live view already works without a URL
+  // and the panel is the app itself, so neither is a setting
+  // to change from inside the panel. Marking them rendered
+  // keeps them out of the leftover "Other" menu; the save
+  // handler skips them when absent, so a settings save can
+  // never clear them (an absent bool would parse as False
+  // and switch the panel off — see _save_settings).
+  for (const lk of ["panel_enabled", "live_stream_url"])
+    if (byKey[lk]) rendered.add(lk);
   const parts = ['<form id="settingsform">',
     '<input type="hidden" name="_form" value="settings">'];
   SETTINGS_GROUPS.forEach((group, gi) => {
     const groupFields = group.keys.map(k => byKey[k]).filter(Boolean);
     if (!groupFields.length) return;
     const open = gi === 0;
-    parts.push('<div class="menu" data-group="' + esc(group.title) + '">');
+    parts.push('<div class="menu' + (open ? " open" : "") +
+      '" data-group="' + esc(group.title) + '">');
     parts.push('<button type="button" class="menu-head" data-menu-toggle="' +
       esc(group.title) + '" aria-expanded="' + (open ? "true" : "false") +
       '"><span>' + esc(group.title) + '</span>' +
@@ -1280,6 +1304,8 @@ function renderSettings(s){
       if (!body) return;
       const open = body.hidden;
       body.hidden = !open;
+      if (btn.parentElement)
+        btn.parentElement.classList.toggle("open", open);
       btn.setAttribute("aria-expanded", open ? "true" : "false");
       const chev = btn.querySelector(".chev");
       if (chev) chev.textContent = open ? "▾" : "▸";
@@ -2339,6 +2365,10 @@ class PanelState:
         self._confidence: dict = {}
         self._last_seen: dict = {}
         self._camera_ok: bool | None = None
+        # Last fetch error, verbatim (v1.9.3): shown in status()
+        # and the full report so the panel says WHY the camera
+        # is down, not just that it is. None while fetching.
+        self._camera_error: str | None = None
         self._stale = False
         self._failures_today = 0
         self._meta: dict = {}
@@ -2590,6 +2620,10 @@ class PanelState:
     # candidate=None (a cycle with no candidate, or a failed
     # fetch) must.
     _CANDIDATE_UNSET = object()
+    # Same sentinel discipline for update(camera_error=...):
+    # "not passed" must not clear the error a failed cycle set,
+    # while an explicit camera_error=None (a good frame) must.
+    _CAMERA_ERROR_UNSET = object()
     # Same sentinel discipline for update(detections=...).
     _DETECTIONS_UNSET = object()
 
@@ -2604,6 +2638,7 @@ class PanelState:
     def update(self, *, frame=None, frame_at=None, present=None,
                confidence=None, last_seen=None, camera_ok=None,
                stale=None, failures_today=None,
+               camera_error=_CAMERA_ERROR_UNSET,
                candidate=_CANDIDATE_UNSET,
                detections=_DETECTIONS_UNSET) -> None:
         with self._lock:
@@ -2622,6 +2657,8 @@ class PanelState:
                 self._stale = bool(stale)
             if failures_today is not None:
                 self._failures_today = int(failures_today)
+            if camera_error is not PanelState._CAMERA_ERROR_UNSET:
+                self._camera_error = camera_error
             det_passed = detections is not PanelState._DETECTIONS_UNSET
             cand_passed = candidate is not PanelState._CANDIDATE_UNSET
             if det_passed:
@@ -2714,6 +2751,7 @@ class PanelState:
                 "camera_entity": self.camera_entity,
                 "mode": self.mode,
                 "camera_ok": self._camera_ok,
+                "camera_error": self._camera_error,
                 "stale": self._stale,
                 "failures_today": self._failures_today,
                 "frame_at": self._frame_at,
@@ -2923,6 +2961,8 @@ class PanelState:
         line("Latest frame: " + str(st.get("frame_at") or "none yet")
              + (" (stale)" if st.get("stale") else ""))
         line("Camera failures today: " + str(st.get("failures_today")))
+        if st.get("camera_error"):
+            line("Camera last error: " + str(st.get("camera_error")))
 
         section("Presence")
         tracked = st.get("classes") or []
@@ -3044,6 +3084,9 @@ class PanelState:
         problems = []
         if st.get("camera_ok") is False:
             problems.append("Camera is offline (camera_ok is false).")
+        if st.get("camera_ok") is False and st.get("camera_error"):
+            problems.append("Camera last error: "
+                            + str(st.get("camera_error")) + ".")
         if st.get("stale"):
             problems.append("Latest frame is stale.")
         if (st.get("failures_today") or 0) > 0:
@@ -3506,12 +3549,18 @@ def _make_handler(state: PanelState):
                 # (the Teach chooser's field) nor the zone keys
                 # or zones_json (the Zones drawer's — no zone
                 # numbers appear in the settings menus at all),
-                # so all are skipped when absent rather than
-                # fabricated.
+                # nor panel_enabled / live_stream_url (v1.9.4:
+                # no "Live view & panel" menu — the live view
+                # works without a URL and the panel is the app
+                # itself), so all are skipped when absent rather
+                # than fabricated. The bool matters most: an
+                # absent panel_enabled would parse as False and
+                # a plain save would switch the panel off.
                 submitted, error = state.parse_settings_form(
                     form, skip_absent={
                         "model_path", "basking_zone", "hide_zone",
-                        "feed_zone", "zones_json"})
+                        "feed_zone", "zones_json", "panel_enabled",
+                        "live_stream_url"})
             if error is not None:
                 self._send_json(400, {"ok": False, "message": error})
                 return

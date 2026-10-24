@@ -572,8 +572,6 @@ class TestPanelSettingsForm(PanelStateCase):
          ["snapshot_on_event", "max_snapshots",
           "retention_days_observations", "retention_days_summaries",
           "retention_days_snapshots"]),
-        ("Live view & panel",
-         ["panel_enabled", "live_stream_url"]),
         ("Connection (MQTT)",
          ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username",
           "mqtt_password", "discovery_prefix"]),
@@ -613,7 +611,7 @@ class TestPanelSettingsForm(PanelStateCase):
         # v1.5.3 menu): "Teach the AI" is NOT one of the settings
         # menus — it is its own section at the bottom of the page,
         # after Settings, holding the chooser and the ask spot.
-        # The settings groups are the remaining nine; "AI model"
+        # The settings groups are the remaining eight; "AI model"
         # keeps only the two advanced path fields, and model_path
         # is in no group at all.
         code, body = self.fetch("/")
@@ -621,7 +619,7 @@ class TestPanelSettingsForm(PanelStateCase):
         groups, text = self._groups_from_page(body)
         titles = [title for title, _keys in groups]
         self.assertNotIn("Teach the AI", titles)
-        self.assertEqual(len(groups), 9)
+        self.assertEqual(len(groups), 8)
         by_title = dict(groups)
         self.assertEqual(
             by_title["AI model"], ["model_sha256", "labelmap_path"])
@@ -679,14 +677,21 @@ class TestPanelSettingsForm(PanelStateCase):
         # the Zones section, and no zone numbers are shown or
         # typed here. zones_json (v1.7.0) is the same: it is the
         # Zones drawer's storage and renders nowhere in the
-        # menus. The menus therefore group 29 keys.
+        # menus. Since v1.9.4 (the owner's "don't need live view
+        # and panel") panel_enabled and live_stream_url are the
+        # same: the live view already works without a URL and
+        # the panel is the app itself, so neither is a setting
+        # to change from inside the panel — both still live in
+        # the add-on options and survive every save. The menus
+        # therefore group 27 keys.
         self.assertEqual(len(OPTION_KINDS), 34)
-        self.assertEqual(len(flat), 29)
-        self.assertEqual(len(set(flat)), 29, "a key is rendered twice")
+        self.assertEqual(len(flat), 27)
+        self.assertEqual(len(set(flat)), 27, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
-                                 "hide_zone", "feed_zone", "zones_json"})
+                                 "hide_zone", "feed_zone", "zones_json",
+                                 "panel_enabled", "live_stream_url"})
         for zone_key in ("basking_zone", "hide_zone", "feed_zone",
                          "zones_json"):
             self.assertNotIn(zone_key, flat)
@@ -700,7 +705,8 @@ class TestPanelSettingsForm(PanelStateCase):
         }
         self.assertEqual(
             set(flat) | {"model_path", "basking_zone", "hide_zone",
-                         "feed_zone", "zones_json"}, panel_keys)
+                         "feed_zone", "zones_json", "panel_enabled",
+                         "live_stream_url"}, panel_keys)
         self.assertEqual(panel_keys, set(OPTION_KINDS))
 
     def test_removed_env_fields_never_in_page_or_status(self):
@@ -727,6 +733,19 @@ class TestPanelSettingsForm(PanelStateCase):
         # The form is built once: the 3-second refresh must not
         # rebuild it (which would wipe typed edits / menu state).
         self.assertIn(b"if (formBuilt) return", body)
+
+    def test_settings_menus_figma_card_look(self):
+        # v1.9.4: the settings menus wear the Figma panel look —
+        # gradient cards with a 20px radius, an amber edge on the
+        # open menu, amber focus on fields, and an amber Save
+        # button. The toggle also marks the menu open in the DOM
+        # so the accent can follow it. Same fields, same save.
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        self.assertIn(".menu.open", text)
+        self.assertIn("background: #f0b95c", text)
+        self.assertIn('classList.toggle("open"', text)
 
     def test_settings_form_single_form_single_save(self):
         code, body = self.fetch("/")
@@ -1112,6 +1131,28 @@ class TestPanelTeachSpotSaves(PanelStateCase):
         self.assertEqual(written["model_path"], "")
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
+
+    def test_settings_save_without_live_view_keys_preserves_them(self):
+        values = form_values(
+            settings_fields(), token=self.state.form_token,
+            _form="settings", scan_interval="25",
+            camera_entity="camera.terrarium", notify_service="",
+            activity_gap_seconds="300")
+        # v1.9.4: the settings form no longer renders the
+        # "Live view & panel" menu at all — the live view
+        # already works without a URL and the panel is the
+        # app itself — so its post carries neither key. The
+        # bool trap: an absent bool parses as False, so
+        # without the skip the save would DISABLE the panel.
+        del values["panel_enabled"]
+        del values["live_stream_url"]
+        code, body = self.post(values)
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        written = self.written_options()
+        self.assertEqual(written["scan_interval"], 25)  # it saved
+        self.assertTrue(written["panel_enabled"])  # not switched off
+        self.assertEqual(written["live_stream_url"], "")  # intact
 
     def test_settings_save_without_model_path_preserves_it(self):
         values = form_values(
