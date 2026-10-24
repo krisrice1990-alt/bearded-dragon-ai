@@ -131,27 +131,43 @@ module exists, in the narrowest shape that delivers it:
   snapshot itself stays in the gallery. Training data
   only, exactly like Yes/No: nothing here reaches live
   detection.
-- Zones drawer (v1.6.0). Its OWN section, "Zones" — not
-  inside Settings. The newest live frame (a frozen grab
-  from the same live view; the section's hint says so) or,
-  when no live frame is available, the newest snapshot is
-  shown large with the three zone rectangles (basking /
-  hide / feed) drawn over it in labelled colours. Tapping a
-  zone's name chip and dragging draws that zone's new
-  rectangle; "Save zones" posts through the EXISTING
-  POST /settings endpoint as its own scoped form
-  (_form=zones, only the three zone keys — no new endpoint,
-  no new write). The settings form in turn does not render
-  the zone keys at all (the owner's draw-only ruling: no
-  numbers for zones are shown or typed in the settings
-  menus) and the server-side parse skips them when absent,
-  the same fabrication fence as model_path: neither form
-  can wipe the other's values, and a stored calibration
-  loads into the drawer intact. With no picture at all the
-  section says so plainly and offers no drawing. Zone
-  values are clamped/ordered server-side when parsed, and
-  the writer's usual validation (config.validate_config)
-  is the final check, exactly as for any settings save.
+- Zones drawer (v1.6.0; Zones v2 in v1.7.0). Its OWN
+  section, "Zones" — not inside Settings. The newest live
+  frame (a frozen grab from the same live view; the
+  section's hint says so) or, when no live frame is
+  available, the newest snapshot is shown large with every
+  zone drawn over it as a filled, labelled outline.
+  v1.7.0, on the owner's ruling ("you can't delete what's
+  on the screen… you should be able to draw a line out of
+  what stuff is… I should be able to mark rocks and logs"):
+  any zone can be REMOVED (a classic becomes unset and can
+  be drawn again; a custom mark disappears), the owner can
+  ADD unlimited custom marks under their own names, and a
+  zone can be drawn as a Rectangle (drag) or an Outline
+  (tap points around the thing, tap the first point again
+  or Finish to close). All zones live in ONE new option,
+  zones_json (app/config.py parses/validates it and keeps
+  the three classic options in sync — bounding rect per
+  classic, [] when removed — so the activity tracker reads
+  the same rectangles as always; custom marks are labels
+  on the picture only and the section's hint says so).
+  When zones_json is empty the drawer seeds from the
+  classic options, so a stored calibration loads intact;
+  a malformed zones_json never crashes the panel — the
+  status falls back to that seed and logs it. "Save zones"
+  posts through the EXISTING POST /settings endpoint as
+  its own scoped form (_form=zones, only zones_json — no
+  new endpoint, no new write). The settings form in turn
+  does not render the zone keys or zones_json at all (the
+  owner's draw-only ruling: no numbers for zones are shown
+  or typed in the settings menus) and the server-side parse
+  skips them when absent, the same fabrication fence as
+  model_path: neither form can wipe the other's values.
+  With no picture at all the section says so plainly and
+  offers no drawing. The writer's usual validation
+  (config.validate_config, zones_json structure included)
+  is the final check before any write, exactly as for any
+  settings save.
 - Model download (v1.5.4). When the model folder holds no
   model files, the Teach the AI spot offers one button —
   "Download Spike's model" — instead of asking the owner to
@@ -186,6 +202,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 import feedback
+from config import ConfigError, parse_zones_json, seed_zones_from_classics
 from sysstats import SysStats
 
 log = logging.getLogger("animal_detector.panel")
@@ -493,6 +510,33 @@ _PAGE_HTML = r"""
         font-family: inherit; }
   .zonechipbtn.active { outline: 2px solid currentColor;
         background: #22392c; }
+  .zonechipbtn .dot { display: inline-block; width: 9px; height: 9px;
+        border-radius: 50%; margin-right: 7px; }
+  .zonesvg { position: absolute; inset: 0; width: 100%; height: 100%;
+        pointer-events: none; }
+  .zonelabels { position: absolute; inset: 0; pointer-events: none; }
+  .zonelabel { position: absolute; padding: 2px 9px; border-radius: 999px;
+        font-size: 11.5px; font-weight: 700; color: #08130c;
+        white-space: nowrap; transform: translate(2px, 2px); }
+  .zonecontrols { display: flex; gap: 8px; flex-wrap: wrap;
+        align-items: center; margin: 10px 0 4px; }
+  .zonemodebtn { padding: 8px 15px; border-radius: 999px; cursor: pointer;
+        border: 1px solid var(--line); background: #1a2820;
+        color: var(--ink); font-weight: 700; font-size: 13px;
+        font-family: inherit; }
+  .zonemodebtn.active { outline: 2px solid var(--mint);
+        background: #22392c; }
+  .zoneremove { padding: 9px 16px; border-radius: 999px; cursor: pointer;
+        border: 1px solid #57471f; background: #2a2118;
+        color: var(--amber); font-weight: 700; font-size: 13.5px;
+        font-family: inherit; }
+  .zoneadd { display: flex; gap: 8px; flex-wrap: wrap;
+        align-items: center; margin-top: 10px; }
+  .zoneadd input[type="text"] { flex: 1 1 180px; padding: 9px 12px;
+        border-radius: 10px; border: 1px solid var(--line);
+        background: #0d130f; color: var(--ink); font-size: 14px; }
+  .zonedraftbar { display: flex; gap: 8px; flex-wrap: wrap;
+        align-items: center; margin-top: 10px; }
   #zonesmsg { margin-top: 10px; font-size: 13.5px; }
   #zonesmsg.ok { color: var(--mint); } #zonesmsg.err { color: #f0a3a3; }
   .foot { color: #6f8577; font-size: 12.5px; margin-top: 22px; line-height: 1.5; }
@@ -736,6 +780,15 @@ function fieldHtmlFor(f, st){
       esc(Array.isArray(v) ? v.join(",") : "") + '" disabled data-zone-field="1">' +
       '<div class="hint">x1,y1,x2,y2 — fractions of the frame, 0 to 1.</div>' +
       '<div class="hint">Draw these in the Zones section below.</div></div>';
+  } else if (f.kind === "zones_json"){
+    // Zones v2 storage (v1.7.0): never rendered as a field —
+    // the Zones section edits it by drawing, exactly like the
+    // classic zone keys. Disabled, like the zone branch, so
+    // it can never appear as a bare text box by accident.
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><input type="text" id="f_' + k + '" name="' + k +
+      '" value="" disabled data-zones-json-field="1">' +
+      '<div class="hint">Draw these in the Zones section below.</div></div>';
   } else if (f.kind === "strlist"){
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
       '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
@@ -811,10 +864,25 @@ function modelChooserHtml(s, st, byKey){
 // the save. The restart itself is deferred server-side so
 // this stays a rare path, not the normal one.
 function sleepMs(ms){ return new Promise(r => setTimeout(r, ms)); }
+function zonesJsonEqual(a, b){
+  // Compare two zones_json strings by parsed value, with
+  // numbers rounded the way the save writes them — the raw
+  // strings can differ in spacing or float spelling.
+  try {
+    const norm = raw => JSON.stringify(JSON.parse(raw || "[]"),
+      (key, val) => typeof val === "number"
+        ? Math.round(val * 10000) / 10000 : val);
+    return norm(a) === norm(b);
+  } catch (e) { return false; }
+}
 function settingsLanded(s, pairs){
   const st = s.settings || {};
   for (const [k, v] of pairs){
     if (k === "token" || k === "_form") continue;
+    if (k === "zones_json"){
+      if (!zonesJsonEqual(st[k], v)) return false;
+      continue;
+    }
     // Password-kind values are masked in status ("set"), so
     // they cannot be compared — they are not proof either way.
     if (k === "mqtt_password" || k === "live_stream_url") continue;
@@ -893,6 +961,9 @@ function renderSettings(s){
   // drawer reads and produces them.
   for (const zk of ["basking_zone", "hide_zone", "feed_zone"])
     if (byKey[zk]) rendered.add(zk);
+  // zones_json (v1.7.0) is the Zones drawer's storage, not a
+  // settings-menu field either — same fence as the zone keys.
+  if (byKey["zones_json"]) rendered.add("zones_json");
   const parts = ['<form id="settingsform">',
     '<input type="hidden" name="_form" value="settings">'];
   SETTINGS_GROUPS.forEach((group, gi) => {
@@ -1423,120 +1494,404 @@ async function answerAsk(target, verdict, box, freezeId){
         "app just restarted, check the counts before tapping again."; }
   }
 }
-// Zones drawer (v1.6.0): its own section, NOT inside Settings.
-// The canvas is a frozen frame from the live view when one is
-// available, else the newest snapshot — the hint line says
-// which. Tap a zone's name chip, drag its new rectangle, then
-// Save zones: the three values ride the existing settings
-// endpoint as their own scoped form (_form=zones, only the
-// three zone keys). Built once per picture/values key so the
-// 3-second refresh never yanks a drag.
-const ZONE_META = [
-  {key: "basking_zone", name: "Basking", color: "#f0b95c"},
-  {key: "hide_zone", name: "Hide", color: "#56b6f5"},
-  {key: "feed_zone", name: "Feed", color: "#63e6a4"},
+// Zones drawer (v1.6.0; Zones v2 in v1.7.0): its own
+// section, NOT inside Settings. The canvas is a frozen
+// frame from the live view when one is available, else the
+// newest snapshot — the hint line says which. Zones v2:
+// every zone can be removed, the owner can add their own
+// named marks, and a zone is drawn either as a Rectangle
+// (drag) or as an Outline (tap points around the thing;
+// tap the first point again or Finish outline to close).
+// Zones are drawn as filled outlines (an SVG polygon per
+// zone, semi-transparent fill + strong stroke + name label)
+// so they are unmistakable on the picture. All zones ride
+// the existing settings endpoint as their own scoped form
+// (_form: "zones", only zones_json — the server keeps the
+// three classic options in sync with it). Built once per
+// picture/values key so the 3-second refresh never yanks a
+// drag or a half-drawn outline.
+const ZONE_CLASSICS = [
+  {classic: "basking", key: "basking_zone", name: "Basking", color: "#f0b95c"},
+  {classic: "hide", key: "hide_zone", name: "Hide", color: "#56b6f5"},
+  {classic: "feed", key: "feed_zone", name: "Feed", color: "#63e6a4"},
 ];
+// Kept for the settings-form fallback values and old names.
+const ZONE_META = ZONE_CLASSICS;
 const ZONE_DEFAULTS = {basking_zone: [0.55, 0.05, 0.95, 0.45],
   hide_zone: [0.02, 0.55, 0.30, 0.95],
   feed_zone: [0.40, 0.60, 0.60, 0.95]};
-let zonesKey = "", zonesRects = null, zonesActive = "basking_zone";
-let zonesDragging = false;
-function paintZones(){
-  if (!zonesRects) return;
-  document.querySelectorAll("[data-zonebox]").forEach(el => {
-    const r = zonesRects[el.getAttribute("data-zonebox")];
-    if (!r) return;
-    const b = normRect(r);
-    el.style.left = (b[0] * 100) + "%";
-    el.style.top = (b[1] * 100) + "%";
-    el.style.width = ((b[2] - b[0]) * 100) + "%";
-    el.style.height = ((b[3] - b[1]) * 100) + "%";
-  });
+const ZONE_PALETTE = ["#f472b6", "#a78bfa", "#fb923c", "#22d3ee",
+  "#e879f9", "#facc15", "#f87171", "#94a3b8"];
+let zonesKey = "", zonesList = null, zonesActiveId = null;
+let zonesMode = "rect", zonesDraft = null, zonesPending = null;
+let zonesRectDraft = null, zonesDragging = false, zonesDirty = false;
+let zonesCanvasInfo = null, zonesNameDraft = "";
+function zoneColor(z){
+  const classic = ZONE_CLASSICS.find(c => c.classic === z.classic);
+  if (classic) return classic.color;
+  if (!zonesList) return ZONE_PALETTE[0];
+  const customs = zonesList.filter(x => !x.classic);
+  return ZONE_PALETTE[Math.max(0, customs.indexOf(z)) % ZONE_PALETTE.length];
 }
-function renderZones(s){
-  if (zonesDragging) return;  // never rebuild mid-drag
-  const st = s.settings || {};
-  const zc = s.zones_canvas || {source: null, snapshot: null};
-  const vals = {};
-  for (const m of ZONE_META){
-    const v = st[m.key];
-    vals[m.key] = (Array.isArray(v) && v.length === 4)
-      ? v.map(Number) : ZONE_DEFAULTS[m.key].slice();
+function zonePointsAttr(points){
+  return points.map(p => (p[0] * 100) + "," + (p[1] * 100)).join(" ");
+}
+function zoneRectPoints(r){
+  return [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
+}
+function paintZones(){
+  const svg = $("zonesvg"), labels = $("zonelabels");
+  if (!svg || !labels || !zonesList) return;
+  let shapes = "", chips = "";
+  const drawShape = (points, color, active, dashed) => {
+    shapes += '<polygon points="' + zonePointsAttr(points) +
+      '" fill="' + color + '40" stroke="' + color +
+      '" stroke-width="' + (active ? 1.1 : 0.6) +
+      '" stroke-linejoin="round"' +
+      (dashed ? ' stroke-dasharray="2,1.2"' : "") + '/>';
+  };
+  for (const z of zonesList){
+    const color = zoneColor(z);
+    const pts = z.shape === "rect"
+      ? zoneRectPoints([z.points[0][0], z.points[0][1],
+                        z.points[1][0], z.points[1][1]])
+      : z.points;
+    drawShape(pts, color, z.id === zonesActiveId && !zonesPending, false);
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    chips += '<span class="zonelabel" style="background:' + color +
+      ';left:' + (Math.min(...xs) * 100) + '%;top:' +
+      (Math.min(...ys) * 100) + '%">' + esc(z.name) + '</span>';
   }
-  const key = (zc.source || "none") + "|" + (zc.snapshot || "") +
-    "|" + ZONE_META.map(m => vals[m.key].join(",")).join("|");
-  if (key === zonesKey) return;
-  zonesKey = key; zonesRects = vals;
-  if (!zc.source){
-    $("zones").innerHTML =
-      '<div class="sub">No picture yet — once the camera has ' +
-      'taken a snapshot, you can draw the cage zones here.</div>';
+  if (zonesRectDraft){
+    const r = normRect(zonesRectDraft);
+    drawShape(zoneRectPoints(r), "#ffffff", true, true);
+  }
+  if (zonesDraft && zonesDraft.points.length){
+    const pts = zonesDraft.points;
+    shapes += '<polyline points="' + zonePointsAttr(pts) +
+      '" fill="rgba(255,255,255,0.10)" stroke="#ffffff" ' +
+      'stroke-width="0.7" stroke-linejoin="round"/>';
+    pts.forEach((p, i) => {
+      shapes += '<circle cx="' + (p[0] * 100) + '" cy="' +
+        (p[1] * 100) + '" r="' + (i === 0 ? 1.5 : 1.1) +
+        '" fill="#ffffff" stroke="#08130c" stroke-width="0.3"/>';
+    });
+  }
+  svg.innerHTML = shapes;
+  labels.innerHTML = chips;
+  const finish = $("zonefinish");
+  if (finish) finish.disabled = !zonesDraft || zonesDraft.points.length < 3;
+}
+function validateZoneName(name){
+  const n = String(name || "").trim();
+  if (!n) return "Give the mark a name first.";
+  if (n.length > 40)
+    return "That name is too long (40 characters max).";
+  const reserved = ZONE_CLASSICS.find(
+    c => c.name.toLowerCase() === n.toLowerCase());
+  if (reserved && !(zonesList || []).some(z => z.classic === reserved.classic))
+    return "That is one of the three tracked zones — use its Add button below instead.";
+  const clash = (zonesList || []).some(
+    z => z.name.toLowerCase() === n.toLowerCase());
+  if (clash)
+    return "There's already a mark called \"" + n +
+      "\" — pick a different name.";
+  return null;
+}
+function addCustomMark(){
+  const msg = $("zonesmsg");
+  const err = validateZoneName(zonesNameDraft);
+  if (err){
+    if (msg){ msg.className = "err"; msg.textContent = err; }
     return;
   }
+  const name = zonesNameDraft.trim();
+  zonesPending = {id: "custom-" + Date.now().toString(36) + "-" +
+    Math.floor(Math.random() * 46656).toString(36),
+    name: name, classic: null};
+  zonesNameDraft = "";
+  if (msg){ msg.className = ""; msg.textContent = "Now draw the " +
+    name + " on the picture (" +
+    (zonesMode === "outline" ? "tap points around it" : "drag a rectangle") +
+    ")."; }
+  buildZones();
+}
+function addClassicMark(classic){
+  const meta = ZONE_CLASSICS.find(c => c.classic === classic);
+  if (!meta) return;
+  zonesPending = {id: meta.classic, name: meta.name, classic: meta.classic};
+  const msg = $("zonesmsg");
+  if (msg){ msg.className = ""; msg.textContent = "Now draw the " +
+    meta.name + " zone on the picture."; }
+  buildZones();
+}
+function cancelPending(){
+  zonesPending = null; zonesDraft = null; zonesRectDraft = null;
+  buildZones();
+}
+function removeZone(id){
+  // Remove this zone: a classic becomes unset (it can be
+  // drawn again from the Add row); a custom mark disappears.
+  // The removal saves through the same scoped zones save.
+  zonesList = (zonesList || []).filter(z => z.id !== id);
+  if (zonesActiveId === id)
+    zonesActiveId = zonesList.length ? zonesList[0].id : null;
+  zonesDraft = null;
+  zonesDirty = true;
+  buildZones();
+  saveZones();
+}
+function zonesTargetLabel(){
+  if (zonesPending) return zonesPending.name;
+  const z = (zonesList || []).find(x => x.id === zonesActiveId);
+  return z ? z.name : null;
+}
+function commitDrawn(shape, points){
+  if (zonesPending){
+    zonesList = zonesList || [];
+    zonesList.push({id: zonesPending.id, name: zonesPending.name,
+      classic: zonesPending.classic, shape: shape, points: points});
+    zonesActiveId = zonesPending.id;
+    zonesPending = null;
+  } else {
+    const z = (zonesList || []).find(x => x.id === zonesActiveId);
+    if (!z) return;
+    z.shape = shape; z.points = points;
+  }
+  zonesDirty = true;
+  buildZones();
+}
+function closeOutline(){
+  // Finish the outline: at least 3 points, closed into a
+  // polygon for the target zone (or the pending new mark).
+  if (!zonesDraft) return;
+  if (zonesDraft.points.length < 3){
+    const msg = $("zonesmsg");
+    if (msg){ msg.className = "err";
+      msg.textContent = "An outline needs at least 3 points — " +
+        "tap more points around it, or Cancel."; }
+    return;
+  }
+  const points = zonesDraft.points.map(p => p.slice());
+  zonesDraft = null;
+  commitDrawn("poly", points);
+}
+function undoOutlinePoint(){
+  if (!zonesDraft) return;
+  zonesDraft.points.pop();
+  if (!zonesDraft.points.length) zonesDraft = null;
+  paintZones();
+}
+function cancelOutline(){
+  zonesDraft = null;
+  buildZones();
+}
+function buildZones(){
+  const host = $("zones");
+  if (!host || !zonesCanvasInfo || !zonesCanvasInfo.source) return;
+  const zc = zonesCanvasInfo;
   const src = zc.source === "live"
     ? "liveframe.jpg?t=" + Date.now()
     : "snapshots/" + encodeURIComponent(zc.snapshot);
   const hint = zc.source === "live"
     ? "Zones are drawn on a frozen frame from the live view."
     : "Zones are drawn on the newest snapshot — no live frame was available.";
-  $("zones").innerHTML =
+  const missing = ZONE_CLASSICS.filter(
+    c => !(zonesList || []).some(z => z.classic === c.classic));
+  const active = (zonesList || []).find(z => z.id === zonesActiveId);
+  host.innerHTML =
     '<div class="hint">' + esc(hint) + '</div>' +
-    '<div class="zonechips">' + ZONE_META.map(m =>
+    '<div class="hint">Basking, Hide and Feed are the ones the app ' +
+    'tracks time in. Your other marks are labels on the picture — ' +
+    'the app doesn\'t track time in them.</div>' +
+    '<div class="zonechips">' + (zonesList || []).map(z =>
       '<button type="button" class="zonechipbtn' +
-      (m.key === zonesActive ? " active" : "") +
-      '" data-zonechip="' + m.key + '" style="color:' + m.color +
-      '">' + m.name + '</button>').join("") + '</div>' +
+      (z.id === zonesActiveId && !zonesPending ? " active" : "") +
+      '" data-zonechip="' + esc(z.id) + '">' +
+      '<span class="dot" style="background:' + zoneColor(z) +
+      '"></span>' + esc(z.name) + '</button>').join("") + '</div>' +
     '<div class="zonewrap" id="zonewrap"><img src="' + src +
     '" alt="Picture for drawing the cage zones">' +
-    ZONE_META.map(m =>
-      '<div class="zonebox" data-zonebox="' + m.key +
-      '" style="border-color:' + m.color + ';background:' +
-      m.color + '22"><span class="zonechip" style="background:' +
-      m.color + '">' + m.name + '</span></div>').join("") +
+    '<svg class="zonesvg" id="zonesvg" viewBox="0 0 100 100" ' +
+    'preserveAspectRatio="none" aria-hidden="true"></svg>' +
+    '<div class="zonelabels" id="zonelabels"></div></div>' +
+    (zonesPending
+      ? '<div class="hint">Drawing: <strong>' + esc(zonesPending.name) +
+        '</strong> — ' +
+        (zonesMode === "outline"
+          ? "tap points around it on the picture, then Finish outline."
+          : "drag a rectangle around it on the picture.") +
+        ' <button type="button" class="zonemodebtn" id="zonecancelpending">' +
+        'Cancel</button></div>'
+      : "") +
+    '<div class="zonecontrols">' +
+    '<span class="hint">Draw:</span>' +
+    '<button type="button" class="zonemodebtn' +
+    (zonesMode === "rect" ? " active" : "") +
+    '" data-zonemode="rect">Rectangle</button>' +
+    '<button type="button" class="zonemodebtn' +
+    (zonesMode === "outline" ? " active" : "") +
+    '" data-zonemode="outline">Outline</button>' +
+    (active && !zonesPending
+      ? '<button type="button" class="zoneremove" id="zoneremove">' +
+        'Remove this zone</button>' : "") +
     '</div>' +
-    '<div class="hint">Tap a zone name, then drag a new rectangle ' +
-    'for it on the picture. Repeat for each zone, then save.</div>' +
+    '<div class="zonedraftbar" id="zonedraftbar"' +
+    (zonesDraft ? "" : " hidden") + '>' +
+    '<button type="button" class="askbtn" id="zonefinish">Finish outline</button>' +
+    '<button type="button" class="zonemodebtn" id="zoneundo">Undo point</button>' +
+    '<button type="button" class="zonemodebtn" id="zonecancel">Cancel drawing</button>' +
+    '<span class="hint">Tap the first point again to close the outline.</span></div>' +
+    '<div class="hint">' +
+    (zonesMode === "outline"
+      ? "Tap a zone name, then tap points around it on the picture. " +
+        "Tap the first point again (or Finish outline) to close it."
+      : "Tap a zone name, then drag a new rectangle for it on the picture.") +
+    ' Repeat for each zone, then save.</div>' +
+    '<div class="zoneadd">' +
+    '<input type="text" id="zonename" maxlength="40" ' +
+    'placeholder="Name a mark — Rock, Log, Supply tub, Water dish…" ' +
+    'value="' + esc(zonesNameDraft) + '">' +
+    '<button type="button" class="savebtn" id="zoneadd">Add a mark</button>' +
+    missing.map(c =>
+      '<button type="button" class="zonemodebtn" data-addclassic="' +
+      c.classic + '">Add ' + c.name + '</button>').join("") +
+    '</div>' +
     '<button type="button" class="savebtn" id="zonessave">' +
     'Save zones</button>';
   paintZones();
   document.querySelectorAll("[data-zonechip]").forEach(btn => {
     btn.addEventListener("click", () => {
-      zonesActive = btn.getAttribute("data-zonechip");
-      document.querySelectorAll("[data-zonechip]").forEach(b =>
-        b.classList.toggle("active",
-          b.getAttribute("data-zonechip") === zonesActive));
+      zonesActiveId = btn.getAttribute("data-zonechip");
+      zonesPending = null; zonesDraft = null;
+      buildZones();
     });
   });
+  document.querySelectorAll("[data-zonemode]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      zonesMode = btn.getAttribute("data-zonemode");
+      zonesDraft = null; zonesRectDraft = null;
+      buildZones();
+    });
+  });
+  document.querySelectorAll("[data-addclassic]").forEach(btn => {
+    btn.addEventListener("click", () =>
+      addClassicMark(btn.getAttribute("data-addclassic")));
+  });
+  const nameInput = $("zonename");
+  if (nameInput) nameInput.addEventListener("input", () => {
+    zonesNameDraft = nameInput.value;
+  });
+  const addBtn = $("zoneadd");
+  if (addBtn) addBtn.addEventListener("click", addCustomMark);
+  const removeBtn = $("zoneremove");
+  if (removeBtn) removeBtn.addEventListener("click", () => {
+    if (zonesActiveId) removeZone(zonesActiveId);
+  });
+  const cancelPendingBtn = $("zonecancelpending");
+  if (cancelPendingBtn)
+    cancelPendingBtn.addEventListener("click", cancelPending);
+  const finishBtn = $("zonefinish");
+  if (finishBtn) finishBtn.addEventListener("click", closeOutline);
+  const undoBtn = $("zoneundo");
+  if (undoBtn) undoBtn.addEventListener("click", undoOutlinePoint);
+  const cancelBtn = $("zonecancel");
+  if (cancelBtn) cancelBtn.addEventListener("click", cancelOutline);
   const wrap = $("zonewrap");
   let dragStart = null;
   wrap.addEventListener("pointerdown", ev => {
+    if (!zonesPending && !zonesActiveId){
+      const msg = $("zonesmsg");
+      if (msg){ msg.className = "";
+        msg.textContent = "Add a mark or a zone first, then draw it."; }
+      return;
+    }
     ev.preventDefault();
+    const p = wrapFrac(wrap, ev);
+    if (zonesMode === "outline"){
+      if (!zonesDraft) zonesDraft = {points: [p]};
+      else if (zonesDraft.points.length >= 3 &&
+               Math.hypot(p[0] - zonesDraft.points[0][0],
+                          p[1] - zonesDraft.points[0][1]) < 0.035){
+        // Tapping the first point again closes the outline.
+        closeOutline();
+        return;
+      } else zonesDraft.points.push(p);
+      const bar = $("zonedraftbar"); if (bar) bar.hidden = false;
+      paintZones();
+      return;
+    }
     try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
     zonesDragging = true;
-    dragStart = wrapFrac(wrap, ev);
-    zonesRects[zonesActive] =
-      [dragStart[0], dragStart[1], dragStart[0], dragStart[1]];
+    dragStart = p;
+    zonesRectDraft = [p[0], p[1], p[0], p[1]];
     paintZones();
   });
   wrap.addEventListener("pointermove", ev => {
-    if (!dragStart) return;
+    if (!dragStart || zonesMode !== "rect") return;
     const p = wrapFrac(wrap, ev);
-    zonesRects[zonesActive] =
-      [dragStart[0], dragStart[1], p[0], p[1]];
+    zonesRectDraft = [dragStart[0], dragStart[1], p[0], p[1]];
     paintZones();
   });
-  wrap.addEventListener("pointerup", () => {
-    dragStart = null; zonesDragging = false;
+  wrap.addEventListener("pointerup", ev => {
+    if (!dragStart || zonesMode !== "rect") return;
+    const p = wrapFrac(wrap, ev);
+    const r = normRect([dragStart[0], dragStart[1], p[0], p[1]]);
+    dragStart = null; zonesDragging = false; zonesRectDraft = null;
+    if (r[2] - r[0] < 0.01 || r[3] - r[1] < 0.01){
+      const msg = $("zonesmsg");
+      if (msg){ msg.className = "err";
+        msg.textContent = "That rectangle is too small — drag a bigger one."; }
+      paintZones();
+      return;
+    }
+    commitDrawn("rect", [[r[0], r[1]], [r[2], r[3]]]);
   });
   $("zonessave").addEventListener("click", saveZones);
+}
+function renderZones(s){
+  if (zonesDragging) return;  // never rebuild mid-drag
+  const zc = s.zones_canvas || {source: null, snapshot: null};
+  const serverZones = Array.isArray(s.zones) ? s.zones : [];
+  const key = (zc.source || "none") + "|" + (zc.snapshot || "") +
+    "|" + JSON.stringify(serverZones);
+  if (zonesDirty || zonesDraft || zonesPending){
+    // Local work in progress wins over the 3-second refresh.
+    if (!zonesCanvasInfo && zc.source){
+      zonesCanvasInfo = zc;
+      buildZones();
+    }
+    return;
+  }
+  if (key === zonesKey) return;
+  zonesKey = key;
+  zonesCanvasInfo = zc;
+  zonesList = serverZones.map(z => ({
+    id: String(z.id), name: String(z.name),
+    classic: z.classic || null, shape: z.shape,
+    points: (z.points || []).map(p => [Number(p[0]), Number(p[1])]),
+  }));
+  if (!zonesList.some(z => z.id === zonesActiveId))
+    zonesActiveId = zonesList.length ? zonesList[0].id : null;
+  if (!zc.source){
+    $("zones").innerHTML =
+      '<div class="sub">No picture yet — once the camera has ' +
+      'taken a snapshot, you can draw the cage zones here.</div>';
+    return;
+  }
+  buildZones();
 }
 async function saveZones(){
   const msg = $("zonesmsg");
   if (msg){ msg.className = ""; msg.textContent = "Saving…"; }
-  const params = {token: FORM_TOKEN, _form: "zones"};
-  for (const m of ZONE_META)
-    params[m.key] = normRect(zonesRects[m.key])
-      .map(v => v.toFixed(4)).join(",");
+  const clean = (zonesList || []).map(z => ({
+    id: z.id, name: z.name, classic: z.classic || null,
+    shape: z.shape,
+    points: z.points.map(p => [Number(p[0].toFixed(4)),
+                                Number(p[1].toFixed(4))]),
+  }));
+  const params = {token: FORM_TOKEN, _form: "zones",
+                  zones_json: JSON.stringify(clean)};
   try {
     const r = await fetch("settings", {method: "POST",
       body: new URLSearchParams(params)});
@@ -1546,10 +1901,12 @@ async function saveZones(){
       msg.textContent = out.message ||
         (out.ok ? "Saved." : "Save failed.");
     }
+    if (out.ok){ zonesDirty = false; zonesKey = ""; tick(); }
   } catch (e) {
     // Same v1.5.5 rule as the two form saves: no raw exception
     // text — poll status and verify the zones landed.
     await recoverSave(msg, Object.entries(params));
+    if (msg && msg.className === "ok") zonesDirty = false;
   }
 }
 async function tick(){
@@ -1736,6 +2093,19 @@ class PanelState:
                                 "(min 0.01 of the frame per side)")
                         values = [x1, y1, x2, y2]
                     submitted[key] = values
+                elif kind == "zones_json":
+                    # Zones v2 storage: the string passes
+                    # through as-is here; structural validation
+                    # is config.validate_config's job, run by
+                    # the writer before anything is written,
+                    # and it derives the synced classic options.
+                    # A malformed value is therefore a clean
+                    # save refusal, never a partial write. An
+                    # absent zones_json under `only` (a legacy
+                    # classic-keys zones post) fabricates "",
+                    # which the handler's scoping avoids — see
+                    # _save_settings.
+                    submitted[key] = "" if raw is None else str(raw)
                 elif kind == "strlist":
                     submitted[key] = [
                         p.strip() for p in str(raw or "").split(",")
@@ -1935,6 +2305,7 @@ class PanelState:
             candidate["uncertain"] = bool(
                 low <= candidate["confidence"] < high)
         base["live_candidate"] = candidate
+        base["zones"] = self._resolved_zones()
         # Zones drawer canvas (v1.6.0): a frozen live frame when
         # the live view is actually delivering frames, else the
         # newest snapshot, else nothing — the page says which,
@@ -1947,6 +2318,28 @@ class PanelState:
         else:
             base["zones_canvas"] = {"source": None, "snapshot": None}
         return base
+
+    def _resolved_zones(self) -> list:
+        """The Zones drawer's zone list (Zones v2, v1.7.0):
+        zones_json parsed when it holds a list, else the
+        classic-seeded list — an existing calibration appears
+        intact. A malformed zones_json must never crash the
+        panel: log it (no value beyond the error's own words)
+        and fall back to the classic seed."""
+        settings = dict(self._settings)
+        raw = settings.get("zones_json")
+        if isinstance(raw, str) and raw.strip() not in ("", "[]"):
+            try:
+                return parse_zones_json(raw)
+            except ConfigError as exc:
+                log.warning(
+                    "zones_json in saved options is malformed (%s) "
+                    "— the Zones section falls back to the classic "
+                    "zone values", exc)
+                return seed_zones_from_classics(settings)
+        if isinstance(raw, str) and raw.strip() == "[]":
+            return []
+        return seed_zones_from_classics(settings)
 
     def _all_snapshots(self) -> list[str]:
         """Every snapshot filename, newest first (names sort by time)."""
@@ -2217,21 +2610,36 @@ def _make_handler(state: PanelState):
                 submitted, error = state.parse_settings_form(
                     form, only={"model_path"})
             elif marker == "zones":
-                # The Zones drawer submits ONLY the three zone
-                # keys; everything else in the merged options —
+                # Zones v2 (v1.7.0): the drawer submits ONLY
+                # zones_json; the writer's validate_config
+                # derives the three classic options from it
+                # (bounding rect, [] when removed), so the
+                # tracker-facing values stay in sync and
+                # everything else in the merged options —
                 # model_path included — survives untouched.
-                submitted, error = state.parse_settings_form(
-                    form, only={"basking_zone", "hide_zone", "feed_zone"})
+                # A post carrying the classic keys but no
+                # zones_json (the v1.6.0 form's shape) still
+                # parses as the classic keys only, and never
+                # fabricates a zones_json that would wipe the
+                # drawer's list.
+                if "zones_json" in form:
+                    submitted, error = state.parse_settings_form(
+                        form, only={"zones_json"})
+                else:
+                    submitted, error = state.parse_settings_form(
+                        form, only={"basking_zone", "hide_zone",
+                                    "feed_zone"})
             else:
                 # The settings form renders neither model_path
                 # (the Teach chooser's field) nor the zone keys
-                # (the Zones drawer's — no zone numbers appear
-                # in the settings menus at all), so both are
-                # skipped when absent rather than fabricated.
+                # or zones_json (the Zones drawer's — no zone
+                # numbers appear in the settings menus at all),
+                # so all are skipped when absent rather than
+                # fabricated.
                 submitted, error = state.parse_settings_form(
                     form, skip_absent={
                         "model_path", "basking_zone", "hide_zone",
-                        "feed_zone"})
+                        "feed_zone", "zones_json"})
             if error is not None:
                 self._send_json(400, {"ok": False, "message": error})
                 return

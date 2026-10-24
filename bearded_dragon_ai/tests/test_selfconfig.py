@@ -231,6 +231,69 @@ class TestFieldsMatchSchema(unittest.TestCase):
         self.assertEqual(by_key["live_stream_url"]["kind"], "password")
         self.assertEqual(by_key["mqtt_port"]["kind"], "port")
         self.assertEqual(by_key["basking_zone"]["kind"], "zone")
+        self.assertEqual(by_key["zones_json"]["kind"], "zones_json")
+        self.assertEqual(len(OPTION_KINDS), 34)
+
+
+class TestZonesJsonSync(unittest.TestCase):
+    """Zones v2 (v1.7.0) at the writer: a save carrying
+    zones_json writes it canonically AND keeps the three
+    classic options in sync (bounding rect per classic, []
+    when removed); a malformed zones_json writes nothing;
+    a save without zones_json leaves the zones untouched."""
+
+    ZONES = [
+        {"id": "basking", "name": "Basking", "classic": "basking",
+         "shape": "poly",
+         "points": [[0.50, 0.10], [0.90, 0.05], [0.95, 0.40]]},
+        {"id": "custom-1", "name": "Supply tub", "classic": None,
+         "shape": "rect", "points": [[0.40, 0.60], [0.60, 0.95]]},
+    ]
+
+    def make_writer(self, transport):
+        self.scheduler = CaptureScheduler()
+        return SelfConfigWriter(
+            CURRENT, transport=transport,
+            restart_scheduler=self.scheduler)
+
+    def written(self, transport):
+        calls = [p for _m, path, p in transport.calls
+                 if path.endswith("/options")]
+        self.assertEqual(len(calls), 1)
+        return calls[0]["options"]
+
+    def test_zones_json_save_syncs_classics(self):
+        import json as _json
+
+        transport = FakeTransport()
+        ok, _msg = self.make_writer(transport).save(
+            {"zones_json": _json.dumps(self.ZONES)})
+        self.assertTrue(ok)
+        options = self.written(transport)
+        # Polygon classic -> its bounding rect for the tracker.
+        self.assertEqual(options["basking_zone"], [0.50, 0.05, 0.95, 0.40])
+        # Classics absent from the list are removed: [].
+        self.assertEqual(options["hide_zone"], [])
+        self.assertEqual(options["feed_zone"], [])
+        saved = _json.loads(options["zones_json"])
+        self.assertEqual([z["name"] for z in saved],
+                         ["Basking", "Supply tub"])
+
+    def test_malformed_zones_json_writes_nothing(self):
+        transport = FakeTransport()
+        ok, message = self.make_writer(transport).save(
+            {"zones_json": "[{bad json"})
+        self.assertFalse(ok)
+        self.assertIn("not saved", message.lower())
+        self.assertEqual(transport.calls, [])
+
+    def test_save_without_zones_json_leaves_zones_untouched(self):
+        transport = FakeTransport()
+        ok, _msg = self.make_writer(transport).save({"scan_interval": 30})
+        self.assertTrue(ok)
+        options = self.written(transport)
+        self.assertEqual(options["zones_json"], CURRENT["zones_json"])
+        self.assertEqual(options["basking_zone"], CURRENT["basking_zone"])
 
 
 def info_body(current="1.5.1", latest="1.5.2",

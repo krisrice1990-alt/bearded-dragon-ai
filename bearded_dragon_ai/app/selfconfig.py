@@ -19,7 +19,7 @@ original read-only rule for exactly one write path, fenced in:
 - Nothing here can reach Home Assistant state or services: no
   /core/api calls, no service calls, no other add-on. Detection-
   only toward the home is untouched.
-- The option set is OPTION_KINDS below — the same 33 options the
+- The option set is OPTION_KINDS below — the same 34 options the
   Supervisor schema (config.yaml) declares. Internal app tuning
   keys are never written.
 - Credentials (mqtt_password, live_stream_url): the form's
@@ -72,6 +72,7 @@ PASSWORD_KEYS = ("mqtt_password", "live_stream_url")
 
 #: Every editable option and its form kind, in config.yaml order.
 #: Kinds: bool, int, float, str, password, port, zone ([float] x4),
+#: zones_json (the Zones v2 list as one JSON string, app/config.py),
 #: strlist ([str]), log_level (dropdown of config.LOG_LEVELS).
 OPTION_KINDS = {
     "camera_entity": "str",
@@ -83,6 +84,7 @@ OPTION_KINDS = {
     "basking_zone": "zone",
     "hide_zone": "zone",
     "feed_zone": "zone",
+    "zones_json": "zones_json",
     "basking_settle_seconds": "int",
     "moving_motion_threshold": "float",
     "hide_timeout_minutes": "int",

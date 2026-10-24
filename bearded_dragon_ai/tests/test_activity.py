@@ -78,6 +78,19 @@ class TrackerTestCase(unittest.TestCase):
 
 
 class TestZoneAndSettle(TrackerTestCase):
+    def test_removed_zone_never_matches(self):
+        # Zones v2 (v1.7.0): a classic the owner removed is
+        # synced to [] in the options; the tracker must treat
+        # it as "no such zone" — never as the default rect.
+        tracker = self.make_tracker(hide_zone=[], feed_zone=[])
+        self.assertIsNone(tracker.hide_zone)
+        self.assertIsNone(tracker.feed_zone)
+        self.assertEqual(tracker.zone_of(HIDE), "elsewhere")
+        self.assertEqual(tracker.zone_of(BASK), "basking")
+        tracker_all_gone = self.make_tracker(
+            basking_zone=[], hide_zone=[], feed_zone=[])
+        self.assertEqual(tracker_all_gone.zone_of(BASK), "elsewhere")
+
     def test_zone_lookup_and_basking_wins_overlap(self):
         tracker = ActivityTracker(
             make_config(basking_zone=[0.0, 0.0, 0.5, 0.5],

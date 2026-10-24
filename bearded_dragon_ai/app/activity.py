@@ -214,6 +214,11 @@ class ActivityTracker:
     # -- construction helpers -------------------------------------------
     @staticmethod
     def _zone(value, default):
+        # [] is a zone the owner removed in the Zones section
+        # (v1.7.0, zones_json sync in app/config.py): it means
+        # "no such zone", never the default rectangle.
+        if isinstance(value, (list, tuple)) and len(value) == 0:
+            return None
         try:
             vals = [float(v) for v in value]
             if len(vals) != 4:
@@ -232,17 +237,20 @@ class ActivityTracker:
     # -- zone lookup ------------------------------------------------------
     def zone_of(self, center: tuple[float, float]) -> str:
         # Overlap priority: basking > feed > hide > elsewhere.
+        # A removed zone (None, v1.7.0) simply never matches.
         x, y = float(center[0]), float(center[1])
-        bx1, by1, bx2, by2 = self.basking_zone
-        if bx1 <= x <= bx2 and by1 <= y <= by2:
-            return ZONE_BASKING
+        if self.basking_zone is not None:
+            bx1, by1, bx2, by2 = self.basking_zone
+            if bx1 <= x <= bx2 and by1 <= y <= by2:
+                return ZONE_BASKING
         if self.feed_zone is not None:
             fx1, fy1, fx2, fy2 = self.feed_zone
             if fx1 <= x <= fx2 and fy1 <= y <= fy2:
                 return ZONE_FEED
-        hx1, hy1, hx2, hy2 = self.hide_zone
-        if hx1 <= x <= hx2 and hy1 <= y <= hy2:
-            return ZONE_HIDE
+        if self.hide_zone is not None:
+            hx1, hy1, hx2, hy2 = self.hide_zone
+            if hx1 <= x <= hx2 and hy1 <= y <= hy2:
+                return ZONE_HIDE
         return ZONE_ELSEWHERE
 
     # -- internal accounting ---------------------------------------------

@@ -32,7 +32,14 @@ write at all. The Zones drawer rides the existing POST
 /settings endpoint as a scoped form (_form=zones: only the
 three zone keys, parsed exactly like the teach form's scope,
 validated and written by the same writer) — the settings
-endpoint's nature is unchanged. POST /answer gains a third
+endpoint's nature is unchanged. Sixth note (v1.7.0, the
+owner's explicit choice): STILL no new write. Zones v2
+(delete any zone, custom-named marks, outline drawing)
+rides that same scoped form — it now carries only the one
+new option zones_json, from which the writer's usual
+validation derives the three classic options; the classic-
+keys shape is still accepted. The endpoint's nature is
+unchanged. POST /answer gains a third
 verdict (boxed: the owner draws a rectangle and
 app/feedback.py files the picture under boxed/ with a YOLO
 label file) and two more picture sources (the latest
@@ -208,9 +215,14 @@ class TestPanelWriteSurface(unittest.TestCase):
         # v1.6.0: the Zones drawer is a scoped form on the
         # existing /settings endpoint — no new POST target, no
         # new endpoint string anywhere in the panel.
+        # v1.7.0: the scoped form carries zones_json (the
+        # classic-keys shape remains accepted as its fallback).
         src = self.panel_src
         self.assertIn('== "zones"', src)
-        self.assertIn('"basking_zone", "hide_zone", "feed_zone"', src)
+        self.assertIn('"zones_json"', src)
+        self.assertIn('"basking_zone"', src)
+        self.assertIn('"hide_zone"', src)
+        self.assertIn('"feed_zone"', src)
         self.assertNotIn("/zones", src.replace("zones_canvas", ""))
 
     def test_answer_files_verdicts_through_feedback_only(self):

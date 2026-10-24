@@ -98,16 +98,23 @@ control edits this add-on's own settings (below). It shows:
   detector.
 - A Zones section (also its own section, not part of
   Settings): the basking, hide and feed zones drawn as
-  labelled outlines on a frozen live frame — or the newest
-  snapshot when no live frame is available; the section says
-  which. Tap a zone's name and drag its new rectangle
-  instead of typing coordinates, then "Save zones" (which
-  sends only the three zone values through the same settings
-  save as everything else). The numeric zone fields are gone
-  from the Settings menus entirely — zones are only ever
-  drawn. The stored values are unchanged by this: an
-  existing calibration loads into the drawer exactly as it
-  was.
+  filled, labelled outlines on a frozen live frame — or the
+  newest snapshot when no live frame is available; the
+  section says which. Tap a zone's name and draw it instead
+  of typing coordinates — drag a rectangle, or pick
+  Outline and tap points around the thing itself — then
+  "Save zones" (which sends only the zone list, a new
+  `zones_json` setting, through the same settings save as
+  everything else; the tracked Basking/Hide/Feed values are
+  kept in step with what you draw). Any zone can be removed
+  ("Remove this zone") and drawn again later, and you can
+  add your own named marks — a rock, a log, a supply tub —
+  each in its own colour. The three classic zones are the
+  ones the app tracks time in; custom marks are labels on
+  the picture only, and the section says so. The numeric
+  zone fields are gone from the Settings menus entirely —
+  zones are only ever drawn. An existing calibration loads
+  into the drawer exactly as it was.
 
 The page never calls a Home Assistant service and never controls
 anything in the home; its settings form changes only this add-on's

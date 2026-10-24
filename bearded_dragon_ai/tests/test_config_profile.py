@@ -52,6 +52,53 @@ class TestProfileConfig(unittest.TestCase):
         with self.assertRaises(ConfigError):
             load_with(3601)
 
+    def test_zones_json_syncs_classics_on_load(self):
+        import json
+        import tempfile
+
+        zones = [
+            {"id": "basking", "name": "Basking", "classic": "basking",
+             "shape": "poly",
+             "points": [[0.5, 0.1], [0.9, 0.05], [0.95, 0.4]]},
+            {"id": "c1", "name": "Rock", "classic": None,
+             "shape": "rect", "points": [[0.1, 0.1], [0.2, 0.2]]},
+        ]
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False
+        ) as fh:
+            json.dump({"zones_json": json.dumps(zones)}, fh)
+            path = fh.name
+        try:
+            cfg = load_config(path)
+        finally:
+            os.unlink(path)
+        self.assertEqual(cfg["basking_zone"], [0.5, 0.05, 0.95, 0.4])
+        self.assertEqual(cfg["hide_zone"], [])  # removed
+        self.assertEqual(cfg["feed_zone"], [])  # removed
+        self.assertEqual(
+            [z["name"] for z in json.loads(cfg["zones_json"])],
+            ["Basking", "Rock"])
+
+    def test_zones_json_empty_keeps_classic_defaults(self):
+        cfg = load_config("/nonexistent/options.json")
+        self.assertEqual(cfg["zones_json"], "")
+        self.assertEqual(cfg["basking_zone"], [0.55, 0.05, 0.95, 0.45])
+
+    def test_malformed_zones_json_rejected_on_load(self):
+        import json
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False
+        ) as fh:
+            json.dump({"zones_json": "[{oops"}, fh)
+            path = fh.name
+        try:
+            with self.assertRaises(ConfigError):
+                load_config(path)
+        finally:
+            os.unlink(path)
+
     def test_bad_camera_entity_rejected(self):
         import json
         import tempfile

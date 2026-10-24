@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.7.0 (2026-10-24)
+
+- Changed: the Zones section can now remove zones. Every
+  zone on the picture has a "Remove this zone" button —
+  removing the Basking, Hide or Feed zone unsets it (draw
+  it again any time to bring it back), and removing one of
+  your own marks deletes it. Before, a zone that was drawn
+  could never be taken off the screen.
+- Added: your own marks. "Add a mark" lets you name
+  anything in the enclosure — Rock, Log, Supply tub, Water
+  dish, whatever it actually is — and draw it, in its own
+  colour, alongside the three zones. There is no limit on
+  how many marks you can add. The Basking, Hide and Feed
+  zones are still the ones the app tracks time in; your
+  marks are labels on the picture, and the section says so.
+- Added: outline drawing. As well as dragging a rectangle,
+  you can now draw an outline: tap points around the thing
+  itself, then tap the first point again (or "Finish
+  outline") to close it — with Undo point and Cancel if a
+  tap lands wrong. Zones and marks are drawn on the
+  picture as filled outlines with their names, so what is
+  marked is plain to see.
+- Zones are now stored together (a new `zones_json`
+  setting holds every zone and mark); the Basking, Hide
+  and Feed values the app tracks time with are kept in
+  step with what you draw, and a calibration you already
+  have loads exactly as it was.
+
 ## 1.6.0 (2026-10-24)
 
 - Fixed: buttons on the page dying after the app restarts.

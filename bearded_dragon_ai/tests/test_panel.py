@@ -403,6 +403,8 @@ def form_values(fields, **overrides):
             values[field["key"]] = "0.5"
         elif kind == "zone":
             values[field["key"]] = "0.1,0.1,0.9,0.9"
+        elif kind == "zones_json":
+            values[field["key"]] = ""
         elif kind == "strlist":
             values[field["key"]] = "crash, camera_offline"
         elif kind == "log_level":
@@ -651,9 +653,10 @@ class TestPanelSettingsForm(PanelStateCase):
         groups, text = self._groups_from_page(body)
         self.assertEqual(groups, self.EXPECTED_GROUPS)
         flat = [key for _title, keys in groups for key in keys]
-        # The app has 33 options (amendment #3, v1.5.3: the
+        # The app has 34 options (amendment #3, v1.5.3: the
         # removed temperature_entity / humidity_entity exist
-        # nowhere — no Environment sensors menu). Since v1.5.4
+        # nowhere — no Environment sensors menu; v1.7.0 added
+        # zones_json as the 34th). Since v1.5.4
         # the settings menus group 32 of them exactly once;
         # model_path is the one exception BY DESIGN — it renders
         # exactly once across the page in the bottom Teach the
@@ -662,15 +665,18 @@ class TestPanelSettingsForm(PanelStateCase):
         # zone keys are also exceptions BY DESIGN: they render
         # NOWHERE in the settings menus — zones are drawn in
         # the Zones section, and no zone numbers are shown or
-        # typed here. The menus therefore group 29 keys.
-        self.assertEqual(len(OPTION_KINDS), 33)
+        # typed here. zones_json (v1.7.0) is the same: it is the
+        # Zones drawer's storage and renders nowhere in the
+        # menus. The menus therefore group 29 keys.
+        self.assertEqual(len(OPTION_KINDS), 34)
         self.assertEqual(len(flat), 29)
         self.assertEqual(len(set(flat)), 29, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
-                                 "hide_zone", "feed_zone"})
-        for zone_key in ("basking_zone", "hide_zone", "feed_zone"):
+                                 "hide_zone", "feed_zone", "zones_json"})
+        for zone_key in ("basking_zone", "hide_zone", "feed_zone",
+                         "zones_json"):
             self.assertNotIn(zone_key, flat)
         self.assertEqual(
             text.count('<select id="f_model_path" name="model_path">'), 1)
@@ -682,7 +688,7 @@ class TestPanelSettingsForm(PanelStateCase):
         }
         self.assertEqual(
             set(flat) | {"model_path", "basking_zone", "hide_zone",
-                         "feed_zone"}, panel_keys)
+                         "feed_zone", "zones_json"}, panel_keys)
         self.assertEqual(panel_keys, set(OPTION_KINDS))
 
     def test_removed_env_fields_never_in_page_or_status(self):
@@ -927,9 +933,9 @@ class TestPanelModelPicker(PanelStateCase):
 class TestPanelEnvOptionsRemoved(PanelStateCase):
     """Amendment #3 (v1.5.3): temperature_entity / humidity_entity
     were removed from the build entirely. The panel's field list
-    is the app's 33 options with no sign of them, and a real panel
+    is the app's 34 options with no sign of them, and a real panel
     save through the real SelfConfigWriter writes exactly those
-    33 keys — the removed ones are not written back."""
+    34 keys — the removed ones are not written back."""
 
     def setUp(self):
         super().setUp()
@@ -970,7 +976,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 33)
+        self.assertEqual(len(fields), 34)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -995,7 +1001,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
         written = options_calls[0]["options"]
         # The change went through…
         self.assertEqual(written["scan_interval"], 25)
-        # …and the written set is exactly the app's 33 options.
+        # …and the written set is exactly the app's 34 options.
         self.assertEqual(set(written), set(OPTION_KINDS))
         self.assertNotIn("temperature_entity", written)
         self.assertNotIn("humidity_entity", written)
@@ -1331,14 +1337,17 @@ class TestPanelAskSpot(PanelStateCase):
 
 
 class TestPanelZonesSaves(PanelStateCase):
-    """The Zones drawer form (v1.6.0): a third scoped form on
-    the SAME POST /settings endpoint (_form=zones, only the
-    three zone keys). Pinned end-to-end through the real
+    """The Zones drawer form (v1.6.0; Zones v2 in v1.7.0): a
+    third scoped form on the SAME POST /settings endpoint
+    (_form=zones). Since v1.7.0 it carries only zones_json,
+    and the writer keeps the three classic options in sync
+    with it; the v1.6.0 classic-keys shape still parses for
+    compatibility. Pinned end-to-end through the real
     SelfConfigWriter in both directions: a zones save changes
-    exactly the three zones and preserves everything else
-    (model_path included); a settings save that carries no
-    zone keys preserves the zones instead of fabricating
-    values for them."""
+    exactly the zones (zones_json + the synced classics) and
+    preserves everything else (model_path included); a
+    settings save that carries no zone keys and no zones_json
+    preserves the zones instead of fabricating values."""
 
     MODEL = "/share/animal_detector/bearded_dragon.onnx"
 
@@ -1450,9 +1459,10 @@ class TestPanelZonesSaves(PanelStateCase):
         # The v1.6.0 settings form submits neither model_path
         # (disabled chooser field lives in the Teach spot) nor
         # the zone keys (disabled numeric views; the Zones
-        # drawer owns them now).
+        # drawer owns them now) nor zones_json (v1.7.0 — the
+        # drawer's storage, fenced the same way).
         for key in ("model_path", "basking_zone", "hide_zone",
-                    "feed_zone"):
+                    "feed_zone", "zones_json"):
             del values[key]
         code, body = self.post(values)
         self.assertEqual(code, 200)
@@ -1462,6 +1472,7 @@ class TestPanelZonesSaves(PanelStateCase):
         self.assertEqual(written["basking_zone"], [0.55, 0.05, 0.95, 0.45])
         self.assertEqual(written["hide_zone"], [0.02, 0.55, 0.30, 0.95])
         self.assertEqual(written["feed_zone"], [0.40, 0.60, 0.60, 0.95])
+        self.assertEqual(written["zones_json"], "")
         self.assertEqual(written["model_path"], self.MODEL)
 
     def test_preexisting_zone_config_survives_and_reaches_drawer(self):
@@ -1486,6 +1497,19 @@ class TestPanelZonesSaves(PanelStateCase):
         shown = state.status()["settings"]
         for key, value in custom.items():
             self.assertEqual(shown[key], value)  # the drawer reads these
+        # The seeded drawer state (v1.7.0): with zones_json
+        # empty, the status zone list IS the calibration, as
+        # three rects with the classic names.
+        seeded = state.status()["zones"]
+        self.assertEqual(
+            [(z["classic"], z["name"], z["shape"], z["points"])
+             for z in seeded],
+            [("basking", "Basking", "rect",
+              [[0.11, 0.12], [0.44, 0.40]]),
+             ("hide", "Hide", "rect",
+              [[0.05, 0.50], [0.25, 0.90]]),
+             ("feed", "Feed", "rect",
+              [[0.50, 0.55], [0.70, 0.90]])])
         # A settings save carrying no zone keys keeps them…
         values = form_values(
             settings_fields(), token=self.state.form_token,
@@ -1493,7 +1517,7 @@ class TestPanelZonesSaves(PanelStateCase):
             camera_entity="camera.terrarium", notify_service="",
             activity_gap_seconds="300")
         for key in ("model_path", "basking_zone", "hide_zone",
-                    "feed_zone"):
+                    "feed_zone", "zones_json"):
             del values[key]
         code, body = self.post(values)
         self.assertEqual(code, 200)
@@ -1533,12 +1557,346 @@ class TestPanelZonesSaves(PanelStateCase):
                 # disabled views now — they cannot submit.
                 'data-zone-field="1"',
                 "Draw these in the Zones section",
+                # Zones v2 (v1.7.0): delete, custom marks,
+                # outline drawing, visible filled outlines,
+                # and the honest tracker hint.
+                "Remove this zone",
+                "Add a mark",
+                "data-addclassic",
+                "Rectangle", "Outline",
+                "Finish outline", "Undo point", "Cancel drawing",
+                "closeOutline", "undoOutlinePoint", "removeZone",
+                "addCustomMark", "validateZoneName",
+                "tracks time in",
+                "labels on the picture",
+                "<polygon",
+                "zones_json",
+                'data-zones-json-field="1"',
                 ):
             self.assertIn(marker, text)
         # The Zones section is its own section, after Teach.
         self.assertLess(
             text.index("<h2>Teach the AI</h2>"),
             text.index("<h2>Zones</h2>"))
+
+
+
+class TestPanelZonesV2(PanelStateCase):
+    """Zones v2 (v1.7.0): the zones save carries ONLY
+    zones_json; the writer keeps the three classic options in
+    sync (bounding rect per classic, [] when a classic is
+    removed) so the activity tracker reads the same
+    rectangles as always. Custom marks ride along as labels;
+    name/shape validation refuses bad lists before any
+    write; the status zone list seeds from the classics when
+    zones_json is empty and falls back to that seed — never
+    a crash — when a saved zones_json is malformed."""
+
+    MODEL = "/share/animal_detector/bearded_dragon.onnx"
+    BASK = {"id": "basking", "name": "Basking", "classic": "basking",
+            "shape": "rect", "points": [[0.55, 0.05], [0.95, 0.45]]}
+    HIDE = {"id": "hide", "name": "Hide", "classic": "hide",
+            "shape": "rect", "points": [[0.02, 0.55], [0.30, 0.95]]}
+    FEED = {"id": "feed", "name": "Feed", "classic": "feed",
+            "shape": "rect", "points": [[0.40, 0.60], [0.60, 0.95]]}
+    ROCK = {"id": "custom-rock", "name": "Rock", "classic": None,
+            "shape": "poly",
+            "points": [[0.10, 0.10], [0.30, 0.10], [0.20, 0.30]]}
+
+    def setUp(self):
+        super().setUp()
+        from config import DEFAULTS
+        import main as worker_main
+
+        self.current = dict(DEFAULTS)
+        self.current.update({
+            "camera_entity": "camera.terrarium",
+            "scan_interval": 10,
+            "model_path": self.MODEL,
+            "activity_enabled": True,
+        })
+        self.calls = []
+        self.writer = SelfConfigWriter(
+            self.current, transport=self._transport)
+        self.state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings=worker_main.panel_settings(self.current),
+            settings_fields=settings_fields(),
+            on_save=self.writer.save)
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def _transport(self, method, path, payload):
+        self.calls.append((method, path, payload))
+        return 200, b"{}"
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def post_zones(self, zones):
+        return self.fetch(
+            "/settings", method="POST",
+            data=urllib.parse.urlencode({
+                "token": self.state.form_token,
+                "_form": "zones",
+                "zones_json": json.dumps(zones),
+            }).encode("utf-8"))
+
+    def post_settings(self, values):
+        return self.fetch(
+            "/settings", method="POST",
+            data=urllib.parse.urlencode(values).encode("utf-8"))
+
+    def written_options(self):
+        calls = [payload for _m, path, payload in self.calls
+                 if path.endswith("/options")]
+        self.assertEqual(len(calls), 1)
+        return calls[0]["options"]
+
+    # -- sync: classics follow zones_json ---------------------
+
+    def test_zones_json_save_syncs_classics_and_preserves_rest(self):
+        code, body = self.post_zones([self.BASK, self.HIDE, self.FEED])
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        written = self.written_options()
+        self.assertEqual(written["basking_zone"], [0.55, 0.05, 0.95, 0.45])
+        self.assertEqual(written["hide_zone"], [0.02, 0.55, 0.30, 0.95])
+        self.assertEqual(written["feed_zone"], [0.40, 0.60, 0.60, 0.95])
+        saved = json.loads(written["zones_json"])
+        self.assertEqual([z["name"] for z in saved],
+                         ["Basking", "Hide", "Feed"])
+        self.assertEqual(written["model_path"], self.MODEL)
+        self.assertEqual(written["camera_entity"], "camera.terrarium")
+        self.assertTrue(written["activity_enabled"])
+        self.assertEqual(set(written), set(OPTION_KINDS))
+        self.assertEqual(len(OPTION_KINDS), 34)
+
+    def test_polygon_classic_syncs_its_bounding_rect(self):
+        bask_poly = {"id": "basking", "name": "Basking",
+                     "classic": "basking", "shape": "poly",
+                     "points": [[0.50, 0.10], [0.90, 0.05],
+                                [0.95, 0.40], [0.60, 0.45]]}
+        code, _body = self.post_zones([bask_poly, self.HIDE, self.FEED])
+        self.assertEqual(code, 200)
+        written = self.written_options()
+        self.assertEqual(written["basking_zone"], [0.50, 0.05, 0.95, 0.45])
+        saved = json.loads(written["zones_json"])
+        self.assertEqual(saved[0]["shape"], "poly")
+        self.assertEqual(len(saved[0]["points"]), 4)
+
+    # -- delete ------------------------------------------------
+
+    def test_delete_classic_zone_writes_empty_list(self):
+        # The owner's complaint: "I can't get rid of the
+        # hiding." A zones list without Hide saves with
+        # hide_zone [] — removed, not defaulted back.
+        code, _body = self.post_zones([self.BASK, self.FEED])
+        self.assertEqual(code, 200)
+        written = self.written_options()
+        self.assertEqual(written["hide_zone"], [])
+        self.assertEqual(written["basking_zone"], [0.55, 0.05, 0.95, 0.45])
+        self.assertEqual(
+            [z["classic"] for z in json.loads(written["zones_json"])],
+            ["basking", "feed"])
+
+    def test_removed_classic_can_be_readded_by_drawing_again(self):
+        code, _body = self.post_zones([self.BASK, self.FEED])
+        self.assertEqual(code, 200)
+        self.assertEqual(self.written_options()["hide_zone"], [])
+        self.calls.clear()
+        code, _body = self.post_zones([self.BASK, self.HIDE, self.FEED])
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            self.written_options()["hide_zone"], [0.02, 0.55, 0.30, 0.95])
+
+    def test_delete_custom_mark(self):
+        code, _body = self.post_zones(
+            [self.BASK, self.HIDE, self.FEED, self.ROCK])
+        self.assertEqual(code, 200)
+        self.calls.clear()
+        code, _body = self.post_zones([self.BASK, self.HIDE, self.FEED])
+        self.assertEqual(code, 200)
+        written = self.written_options()
+        self.assertEqual(
+            [z["name"] for z in json.loads(written["zones_json"])],
+            ["Basking", "Hide", "Feed"])
+        self.assertEqual(written["hide_zone"], [0.02, 0.55, 0.30, 0.95])
+
+    def test_delete_everything_writes_empty_list_and_no_zones(self):
+        code, _body = self.post_zones([])
+        self.assertEqual(code, 200)
+        written = self.written_options()
+        self.assertEqual(written["zones_json"], "[]")
+        self.assertEqual(written["basking_zone"], [])
+        self.assertEqual(written["hide_zone"], [])
+        self.assertEqual(written["feed_zone"], [])
+
+    # -- custom marks + name validation -------------------------
+
+    def test_add_custom_mark_keeps_classics_untouched(self):
+        code, _body = self.post_zones(
+            [self.BASK, self.HIDE, self.FEED, self.ROCK])
+        self.assertEqual(code, 200)
+        written = self.written_options()
+        saved = json.loads(written["zones_json"])
+        self.assertEqual(saved[-1]["name"], "Rock")
+        self.assertIsNone(saved[-1]["classic"])
+        self.assertEqual(saved[-1]["shape"], "poly")
+        self.assertEqual(written["basking_zone"], [0.55, 0.05, 0.95, 0.45])
+
+    def test_add_custom_bad_names_refused_and_write_nothing(self):
+        for zones in (
+                # empty name
+                [dict(self.ROCK, name="  ")],
+                # too long
+                [dict(self.ROCK, name="x" * 41)],
+                # duplicate of a classic, case-insensitive
+                [self.BASK, dict(self.ROCK, name="basking")],
+                # duplicate customs, case-insensitive
+                [self.ROCK, dict(self.ROCK, id="custom-rock-2",
+                                 name="ROCK")],
+                ):
+            code, _body = self.post_zones(zones)
+            self.assertEqual(code, 400, zones)
+        self.assertEqual(self.calls, [])
+
+    def test_outline_needs_at_least_three_points(self):
+        bad = dict(self.ROCK, points=[[0.1, 0.1], [0.3, 0.3]])
+        code, _body = self.post_zones([bad])
+        self.assertEqual(code, 400)
+        self.assertEqual(self.calls, [])
+
+    def test_malformed_zones_json_refused_and_writes_nothing(self):
+        for raw in ("not json", "{}", '[{"id": 1}]',
+                    '[{"id":"a","name":"A","classic":null,'
+                    '"shape":"rect","points":[[2,0],[0.5,0.5]]}]',
+                    '[{"id":"a","name":"A","classic":"attic",'
+                    '"shape":"rect","points":[[0,0],[0.5,0.5]]}]',
+                    '[{"id":"a","name":"A","classic":null,'
+                    '"shape":"rect","points":[[0.4,0.4],[0.405,0.9]]}]',
+                    ):
+            code, _body = self.fetch(
+                "/settings", method="POST",
+                data=urllib.parse.urlencode({
+                    "token": self.state.form_token,
+                    "_form": "zones", "zones_json": raw,
+                }).encode("utf-8"))
+            self.assertEqual(code, 400, raw)
+        self.assertEqual(self.calls, [])
+
+    def test_zones_save_without_token_is_403(self):
+        code, _body = self.fetch(
+            "/settings", method="POST",
+            data=urllib.parse.urlencode({
+                "_form": "zones", "zones_json": "[]",
+            }).encode("utf-8"))
+        self.assertEqual(code, 403)
+        self.assertEqual(self.calls, [])
+
+    # -- fences, both directions --------------------------------
+
+    def test_settings_save_preserves_zones_json_and_classics(self):
+        zones = [self.BASK, self.HIDE, self.FEED, self.ROCK]
+        self.writer._current["zones_json"] = json.dumps(zones)
+        values = form_values(
+            settings_fields(), token=self.state.form_token,
+            _form="settings", scan_interval="25",
+            camera_entity="camera.terrarium", notify_service="",
+            activity_gap_seconds="300")
+        for key in ("model_path", "basking_zone", "hide_zone",
+                    "feed_zone", "zones_json"):
+            del values[key]
+        code, body = self.post_settings(values)
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        written = self.written_options()
+        self.assertEqual(json.loads(written["zones_json"]), zones)
+        self.assertEqual(written["basking_zone"], [0.55, 0.05, 0.95, 0.45])
+        self.assertEqual(written["hide_zone"], [0.02, 0.55, 0.30, 0.95])
+
+    # -- status: seed, parse, fallback ---------------------------
+
+    def test_status_zones_seed_from_classics_when_json_empty(self):
+        zones = self.state.status()["zones"]
+        self.assertEqual(
+            [(z["classic"], z["shape"], z["points"]) for z in zones],
+            [("basking", "rect", [[0.55, 0.05], [0.95, 0.45]]),
+             ("hide", "rect", [[0.02, 0.55], [0.30, 0.95]]),
+             ("feed", "rect", [[0.40, 0.60], [0.60, 0.95]])])
+
+    def test_status_zones_come_from_zones_json_when_set(self):
+        import main as worker_main
+
+        current = dict(self.current)
+        current["zones_json"] = json.dumps([self.BASK, self.ROCK])
+        current["hide_zone"] = []
+        state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings=worker_main.panel_settings(current),
+            settings_fields=settings_fields(),
+            on_save=self.writer.save)
+        zones = state.status()["zones"]
+        self.assertEqual([z["name"] for z in zones], ["Basking", "Rock"])
+        self.assertEqual(zones[1]["shape"], "poly")
+
+    def test_status_zones_empty_list_means_no_zones(self):
+        import main as worker_main
+
+        current = dict(self.current)
+        current["zones_json"] = "[]"
+        current["basking_zone"] = []
+        current["hide_zone"] = []
+        current["feed_zone"] = []
+        state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings=worker_main.panel_settings(current),
+            settings_fields=settings_fields(),
+            on_save=self.writer.save)
+        self.assertEqual(state.status()["zones"], [])
+
+    def test_status_malformed_zones_json_falls_back_to_seed(self):
+        import main as worker_main
+
+        current = dict(self.current)
+        current["zones_json"] = "{broken json"
+        state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings=worker_main.panel_settings(current),
+            settings_fields=settings_fields(),
+            on_save=self.writer.save)
+        with self.assertLogs("animal_detector.panel", level="WARNING"):
+            zones = state.status()["zones"]  # never raises
+        self.assertEqual(
+            [z["classic"] for z in zones], ["basking", "hide", "feed"])
+
+    # -- page: outline drawing is JS-level ------------------------
+
+    def test_page_outline_controls_and_close_logic(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        for marker in (
+                "Finish outline",
+                "Undo point",
+                "Cancel drawing",
+                "Tap the first point again to close the outline",
+                "zonesDraft.points.length < 3",
+                "at least 3 points",
+                "undoOutlinePoint",
+                "closeOutline",
+                "stroke-dasharray",
+                "<polygon",
+                ):
+            self.assertIn(marker, text)
 
 
 class TestPanelTeachLive(PanelStateCase):

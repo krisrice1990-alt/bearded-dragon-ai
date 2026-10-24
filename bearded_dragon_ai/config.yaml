@@ -6,7 +6,7 @@ description: >-
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
   any switching. Local only, no cloud, no subscriptions.
-version: "1.6.0"
+version: "1.7.0"
 slug: bearded_dragon_ai
 init: false
 arch:
@@ -36,6 +36,7 @@ options:
   basking_zone: [0.55, 0.05, 0.95, 0.45]
   hide_zone: [0.02, 0.55, 0.3, 0.95]
   feed_zone: [0.40, 0.60, 0.60, 0.95]
+  zones_json: ""
   basking_settle_seconds: 120
   moving_motion_threshold: 0.02
   hide_timeout_minutes: 30
@@ -73,6 +74,7 @@ schema:
   basking_zone: [float]
   hide_zone: [float]
   feed_zone: [float]
+  zones_json: str
   basking_settle_seconds: int(10,1800)
   moving_motion_threshold: float(0.001,0.5)
   hide_timeout_minutes: int(5,480)
