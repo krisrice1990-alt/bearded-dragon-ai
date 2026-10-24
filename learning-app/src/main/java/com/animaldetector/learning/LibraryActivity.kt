@@ -98,9 +98,11 @@ class LibraryActivity : Activity() {
                     if (bmp != null) setImageBitmap(bmp)
                 }
                 row.addView(thumb)
+                val askBadge = if (AskLogic.shouldAsk(rec.aiPrediction, rec.verification))
+                    "\n❓ Detector has a verdict — tap to answer" else ""
                 val summary = text(
                     "${rec.confirmedLabel} · ${rec.behaviourTag ?: "no behaviour"}\n" +
-                        "${rec.capturedAt} · ${rec.verification} · sync: ${rec.syncState}",
+                        "${rec.capturedAt} · ${rec.verification} · sync: ${rec.syncState}" + askBadge,
                     14f
                 ).apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
                 row.addView(summary)
