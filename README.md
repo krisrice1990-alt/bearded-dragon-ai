@@ -55,12 +55,20 @@ control edits this add-on's own settings (below). It shows:
   box when it nearly saw him but isn't sure enough to count
   it, and no box when it sees nothing. A box is only ever
   drawn on the picture it was worked out from.
-- Optional live video: paste an RTSP stream URL from your camera
-  app into the `live_stream_url` option (stored masked) and the
-  frame view becomes smooth live video. Leave it blank to keep
-  the frame view. The stream is used only for this view —
-  detection is unchanged — and live video is not available on
-  armv7, where the frame view is used instead.
+- Live video, no address to type: the live view uses the camera
+  the app already watches through Home Assistant, over the same
+  authenticated access the app already uses to fetch its check
+  pictures, so it just works out of the box. The stream runs
+  only while someone is viewing the page. If the camera's
+  stream doesn't answer, the page falls back to the newest
+  check pictures and labels them "Snapshots" instead of faking
+  a feed. For a smoother picture there is an advanced override:
+  paste an RTSP stream URL from your camera app into the
+  `live_stream_url` option (stored masked) and that stream is
+  used instead. Either stream is used only for this view —
+  detection is unchanged — and the RTSP override is not
+  available on armv7, where the through-Home-Assistant view
+  and the frame view are used instead.
 - Presence for each class, with confidence and last-seen time.
 - An Events list: each appearance and disappearance, with the
   snapshot saved at the moment of the change.
@@ -97,14 +105,30 @@ control edits this add-on's own settings (below). It shows:
   Spike?": answer Yes, No, or "He's there — draw the box",
   which freezes the frame and lets you drag a rectangle
   around the animal. Pictures the AI was unsure about earlier
-  wait in a review strip ("Still to answer") under the live
-  card, and the latest snapshot can be asked about too.
-  Every answer is filed with its picture under
+  wait in a teach list under the live card — every waiting
+  picture in one list, newest first, with its time and what
+  the app thought (its AI score, or "from motion" when the
+  AI is off); tap a row to answer about that picture, and
+  the answered row leaves the list. Any snapshot in the
+  gallery can be taught from too, with its own "Teach"
+  button (the lesson is a copy — the snapshot stays). Under
+  the list, a read-only "Lessons you've given" list shows
+  the lessons already filed, newest first. Every answer is filed with its picture under
   `/share/animal_detector/feedback/` as a lesson for the next
   training — boxed answers with a YOLO label file holding
   the box, "No" answers with an empty label file, so both
   are training-ready. Answers never change the running
   detector.
+- A "Copy full report" button under the System tiles: one tap
+  copies a plain-text report of the whole app — detector and
+  model fingerprint (SHA-256 of the model file on disk, checked
+  against the pinned download), camera, presence and today's
+  activity, zones, counts, all non-secret settings, PC health,
+  MQTT configuration, and the problems the app knows about
+  (including crash report names, never their contents) — so you
+  can paste it to your AI for a check, since the AI cannot see
+  this panel. Password-type settings print "set" / "not set"
+  only, never their values.
 - A Zones section (also its own section, not part of
   Settings): the basking, hide and feed zones drawn as
   filled, labelled outlines on a frozen live frame — or the

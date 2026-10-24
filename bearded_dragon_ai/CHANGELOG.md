@@ -1,5 +1,76 @@
 # Changelog
 
+## 1.9.0 (2026-10-24)
+
+- Added: Teach from the list: every waiting picture in one
+  list — tap one, answer, next. The pictures the AI was
+  unsure about are no longer just a thumbnail strip: in
+  the Teach the AI section they are now a full list, newest
+  first, each row with a bigger thumbnail, the time, and
+  what the app thought — how sure the AI was, or "from
+  motion" when the AI isn't on and movement set the picture
+  aside. The list's count is the same "Frames to label"
+  count shown in System (one count, one source). Tap a row
+  and the same "Is this Spike?" ask opens on that picture
+  with all three answers (Yes / No / draw the box); the
+  answered row leaves the list and the counts update, no
+  page reload. When nothing is waiting, the list says so.
+- Added: teach from any snapshot. Every picture in the
+  Snapshots gallery now has a "Teach" button that opens
+  the same ask on that snapshot — before, only the latest
+  snapshot could be asked about. The lesson is filed as a
+  copy, marked in the lesson record as coming from that
+  snapshot; the snapshot itself stays in the gallery.
+- Added: "Lessons you've given" — a read-only list under
+  the teach list showing the lessons you have already
+  filed, newest first: the picture, your answer (Yes / No /
+  Boxed), and when you gave it. When there are more than
+  the latest 20 it says "Showing latest 20 of N lessons".
+  There is no undo in this version — the list is there so
+  you can see what you have taught. Answers are still
+  training data only and never change the running
+  detector, and the page's writes are unchanged: lessons
+  still file through the same answer path as before.
+- Added: "Copy full report" — a button under the System
+  tiles that copies a plain-text report of the whole app
+  (detector + model SHA-256 from disk, camera,
+  presence/activity, zones, counts, all non-secret
+  settings, PC health, MQTT, problems including crash
+  report names) so you can paste it to your AI for a
+  check. Passwords print "set" / "not set" only, never
+  their values; nothing is posted anywhere.
+
+## 1.8.0 (2026-10-24)
+
+- Changed: Live view just works — no address to type; the
+  app uses the camera it already watches through Home
+  Assistant. Before, the panel's live video only worked if
+  you pasted your camera's stream address into a setting.
+  Now the live picture on the main page and in the Teach
+  the AI spot comes through Home Assistant from the camera
+  the app already checks, using the same sign-in the app
+  already uses to fetch its check pictures — nothing new
+  to set up, no new password, nothing new opened up. The
+  stream only runs while someone is looking at the page;
+  it isn't held open all day for nobody. If the camera's
+  stream doesn't answer, the page doesn't fake a feed and
+  doesn't go black: it shows the newest check pictures
+  instead and says so ("Snapshots — the camera's stream
+  didn't answer, showing the newest pictures instead"),
+  and it offers the live stream again after a short wait
+  in case the camera comes back. The detection box from
+  1.7.1 is drawn on this live picture exactly as before —
+  solid when the AI is sure, dashed when it's only maybe,
+  with the "from the … check" note — and freezing a frame
+  to teach from, or to draw zones on, uses the live
+  stream's newest frame while it's running and the newest
+  snapshot when it isn't, and the page keeps saying which.
+- Changed: the `live_stream_url` setting is now optional —
+  an advanced override for a smoother picture only. If you
+  do set a stream address there, it is used instead, as
+  before; leave it blank (most people should) and the live
+  view works through Home Assistant as above.
+
 ## 1.7.1 (2026-10-24)
 
 - Added: show the detection. When the AI spots your

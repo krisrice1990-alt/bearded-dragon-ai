@@ -42,10 +42,28 @@ module exists, in the narrowest shape that delivers it:
   handed a PanelState (plain data the worker updates each cycle)
   and nothing else: no API client, no publisher, no config object.
   An HTTP request cannot reach any other behaviour in the add-on.
-- Optional live view. When the owner configures an RTSP stream URL,
-  a frame grabber (app/liveview.py) attaches to the state and
-  /live.mjpg serves its newest frames as an MJPEG stream. Still
-  view-only: detection never uses that stream.
+- Optional live view. Since v1.8.0 the live view needs NO stream
+  address: the default source is the camera the app already
+  watches through Home Assistant — its MJPEG stream, opened
+  through the app's existing authenticated Home Assistant access
+  (app/hastream.py) and proxied to the browser by /live.mjpg
+  inside this Ingress-only server. That source is viewer-gated
+  (the upstream stream runs only while a viewer is watching;
+  concurrent viewers share one connection) and failure-honest:
+  when the camera's stream does not answer, status() reports
+  live_mode "snapshots" and the page falls back to the newest
+  scan pictures and says so. When the owner configures an RTSP
+  stream URL (now an optional advanced override, for a smoother
+  picture), the frame grabber (app/liveview.py) attaches instead
+  and /live.mjpg serves its newest frames exactly as before —
+  the RTSP source takes precedence whenever it is set. Still
+  view-only: detection never uses either stream. status()
+  carries live_source ("ha" / "rtsp" / None) and live_mode
+  ("live" / "snapshots" / "none") so the page can label which
+  picture it is showing; the v1.7.1 detection overlay (solid /
+  dashed-maybe / nothing, frame-paired, with the "from the
+  <time> check" caption on stream surfaces) rides both sources
+  unchanged.
 - PC health + settings (v1.5.2). status() also carries best-effort
   host stats from app/sysstats.py (CPU, temperature, memory, load,
   GPU where the host exposes it — None renders as "not available",
@@ -100,11 +118,7 @@ module exists, in the narrowest shape that delivers it:
   (the worker hands the panel that candidate — box, label,
   confidence — through PanelState each cycle, the same way
   it hands presence; no candidate, no box and no question —
-  nothing is faked). The unanswered uncertain stills are a
-  review strip under the live card (thumbnails + count);
-  tapping one focuses the same ask on that photo, and the
-  latest snapshot can be asked about too ("Ask about this
-  picture"). Still pictures are served at /uncertain/<name>
+  nothing is faked). Still pictures are served at /uncertain/<name>
   (and snapshots at /snapshots/<name>) under the same
   traversal discipline (basename only, resolved inside the
   dir, 404 otherwise). Answers post to POST /answer under
@@ -115,6 +129,54 @@ module exists, in the narrowest shape that delivers it:
   the page never fakes a question. The card is rebuilt only
   when what it shows changes, so the 3-second refresh
   cannot yank a picture mid-answer.
+- Teach list (v1.9.0). The unanswered uncertain stills are a
+  full LIST inside the Teach the AI section (replacing the
+  v1.6.0 review strip — subsumed, not duplicated): every
+  waiting picture, newest first, one row per picture with a
+  comfortably sized thumbnail, its time, and what the app
+  thought — the AI confidence when the AI is on (the same
+  honest caption rule as the ask card, v1.5.5), the "from
+  motion" label when it is not. The list count and the
+  System tile's "Frames to label" count are the SAME number
+  from the SAME source (status() derives both from
+  ask_status()'s awaiting count). Tapping a row focuses the
+  EXISTING ask on that picture (all three answers, the same
+  POST /answer filing — no second verdict path); answering
+  removes the row and refreshes the counts on the next tick
+  without a page reload, under the same rebuild-only-on-
+  change discipline as the ask card, so a picture is never
+  yanked mid-answer. When nothing waits, the list says so
+  plainly. ANY snapshot in the panel's Snapshots gallery can
+  be taught from too (v1.9.0, generalising the v1.6.0
+  latest-snapshot ask): each snapshot carries a "Teach"
+  button that focuses the same ask on that snapshot; the
+  lesson is filed as a COPY through the same /answer path
+  (source "snapshot", so verdicts.jsonl's source_frame marks
+  it) and the snapshot itself stays in the gallery.
+- Lessons list (v1.9.0). Under the teach list, a read-only
+  "Lessons you've given" list: the newest lessons from
+  app/feedback.py's list_lessons (verdicts.jsonl + the filed
+  pictures), newest first, capped at feedback.LESSONS_CAP
+  with a "Showing latest N of X lessons" line when there
+  are more. Each row: the filed picture's thumbnail (served
+  at /lessons/<verdict>/<name> under the same membership
+  discipline — the name must be a lesson the store reports),
+  the verdict in plain words (Yes / No / Boxed), and when it
+  was given. Display only: there is NO undo and no new
+  write of any kind — the write count is unchanged. When no
+  lessons exist yet, the list says so plainly.
+- Full app report (v1.9.0). A "Copy full report" button
+  under the System tiles fetches GET /api/report — a read
+  like /api/status on the same Ingress-authenticated
+  channel — and copies the plain-text whole-app report
+  (PanelState.full_report: detector + model SHA-256 from
+  disk, camera, presence/activity, zones, counts, all
+  non-secret settings, PC health, MQTT configuration, and
+  the problems the app knows about) to the clipboard, so
+  the owner can paste it to his AI for a check. Nothing
+  is posted anywhere; password-kind settings print "set" /
+  "not set" only, the form token is never included, and a
+  section the panel cannot fill says so.
 - Draw the box (v1.6.0). The ask's third answer — "He's
   there — draw the box" — opens a draw mode on a STILL:
   for a live question the current live frame is frozen
@@ -204,6 +266,7 @@ on a background thread alongside the scan loop.
 from __future__ import annotations
 
 import glob
+import hashlib
 import hmac
 import json
 import logging
@@ -219,6 +282,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import feedback
 from config import ConfigError, parse_zones_json, seed_zones_from_classics
+from model_download import EXPECTED_SHA256
 from sysstats import SysStats
 
 log = logging.getLogger("animal_detector.panel")
@@ -230,6 +294,48 @@ _SNAP_NAME = re.compile(
 #: ONNX models and NCNN param files. The .ncnn.bin half is never
 #: offered on its own — it is not a selectable model by itself.
 _MODEL_SUFFIXES = (".onnx", ".ncnn.param")
+
+
+#: Full app report (v1.9.0). Settings whose values are secrets:
+#: the report prints "set" / "not set" for these, never the
+#: value — the same two keys app/main.py masks before the panel
+#: ever sees them (PANEL_SECRET_KEYS there); the report re-masks
+#: in depth, and any other key whose name smells like a secret
+#: (password / token / secret) gets the same treatment.
+_REPORT_SECRET_KEYS = ("mqtt_password", "live_stream_url")
+
+
+def _sha256_file(path: str) -> str | None:
+    """SHA-256 of one file, or None when it cannot be read.
+
+    The report fingerprints the configured model file from disk
+    rather than trusting a stored hash — a file that is absent
+    or unreadable is "unavailable", never an invented hash."""
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _crash_report_names(directory: str | None) -> list[str] | None:
+    """Names of crash reports in ``directory``.
+
+    Names only — the report never reads a crash file's
+    contents. None when no folder was given or it cannot
+    be listed."""
+    if not directory:
+        return None
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return None
+    return [name for name in names
+            if name.startswith("crash_")
+            and (name.endswith(".log") or name.endswith(".reported"))]
 
 
 def _scan_model_files(root: str | None) -> list[dict]:
@@ -498,14 +604,29 @@ _PAGE_HTML = r"""
         font-weight: 600; background: rgba(10,16,12,.72);
         color: var(--ink); backdrop-filter: blur(6px); }
   .striplabel { font-size: 13px; color: var(--dim); margin: 14px 0 6px; }
-  .strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 8px; }
-  .strip img { width: 96px; height: 64px; object-fit: cover;
-        border-radius: 10px; border: 2px solid var(--line);
-        cursor: pointer; flex: none; }
-  .strip img.focused { border-color: var(--mint); }
-  .snapask { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
-  .snapask img { width: 96px; height: 64px; object-fit: cover;
-        border-radius: 10px; border: 1px solid var(--line); }
+  .teachlist { margin-top: 6px; }
+  .teachrow { display: flex; align-items: center; gap: 12px;
+        padding: 8px 6px; border-bottom: 1px solid #1d2a21;
+        cursor: pointer; border-radius: 10px; }
+  .teachrow:last-child { border-bottom: none; }
+  .teachrow:hover { background: rgba(255,255,255,.03); }
+  .teachrow img { width: 120px; height: 80px; object-fit: cover;
+        border-radius: 10px; border: 2px solid var(--line); flex: none; }
+  .teachrow.focused img { border-color: var(--mint); }
+  .teachrow .twhen { font-size: 14px; font-weight: 600; }
+  .teachrow .twhat { color: var(--dim); font-size: 12.5px; margin-top: 3px; }
+  .lessonrow { display: flex; align-items: center; gap: 12px;
+        padding: 8px 6px; border-bottom: 1px solid #1d2a21; }
+  .lessonrow:last-child { border-bottom: none; }
+  .lessonrow img { width: 96px; height: 64px; object-fit: cover;
+        border-radius: 10px; border: 1px solid var(--line); flex: none; }
+  .lessonrow .lverdict { font-size: 14.5px; font-weight: 700; }
+  .lessonrow .lwhen { color: var(--dim); font-size: 12.5px; margin-top: 2px; }
+  .snap .teachbtn { margin-top: 6px; padding: 6px 14px;
+        border-radius: 999px; cursor: pointer;
+        border: 1px solid #2b4636; background: #1d2f24;
+        color: var(--mint); font-weight: 700; font-size: 12.5px;
+        font-family: inherit; }
   .drawwrap { position: relative; border-radius: 12px; overflow: hidden;
         border: 1px solid var(--line); background: #000;
         touch-action: none; }
@@ -592,6 +713,7 @@ _PAGE_HTML = r"""
 
   <h2>System</h2>
   <div class="tiles" id="system"></div>
+  <div class="reportrow"><button id="copyreport" type="button" class="savebtn">Copy full report</button><span class="sub" id="reportmsg"></span></div>
 
   <h2>Settings</h2>
   <div class="panelbox">
@@ -603,7 +725,8 @@ _PAGE_HTML = r"""
   <div class="panelbox">
     <div id="teachlive"></div>
     <div class="askspot" id="askspot"></div>
-    <div id="reviewstrip"></div>
+    <div id="teachlist"></div>
+    <div id="lessons"></div>
     <div id="teach"><span class="sub">…</span></div>
   </div>
 
@@ -654,7 +777,8 @@ function setHero(s){
   $("chipcam").textContent = s.camera_entity;
   let img = hero.querySelector("img");
   if (s.live){
-    $("chipmode").textContent = "● LIVE";
+    $("chipmode").textContent = s.live_source === "ha"
+      ? "● LIVE · Home Assistant" : "● LIVE";
     if (!img || img.dataset.kind !== "live"){
       hero.querySelectorAll("img").forEach(i => i.remove());
       img = document.createElement("img");
@@ -664,7 +788,8 @@ function setHero(s){
     }
     return;
   }
-  $("chipmode").textContent = "Latest frame";
+  $("chipmode").textContent = s.live_mode === "snapshots"
+    ? "Snapshots" : "Latest frame";
   if (img && img.dataset.kind === "live"){ img.remove(); img = null; }
   if (!s.has_frame) return;
   const nf = $("noframe"); if (nf) nf.style.display = "none";
@@ -757,8 +882,12 @@ function render(s){
   else { cam.innerHTML = '<span class="dot"></span>Camera OK'; cam.className = "badge"; }
   $("modetext").textContent = (s.mode === "model" ? "AI model" : "Motion only") +
     " · " + s.camera_entity;
-  $("frameat").textContent = s.live ? "" :
-    (s.frame_at ? "Frame " + ageText(s.frame_at) + " · " + new Date(s.frame_at).toLocaleTimeString() : "");
+  $("frameat").textContent = s.live
+    ? (s.live_source === "ha" ? "Live through Home Assistant" : "")
+    : s.live_mode === "snapshots"
+      ? "Snapshots — the camera's stream didn't answer, showing " +
+        "the newest pictures instead"
+      : (s.frame_at ? "Frame " + ageText(s.frame_at) + " · " + new Date(s.frame_at).toLocaleTimeString() : "");
   setHero(s);
   renderHeroDetections(s);
   $("cards").innerHTML = s.classes.map(c =>
@@ -783,8 +912,22 @@ function render(s){
     lastSnaps = key;
     $("snaps").innerHTML = s.snapshots.length ? s.snapshots.map(n =>
       '<div class="snap"><img src="snapshots/' + encodeURIComponent(n) + '" alt="">' +
-      '<div class="cap">' + esc(snapCaption(n)) + '</div></div>').join("")
+      '<div class="cap">' + esc(snapCaption(n)) + '</div>' +
+      '<button type="button" class="teachbtn" data-snapteach="' +
+      esc(n) + '">Teach</button></div>').join("")
       : '<span class="sub">None yet.</span>';
+    // Teach from ANY snapshot (v1.9.0): every snapshot's Teach
+    // button focuses the same ask on that snapshot — the
+    // lesson files as a copy, the snapshot stays.
+    document.querySelectorAll("[data-snapteach]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        focusedAsk = {kind: "snapshot",
+                      filename: btn.getAttribute("data-snapteach")};
+        askKey = ""; tick();
+        const spot = $("askspot");
+        if (spot) spot.scrollIntoView({block: "nearest"});
+      });
+    });
   }
   const tiles = [
     ["Detector", s.mode === "model" ? "AI model" : "Motion only", "plain"],
@@ -814,8 +957,33 @@ function render(s){
   renderTeach(s);
   renderTeachLive(s);
   renderAsk(s);
-  renderReview(s);
+  renderTeachList(s);
+  renderLessons(s);
   renderZones(s);
+}
+async function copyReport(){
+  // Full app report (v1.9.0): fetch the plain-text report
+  // and put it on the clipboard, so the owner can paste it
+  // to his AI for a check — the AI cannot see this panel.
+  // The report itself never contains a secret (see
+  // PanelState.full_report); the copy is a local clipboard
+  // write, nothing is posted anywhere.
+  const msg = $("reportmsg");
+  try {
+    const r = await fetch("api/report", {cache: "no-store"});
+    if (!r.ok) throw new Error("report unavailable");
+    const text = await r.text();
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text; document.body.appendChild(ta);
+      ta.select(); document.execCommand("copy"); ta.remove();
+    }
+    if (msg) msg.textContent = "Copied — paste it to your AI.";
+  } catch (e) {
+    if (msg) msg.textContent = "Could not copy the report.";
+  }
 }
 const SETTINGS_GROUPS = [
   {title: "Camera & scanning", keys: ["camera_entity", "scan_interval", "analysis_width"]},
@@ -841,7 +1009,12 @@ function fieldHtmlFor(f, st){
       '" autocomplete="new-password" placeholder="' +
       (v === "set" ? "saved" : "not set") + '">' +
       '<div class="hint">' + (v === "set" ? "Saved. " : "") +
-      'Leave blank to keep the current value.</div></div>';
+      'Leave blank to keep the current value.</div>' +
+      (k === "live_stream_url"
+        ? '<div class="hint">Optional — only for a smoother ' +
+          'picture. The live view already works without it: it ' +
+          'uses the camera Home Assistant already watches.</div>'
+        : "") + '</div>';
   } else if (f.kind === "log_level"){
     const opts = (f.choices || []).map(c =>
       '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") +
@@ -1230,33 +1403,68 @@ function renderTeach(s){
 // faked feed. The skeleton is built once per live-mode
 // change; the overlay is updated in place each refresh.
 let teachLiveMode = "";
+let teachSnapFrameAt = "";
 function renderTeachLive(s){
-  const mode = s.live ? "live" : "nolive";
-  if (mode !== teachLiveMode){
-    teachLiveMode = mode;
-    if (s.live){
+  // Live-source modes (v1.8.0): "live" is a real stream (through
+  // Home Assistant by default, or the optional RTSP override);
+  // "snapshots" is the honest fallback when that stream didn't
+  // answer — the newest scan pictures, auto-refreshed and
+  // labelled as snapshots, never dressed up as a feed; "nolive"
+  // is no source at all. The v1.7.1 overlay paints on both
+  // picture modes: stream=true on the stream, stream=false
+  // (frame-paired boxes only) on snapshots.
+  const mode = s.live ? "live"
+    : (s.live_mode === "snapshots" ? "snapshots" : "nolive");
+  const key = mode + ":" + (s.live_source || "");
+  if (key !== teachLiveMode){
+    teachLiveMode = key;
+    teachSnapFrameAt = "";
+    if (mode === "live"){
       $("teachlive").innerHTML =
         '<div class="livewrap"><img id="teachliveimg" src="live.mjpg" ' +
         'alt="Live camera view">' +
         '<div class="detoverlay" id="teachoverlay"></div>' +
         '<div class="detcaption" id="teachdetcaption" hidden></div></div>' +
-        '<div class="hint">Live view — when the AI spots your ' +
+        '<div class="hint">' +
+        (s.live_source === "ha"
+          ? 'Live through Home Assistant'
+          : 'Live view') +
+        ' — when the AI spots your ' +
         'animal, the box is drawn on the picture: solid when ' +
         'it\'s sure, dashed amber when it\'s only maybe.</div>';
+    } else if (mode === "snapshots"){
+      $("teachlive").innerHTML =
+        '<div class="livewrap"><img id="teachliveimg" ' +
+        'alt="Latest picture the detector saw">' +
+        '<div class="detoverlay" id="teachoverlay"></div>' +
+        '<div class="detcaption" id="teachdetcaption" hidden></div></div>' +
+        '<div class="hint">Snapshots — the camera\'s stream ' +
+        'didn\'t answer, showing the newest pictures instead. ' +
+        'When the AI spots your animal, the box is drawn on ' +
+        'the picture it was worked out from.</div>';
     } else {
       $("teachlive").innerHTML =
         '<div class="livewrap"><div class="noframe">' +
-        'Live view isn\'t set up — add the camera\'s stream address ' +
-        'in the Live view & panel menu</div></div>' +
+        'Live view isn\'t available right now</div></div>' +
         '<div class="hint">You can still teach from the photos below.</div>';
     }
   }
-  if (!s.live || drawState) return;
-  paintDetections($("teachoverlay"), $("teachdetcaption"), s, true);
+  if (drawState) return;
+  if (mode === "live"){
+    paintDetections($("teachoverlay"), $("teachdetcaption"), s, true);
+  } else if (mode === "snapshots"){
+    const img = $("teachliveimg");
+    if (img && s.has_frame && s.frame_at !== teachSnapFrameAt){
+      teachSnapFrameAt = s.frame_at;
+      img.src = "frame.jpg?t=" + Date.now();
+    }
+    paintDetections($("teachoverlay"), $("teachdetcaption"), s, false);
+  }
 }
-// The ask's focused picture (v1.6.0). One ask, three kinds of
-// picture: the live moment, an uncertain still from the review
-// strip, or the latest snapshot. focusedAsk is what the owner
+// The ask's focused picture (v1.6.0; teach list + any
+// snapshot in v1.9.0). One ask, three kinds of
+// picture: the live moment, an uncertain still from the teach
+// list, or ANY snapshot from the gallery. focusedAsk is what the owner
 // tapped; when it is null (or its picture has gone away) the
 // ask defaults to the live moment when the detector is unsure
 // about it, else the newest uncertain still — the v1.5.4
@@ -1282,7 +1490,7 @@ function askTarget(s){
                      timestamp: f.timestamp, confidence: f.confidence};
     }
     if (focusedAsk.kind === "snapshot" &&
-        s.snapshots && s.snapshots[0] === focusedAsk.filename){
+        s.snapshots && s.snapshots.includes(focusedAsk.filename)){
       return {kind: "snapshot", filename: focusedAsk.filename,
               timestamp: null, confidence: null};
     }
@@ -1311,8 +1519,8 @@ function wrapFrac(wrap, ev){
 }
 // Ask spot: "Is this Spike?" — since v1.6.0 the question sits
 // directly under the live picture and is about the live view
-// when the detector is unsure about it right now; the review
-// strip's stills and the latest snapshot open the same ask on
+// when the detector is unsure about it right now; the teach
+// list's stills and any snapshot open the same ask on
 // that photo. Three answers: Yes / No / draw the box. Rebuilt
 // ONLY when what it shows changes (askKey): the 3-second
 // refresh must not yank a picture mid-answer, so while the
@@ -1345,8 +1553,10 @@ function renderAsk(s){
     } else if (target.kind === "snapshot"){
       imgHtml = '<img class="askimg" src="snapshots/' +
         encodeURIComponent(target.filename) +
-        '" alt="The latest snapshot">';
-      meta.push("The latest snapshot");
+        '" alt="A snapshot">';
+      meta.push(s.snapshots && s.snapshots[0] === target.filename
+        ? "The latest snapshot"
+        : "A snapshot — " + snapCaption(target.filename));
     } else {
       meta.push("In the live view right now");
     }
@@ -1403,52 +1613,105 @@ function renderAsk(s){
     if (box) box.textContent = countsText;
   }
 }
-// Review strip (v1.6.0): the uncertain-stills queue under the
-// live card — thumbnails with a count; tapping one focuses
-// the ask on that photo. Under it, the latest snapshot with
-// its own "Ask about this picture" button. Rebuilt only when
-// the queue or the latest snapshot changes.
-let reviewKey = "";
-function renderReview(s){
-  const ask = s.ask || {frames: []};
+// Teach list (v1.9.0, replacing the v1.6.0 review strip): the
+// waiting pictures as a full list under the ask — every
+// unanswered uncertain still, newest first, one row per
+// picture with a comfortably sized thumbnail, its time, and
+// what the app thought (AI confidence when the AI is on —
+// the v1.5.5 caption rule — the honest "from motion" label
+// when it isn't). The heading count is the ask's awaiting
+// count, the SAME source as the "Frames to label" tile.
+// Tapping a row focuses the SAME ask on that picture (all
+// three answers, the same /answer filing). Rebuilt only when
+// the queue changes (or the AI on/off caption rule flips),
+// so a refresh never yanks a picture mid-answer; answering
+// files the lesson server-side, the frame leaves the queue,
+// and the next tick rebuilds the list without that row —
+// no page reload.
+let teachListKey = "";
+function renderTeachList(s){
+  if (drawState) return;  // never rebuild under a drawing owner
+  const ask = s.ask || {frames: [], awaiting: 0};
   const frames = ask.frames || [];
-  const latestSnap = (s.snapshots && s.snapshots.length)
-    ? s.snapshots[0] : null;
+  const ai = s.ai_status || {};
   const key = frames.map(f => f.filename).join(",") + "|" +
-    (latestSnap || "");
-  if (key === reviewKey) return;
-  reviewKey = key;
-  let html = "";
-  if (frames.length){
-    html += '<div class="striplabel">Still to answer (' +
-      frames.length + ')</div><div class="strip">' +
-      frames.map(f => '<img src="uncertain/' +
-        encodeURIComponent(f.filename) + '" data-review="' +
-        esc(f.filename) +
-        '" alt="A picture waiting for an answer" ' +
-        'title="Tap to answer about this picture">').join("") +
-      '</div>';
+    (ai.ai_on ? "ai" : "motion") + "|" +
+    (focusedAsk && focusedAsk.kind === "uncertain"
+      ? focusedAsk.filename : "");
+  if (key === teachListKey) return;
+  teachListKey = key;
+  let html = '<div class="striplabel">Teach list — pictures ' +
+    'waiting (' + frames.length + ')</div>';
+  if (!frames.length){
+    html += '<div class="sub">No pictures waiting to teach ' +
+      'from right now — when the app isn\'t sure about a ' +
+      'picture, it will wait here.</div>';
+  } else {
+    html += '<div class="teachlist">' + frames.map(f => {
+      const what = ai.ai_on
+        ? (f.confidence !== null && f.confidence !== undefined
+            ? "the AI was " + Math.round(f.confidence * 100) +
+              "% sure — not sure enough"
+            : "no score recorded")
+        : "from motion — Movement set this one aside — " +
+          "the AI isn't on yet";
+      const focused = focusedAsk &&
+        focusedAsk.kind === "uncertain" &&
+        focusedAsk.filename === f.filename;
+      return '<div class="teachrow' + (focused ? " focused" : "") +
+        '" data-teach="' + esc(f.filename) +
+        '" title="Tap to answer about this picture">' +
+        '<img src="uncertain/' + encodeURIComponent(f.filename) +
+        '" alt="A picture waiting for an answer">' +
+        '<div><div class="twhen">' +
+        (f.timestamp ? esc(fmtTime(f.timestamp)) : "Time not recorded") +
+        '</div><div class="twhat">' + esc(what) + '</div></div></div>';
+    }).join("") + '</div>';
   }
-  if (latestSnap){
-    html += '<div class="snapask"><img src="snapshots/' +
-      encodeURIComponent(latestSnap) + '" alt="The latest snapshot">' +
-      '<button type="button" class="askbtn" id="snapaskbtn">' +
-      'Ask about this picture</button>' +
-      '<span class="sub">the latest snapshot</span></div>';
-  }
-  $("reviewstrip").innerHTML = html;
-  document.querySelectorAll("[data-review]").forEach(imgEl => {
-    imgEl.addEventListener("click", () => {
+  $("teachlist").innerHTML = html;
+  document.querySelectorAll("[data-teach]").forEach(row => {
+    row.addEventListener("click", () => {
       focusedAsk = {kind: "uncertain",
-                    filename: imgEl.getAttribute("data-review")};
-      askKey = ""; tick();
+                    filename: row.getAttribute("data-teach")};
+      teachListKey = ""; askKey = ""; tick();
     });
   });
-  const btn = $("snapaskbtn");
-  if (btn) btn.addEventListener("click", () => {
-    focusedAsk = {kind: "snapshot", filename: latestSnap};
-    askKey = ""; tick();
-  });
+}
+// Lessons you've given (v1.9.0): a READ-ONLY list of the
+// lessons already filed, newest first, from status.lessons
+// (verdicts.jsonl + the filed pictures, via feedback.py).
+// Capped server-side; when there are more than shown, a line
+// says so. No undo, no buttons — display only. Rebuilt only
+// when the lessons change.
+let lessonsKey = "";
+function renderLessons(s){
+  const lessons = Array.isArray(s.lessons) ? s.lessons : [];
+  const total = s.lessons_total || 0;
+  const key = lessons.map(l => l.verdict + ":" + l.stored_name +
+    ":" + l.ts).join(",") + "|" + total;
+  if (key === lessonsKey) return;
+  lessonsKey = key;
+  let html = '<div class="striplabel">Lessons you\'ve given</div>';
+  if (!lessons.length){
+    html += '<div class="sub">No lessons yet — answers you ' +
+      'give above will show up here.</div>';
+  } else {
+    if (total > lessons.length)
+      html += '<div class="sub">Showing latest ' +
+        lessons.length + ' of ' + total + ' lessons</div>';
+    const words = {yes: "Yes — that's Spike", no: "No",
+                   boxed: "Boxed"};
+    html += lessons.map(l =>
+      '<div class="lessonrow"><img src="lessons/' +
+      encodeURIComponent(l.verdict) + '/' +
+      encodeURIComponent(l.stored_name) +
+      '" alt="A lesson you gave">' +
+      '<div><div class="lverdict">' +
+      esc(words[l.verdict] || l.verdict) + '</div>' +
+      '<div class="lwhen">' + (l.ts ? esc(fmtTime(l.ts)) : "") +
+      '</div></div></div>').join("");
+  }
+  $("lessons").innerHTML = html;
 }
 // Draw the box (v1.6.0): the third answer. Drawing happens on
 // a STILL — for a live question the current live frame is
@@ -1992,7 +2255,10 @@ async function tick(){
     if (r.ok) render(await r.json());
   } catch (e) { /* next tick retries */ }
 }
-tick(); setInterval(tick, 3000);
+tick();
+const copyBtn = $("copyreport");
+if (copyBtn) copyBtn.addEventListener("click", copyReport);
+setInterval(tick, 3000);
 </script>
 </body>
 </html>
@@ -2007,7 +2273,8 @@ class PanelState:
                  uncertain_dir: str = "", settings: dict | None = None,
                  sampler=None, settings_fields: list | None = None,
                  on_save=None, update_checker=None, model_dir: str = "",
-                 feedback_root: str = "", model_downloader=None):
+                 feedback_root: str = "", model_downloader=None,
+                 crash_log_dir: str = "", activity_summary=None):
         # "What to look for" chooser (v1.5.3): the folder the panel
         # scans, display-only, for model files the owner can pick
         # as model_path (main.py passes /share/animal_detector).
@@ -2023,6 +2290,16 @@ class PanelState:
         # spot's "Download Spike's model" button. None means the
         # button is not offered and POST /model/download refuses.
         self._model_downloader = model_downloader
+        # Full app report (v1.9.0): the folder crash reports
+        # are written to (app/main.py's crash_log_dir; the
+        # report lists NAMES only, never file contents), and
+        # an optional callable returning today's activity
+        # snapshots — one today_snapshot dict per class, as
+        # app/activity.py's ActivityTracker produces them.
+        # Either may be absent: the report then says so
+        # instead of inventing the section.
+        self._crash_log_dir = crash_log_dir or ""
+        self._activity_summary = activity_summary
         self.camera_entity = camera_entity
         self.mode = mode
         self.snapshot_dir = snapshot_dir
@@ -2113,6 +2390,47 @@ class PanelState:
         if source is None:
             return None, 0
         return source.latest()
+
+    def live_source(self):
+        """The attached live source object (or None). Plain reads
+        only — the handler uses it for the viewer gate below."""
+        with self._lock:
+            return self._live
+
+    def live_acquire(self) -> bool:
+        """Register one stream viewer with the attached source.
+
+        Viewer-gated sources (the through-Home-Assistant stream,
+        v1.8.0) start their upstream on the first viewer and can
+        refuse while a recent failure cools down; the return is
+        False only in that case. Always-on sources (the RTSP
+        grabber) have no gate and always accept."""
+        source = self.live_source()
+        if source is None:
+            return False
+        acquire = getattr(source, "acquire", None)
+        if acquire is None:
+            return True
+        return bool(acquire())
+
+    def live_release(self) -> None:
+        """Unregister one stream viewer; a gated source stops its
+        upstream when the last viewer goes away."""
+        source = self.live_source()
+        if source is None:
+            return
+        release = getattr(source, "release", None)
+        if release is not None:
+            release()
+
+    def live_failed(self) -> bool:
+        """True when the attached source reports a failed stream
+        (only gated sources can); always-on sources never do."""
+        source = self.live_source()
+        if source is None:
+            return False
+        failed = getattr(source, "failed", None)
+        return bool(failed()) if failed is not None else False
 
     def set_meta(self, **kw) -> None:
         with self._lock:
@@ -2365,8 +2683,16 @@ class PanelState:
         all_snaps = self._all_snapshots()
         base["snapshots"] = all_snaps[:24]
         base["snapshot_count"] = len(all_snaps)
-        base["uncertain_waiting"] = self._uncertain_count()
-        base["ask"] = self.ask_status()
+        # Teach list count parity (v1.9.0): the "Frames to
+        # label" tile and the teach list are the SAME number
+        # from the SAME source — ask_status()'s awaiting count,
+        # computed once here.
+        ask = self.ask_status()
+        base["ask"] = ask
+        base["uncertain_waiting"] = ask["awaiting"]
+        lessons, lessons_total = self.lessons_status()
+        base["lessons"] = lessons
+        base["lessons_total"] = lessons_total
         # Form token (v1.5.5 hotfix): status carries the CURRENT
         # token on the same Ingress-authenticated channel the
         # page itself arrives on, so a page left open across an
@@ -2412,9 +2738,33 @@ class PanelState:
                 "cpu_percent": None, "cpu_temp_c": None,
                 "mem_percent": None, "load1": None, "gpu_percent": None,
             }
-        base["live"] = live_source is not None
-        base["live_ok"] = (
-            bool(live_source.ok()) if live_source is not None else False)
+        # Live source labelling (v1.8.0): which source the page
+        # should show, and in which mode. "live" is the EFFECTIVE
+        # flag the page's stream surfaces key off: for an RTSP
+        # source it is exactly the pre-v1.8.0 meaning (a source is
+        # attached); for the through-Home-Assistant source it is
+        # true only while that source is available (streaming, not
+        # yet tried, or past a failure's cooldown — the gated
+        # source itself decides), so a failed stream flips the
+        # page to its stills surfaces, which label themselves
+        # through live_mode/live_source instead of faking a feed.
+        if live_source is None:
+            base["live"] = False
+            base["live_ok"] = False
+            base["live_source"] = None
+            base["live_mode"] = "none"
+        else:
+            base["live_source"] = getattr(
+                live_source, "source_kind", "rtsp")
+            base["live_ok"] = bool(live_source.ok())
+            if base["live_source"] == "ha":
+                available = getattr(live_source, "available", None)
+                base["live"] = bool(available()) \
+                    if available is not None else True
+                base["live_mode"] = "live" if base["live"] else "snapshots"
+            else:
+                base["live"] = True
+                base["live_mode"] = "live"
         # Teach-live overlay (v1.6.0): the worker's current best
         # candidate, or None. "uncertain" is computed against the
         # same band the uncertain-frame collector uses — the
@@ -2449,6 +2799,231 @@ class PanelState:
         else:
             base["zones_canvas"] = {"source": None, "snapshot": None}
         return base
+
+    def full_report(self) -> str:
+        """Plain-text whole-app report (v1.9.0).
+
+        One tap in the panel ("Copy full report") produces
+        this: everything an outside eye needs to verify the
+        app is functioning — detector + model fingerprint,
+        camera, presence/activity, zones, counts, all
+        non-secret settings, PC health, MQTT configuration,
+        and the problems the app itself knows about. Built
+        ONLY from what status() already reports, plus the
+        model file's hash from disk, today's activity
+        snapshots, and crash report NAMES: no log text, no
+        frame bytes, and no secret value ever appears —
+        password-kind settings print "set" / "not set" only,
+        the per-boot form token is never included, and a
+        section the panel cannot fill says so instead of
+        guessing. A broken activity callable or an unreadable
+        model file degrades its own section, never the
+        whole report.
+        """
+        st = self.status()
+        settings = st.get("settings") or {}
+        out: list[str] = []
+
+        def line(text: str = "") -> None:
+            out.append(text)
+
+        def section(title: str) -> None:
+            line()
+            line(title)
+            line("-" * len(title))
+
+        def mins(value) -> str:
+            return (f"{float(value):.1f}"
+                    if isinstance(value, (int, float)) else "—")
+
+        line("Animal Detector — full report")
+        line("Generated: "
+             + datetime.now().astimezone().isoformat())
+        update = st.get("update") or {}
+        line("Add-on version: " + str(
+            update.get("current")
+            or "unknown (no update check result)"))
+        line("Panel started: " + str(st.get("started_at") or "unknown"))
+
+        section("Detector")
+        ai = st.get("ai_status") or {}
+        line("Mode: " + str(st.get("mode") or "unknown")
+             + (" (AI model on)" if ai.get("ai_on")
+                else " (motion only)"))
+        model_path = str(ai.get("model_path") or "").strip()
+        if model_path:
+            line("Model file: " + model_path)
+            digest = _sha256_file(model_path)
+            line("Model SHA-256 on disk: "
+                 + (digest or "unavailable (cannot read the file)"))
+            line("Pinned model SHA-256: " + EXPECTED_SHA256)
+            if digest:
+                line("Model matches the pinned download: "
+                     + ("yes" if digest == EXPECTED_SHA256
+                        else "no — a different model is configured"))
+        else:
+            line("Model file: none configured (motion only)")
+            line("Pinned model SHA-256: " + EXPECTED_SHA256)
+        classes = ai.get("classes")
+        line("Classes: " + (", ".join(classes) if classes
+                             else "unavailable (labelmap cannot be read)"))
+
+        section("Camera")
+        line("Camera: " + str(st.get("camera_entity")
+                               or "none configured"))
+        camera_ok = st.get("camera_ok")
+        line("Camera OK: " + ("yes" if camera_ok is True
+                              else "no" if camera_ok is False
+                              else "unknown"))
+        line("Live view: " + str(st.get("live_source") or "none")
+             + " (" + str(st.get("live_mode") or "unknown") + ")")
+        line("Latest frame: " + str(st.get("frame_at") or "none yet")
+             + (" (stale)" if st.get("stale") else ""))
+        line("Camera failures today: " + str(st.get("failures_today")))
+
+        section("Presence")
+        tracked = st.get("classes") or []
+        if not tracked:
+            line("No classes tracked.")
+        for cls in tracked:
+            present = cls.get("present")
+            state = ("seen" if present is True
+                     else "not seen" if present is False else "unknown")
+            conf = cls.get("confidence")
+            text = f"{cls.get('name')}: {state}"
+            if isinstance(conf, (int, float)):
+                text += f" (confidence {conf:.2f})"
+            if cls.get("last_seen"):
+                text += f", last seen {cls.get('last_seen')}"
+            line(text)
+
+        section("Activity today")
+        summaries = None
+        if self._activity_summary is not None:
+            try:
+                summaries = self._activity_summary()
+            except Exception:
+                summaries = None
+        if not summaries:
+            if not settings.get("activity_enabled"):
+                line("Activity tracking is off "
+                     "(activity_enabled is false).")
+            else:
+                line("Activity tracking is on but no activity "
+                     "data is available.")
+        else:
+            for snap in summaries:
+                text = (f"{snap.get('class')} ({snap.get('date')}): "
+                        f"now in {snap.get('current_zone')}; "
+                        f"basking {mins(snap.get('basking_minutes'))} min, "
+                        f"hide {mins(snap.get('hide_minutes'))} min, "
+                        f"feed {mins(snap.get('feed_minutes'))} min, "
+                        f"elsewhere {mins(snap.get('elsewhere_minutes'))} min, "
+                        f"unknown {mins(snap.get('unknown_minutes'))} min; "
+                        f"{snap.get('basking_visits', 0)} basking visits; "
+                        f"first seen {snap.get('first_seen') or '—'}, "
+                        f"last seen {snap.get('last_seen') or '—'}")
+                if snap.get("baseline_basking_minutes") is not None:
+                    text += (f"; 14-day baseline basking "
+                             f"{mins(snap.get('baseline_basking_minutes'))} "
+                             f"min/day over {snap.get('baseline_days')} days")
+                line(text)
+
+        section("Zones")
+        zones = st.get("zones") or []
+        if not zones:
+            line("No zones drawn.")
+        for zone in zones:
+            text = (f"{zone.get('name')}: {zone.get('shape')} "
+                    f"({len(zone.get('points') or [])} points)")
+            if zone.get("classic"):
+                text += f" [classic: {zone.get('classic')}]"
+            line(text)
+
+        section("Counts")
+        line(f"Snapshots kept: {st.get('snapshot_count')}")
+        line("Frames waiting for an answer: "
+             f"{st.get('uncertain_waiting')}")
+        line(f"Lessons given: {st.get('lessons_total')}")
+        events = st.get("events") or []
+        line(f"Presence events kept: {len(events)}")
+        for event in events[:10]:
+            line(f"  {event.get('at')}: {event.get('kind')} "
+                 f"{event.get('class')}")
+
+        section("Settings (non-secret)")
+        if not settings:
+            line("No settings reported.")
+        for key in sorted(settings):
+            value = settings[key]
+            low = key.lower()
+            if (key in _REPORT_SECRET_KEYS
+                    or "password" in low or "token" in low
+                    or "secret" in low):
+                line(key + ": "
+                     + ("set" if str(value).strip()
+                        not in ("", "not set") else "not set"))
+            elif isinstance(value, (list, dict)):
+                line(f"{key}: {value!r}")
+            else:
+                line(f"{key}: {value}")
+
+        section("PC health")
+        sys = st.get("system") or {}
+
+        def sysline(label: str, value, unit: str = "") -> None:
+            line(f"{label}: "
+                 + (f"{value}{unit}" if value is not None
+                    else "not available"))
+
+        sysline("CPU", sys.get("cpu_percent"), "%")
+        sysline("CPU temperature", sys.get("cpu_temp_c"), " °C")
+        sysline("Memory", sys.get("mem_percent"), "%")
+        sysline("Load (1 min)", sys.get("load1"))
+        sysline("GPU", sys.get("gpu_percent"), "%")
+
+        section("MQTT")
+        line("Broker: "
+             + str(settings.get("mqtt_host")
+                   or "(from Home Assistant Supervisor)")
+             + ":" + str(settings.get("mqtt_port") or ""))
+        line("TLS: " + str(settings.get("mqtt_use_tls")))
+        line("Username: " + str(settings.get("mqtt_username")
+                                 or "(none)"))
+        line("Discovery prefix: "
+             + str(settings.get("discovery_prefix") or ""))
+        line("Live connection state is not tracked by the panel. "
+             "The detector only starts once the broker answers at "
+             "startup; if the broker does not answer, the add-on "
+             "exits with 'MQTT unavailable'.")
+
+        section("Problems")
+        problems = []
+        if st.get("camera_ok") is False:
+            problems.append("Camera is offline (camera_ok is false).")
+        if st.get("stale"):
+            problems.append("Latest frame is stale.")
+        if (st.get("failures_today") or 0) > 0:
+            problems.append("Camera failures today: "
+                            f"{st.get('failures_today')}.")
+        if update:
+            problems.append("Add-on update available: "
+                            f"{update.get('current')} -> "
+                            f"{update.get('latest')}.")
+        names = _crash_report_names(self._crash_log_dir)
+        if names:
+            problems.append("Crash reports on disk: "
+                            + ", ".join(names)
+                            + " (names only — contents stay on the box).")
+        elif names is None:
+            problems.append("Crash report folder is not available "
+                            "to the panel.")
+        if problems:
+            for problem in problems:
+                line("- " + problem)
+        else:
+            line("None noted.")
+        return "\n".join(out) + "\n"
 
     def _resolved_zones(self) -> list:
         """The Zones drawer's zone list (Zones v2, v1.7.0):
@@ -2494,7 +3069,7 @@ class PanelState:
         return len(glob.glob(os.path.join(self.uncertain_dir, "uncertain_*.jpg")))
 
     def ask_status(self) -> dict:
-        """The ask spot's data (v1.5.4; review strip v1.6.0):
+        """The ask spot's data (v1.5.4; teach list v1.9.0):
         lesson counts plus the unanswered frames, from
         app/feedback.py.
 
@@ -2502,8 +3077,8 @@ class PanelState:
         where next is {"filename", "timestamp", "confidence"}
         for the newest unanswered frame, or None when there is
         nothing to ask, and frames is that same metadata for
-        EVERY unanswered frame, newest first — the review
-        strip's thumbnails. feedback.py reports only metadata
+        EVERY unanswered frame, newest first — the teach
+        list's rows. feedback.py reports only metadata
         the collector actually recorded (timestamp/confidence
         parsed from the filename, None when unparseable) —
         nothing is invented here either. A feedback failure
@@ -2532,6 +3107,64 @@ class PanelState:
             "next": slim[0] if slim else None,
             "frames": slim,
         }
+
+    def lessons_status(self) -> tuple[list, int]:
+        """The "Lessons you've given" list's data (v1.9.0):
+        (lessons, total) from feedback.list_lessons — the
+        newest lessons, capped, plus the store's total, each
+        lesson slimmed to exactly what its row shows (when,
+        verdict, filed picture's name, the drawn box when one
+        was filed, and the recorded source). Read-only. Any
+        feedback failure degrades to ([], 0), never a fault."""
+        try:
+            lessons, total = feedback.list_lessons(self.feedback_root)
+        except Exception:  # the lessons list is an extra, never a fault
+            return [], 0
+        slim = [
+            {
+                "ts": entry["ts"],
+                "verdict": entry["verdict"],
+                "stored_name": entry["stored_name"],
+                "box": entry["box"],
+                "source_frame": entry["source_frame"],
+            }
+            for entry in lessons
+        ]
+        return slim, total
+
+    def lesson_bytes(self, verdict: str, name: str) -> bytes | None:
+        """One filed lesson picture by verdict + name; anything
+        else is refused (v1.9.0).
+
+        The same membership discipline as uncertain_bytes: the
+        verdict must be one of the three lesson folders, the
+        name must be a plain basename AND one
+        feedback.list_lessons reports (checked against the
+        uncapped store, so a lesson beyond the display cap is
+        still a real lesson — though the page only links the
+        ones it shows) — no path ever leaves the feedback
+        folder's verdict subfolder.
+        """
+        if verdict not in feedback.VERDICTS \
+                and verdict != feedback.BOXED_VERDICT:
+            return None
+        if not name or ".." in name or "/" in name or "\\" in name:
+            return None
+        try:
+            lessons, _total = feedback.list_lessons(
+                self.feedback_root, limit=None)
+        except Exception:
+            return None
+        known = {entry["stored_name"] for entry in lessons
+                 if entry["verdict"] == verdict}
+        if name not in known:
+            return None
+        try:
+            with open(os.path.join(
+                    self.feedback_root, verdict, name), "rb") as fh:
+                return fh.read()
+        except OSError:
+            return None
 
     def download_model(self) -> tuple[bool, str]:
         """Run the caller-supplied model downloader, if any.
@@ -2598,6 +3231,13 @@ def _make_handler(state: PanelState):
             elif path == "/api/status":
                 self._send(200, json.dumps(state.status()).encode("utf-8"),
                            "application/json")
+            elif path == "/api/report":
+                # Full app report (v1.9.0): a read like
+                # /api/status on the same Ingress-authenticated
+                # channel — plain text, copied by the panel's
+                # "Copy full report" button, never posted anywhere.
+                self._send(200, state.full_report().encode("utf-8"),
+                           "text/plain; charset=utf-8")
             elif path == "/frame.jpg":
                 data = state.frame()
                 if data is None:
@@ -2634,6 +3274,18 @@ def _make_handler(state: PanelState):
                     self._send(404, b"not found", "text/plain")
                 else:
                     self._send(200, data, "image/jpeg")
+            elif path.startswith("/lessons/"):
+                # One filed lesson's picture (v1.9.0): the
+                # Lessons list's thumbnails. Verdict + name only,
+                # membership-checked in lesson_bytes.
+                rest = unquote(path[len("/lessons/"):])
+                parts = rest.split("/", 1)
+                data = state.lesson_bytes(parts[0], parts[1]) \
+                    if len(parts) == 2 else None
+                if data is None:
+                    self._send(404, b"not found", "text/plain")
+                else:
+                    self._send(200, data, "image/jpeg")
             else:
                 self._send(404, b"not found", "text/plain")
 
@@ -2643,33 +3295,72 @@ def _make_handler(state: PanelState):
             Polls the attached source for a new sequence number and
             writes each fresh frame as one multipart part. Runs until
             the viewer goes away or the panel server stops.
+
+            Viewer gate (v1.8.0): the viewer is registered with the
+            source for the life of this request — a gated source
+            (the through-Home-Assistant stream) starts its one
+            shared upstream on the first viewer and stops it when
+            the last viewer leaves, and can refuse while a recent
+            failure cools down; a gated source that fails before
+            its first frame, or mid-stream, ends the request so
+            the page falls back to its labelled stills instead of
+            staring at a dead feed. Always-on sources (the RTSP
+            grabber) have no gate: behaviour is exactly as before.
             """
             if not state.has_live():
                 self._send(404, b"live view not configured", "text/plain")
                 return
-            self.send_response(200)
-            self.send_header(
-                "Content-Type", "multipart/x-mixed-replace; boundary=frame")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            last_seq = 0
+            if not state.live_acquire():
+                self._send(503, b"camera stream unavailable",
+                           "text/plain")
+                return
             try:
-                while not getattr(self.server, "_panel_stopping", False):
-                    data, seq = state.live_latest()
-                    if data is not None and seq != last_seq:
-                        last_seq = seq
-                        self.wfile.write(
-                            b"--frame\r\n"
-                            b"Content-Type: image/jpeg\r\n"
-                            b"Content-Length: "
-                            + str(len(data)).encode("ascii")
-                            + b"\r\n\r\n" + data + b"\r\n")
-                        self.wfile.flush()
-                    else:
+                gated = getattr(
+                    state.live_source(), "source_kind", "rtsp") == "ha"
+                if gated:
+                    # Wait briefly for the first frame or the
+                    # failure, so a camera that cannot stream gets
+                    # an honest error answer, not an empty stream.
+                    deadline = time.monotonic() + 5.0
+                    while time.monotonic() < deadline:
+                        data, _seq = state.live_latest()
+                        if data is not None:
+                            break
+                        if state.live_failed():
+                            self._send(
+                                503, b"camera stream unavailable",
+                                "text/plain")
+                            return
                         time.sleep(0.05)
-            except (BrokenPipeError, ConnectionResetError,
-                    ConnectionAbortedError):
-                pass  # the viewer closed the page; nothing to do
+                self.send_response(200)
+                self.send_header(
+                    "Content-Type",
+                    "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                last_seq = 0
+                try:
+                    while not getattr(
+                            self.server, "_panel_stopping", False):
+                        if gated and state.live_failed():
+                            break  # the page falls back to stills
+                        data, seq = state.live_latest()
+                        if data is not None and seq != last_seq:
+                            last_seq = seq
+                            self.wfile.write(
+                                b"--frame\r\n"
+                                b"Content-Type: image/jpeg\r\n"
+                                b"Content-Length: "
+                                + str(len(data)).encode("ascii")
+                                + b"\r\n\r\n" + data + b"\r\n")
+                            self.wfile.flush()
+                        else:
+                            time.sleep(0.05)
+                except (BrokenPipeError, ConnectionResetError,
+                        ConnectionAbortedError):
+                    pass  # the viewer closed the page; nothing to do
+            finally:
+                state.live_release()
 
         def _reject(self):
             self._send(405, b"read-only panel", "text/plain")

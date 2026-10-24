@@ -50,6 +50,33 @@ folder, as training data only. A "no" now also drops an
 empty label file beside the picture. The write COUNT is
 unchanged: three token-guarded POSTs, no others.
 
+Eighth note (v1.9.0, the owner's explicit choice): STILL no
+new write. The teach list replaces the review strip (tapping
+a row focuses the existing ask; answering rides the existing
+POST /answer), teach-from-a-snapshot generalises from the
+latest snapshot to ANY snapshot through that same /answer
+source (filed as a copy, its source_frame marking it), and
+the "Lessons you've given" list is display only (a GET of a
+filed lesson's picture at /lessons/<verdict>/<name>,
+membership-checked against the feedback store) — there is
+NO undo and no new POST. The write count below is unchanged.
+
+Seventh note (v1.8.0, the owner's explicit choice): the live
+view no longer needs a typed stream URL. The panel now proxies
+the app's OWN configured camera through the app's EXISTING Home
+Assistant access — one GET of the pinned stream path
+(/core/api/camera_proxy_stream/<entity>) in app/ha_api.py,
+authenticated with the Supervisor token the app already holds,
+opened only by app/hastream.py, viewer-gated so it runs only
+while the page is being viewed. This is a READ through an
+existing access: no new write (the count below is unchanged),
+no new host (the same Supervisor base as camera_proxy), no new
+port, no new credential, no service call. When that stream does
+not answer, the panel falls back to its existing scan pictures
+and labels them as snapshots. The optional RTSP URL remains as
+an advanced override and takes precedence when set; its module
+(app/liveview.py) is unchanged in nature.
+
 The panel now has exactly THREE token-guarded writes — POST
 /settings (this app's own options), POST /answer (a verdict
 on an uncertain frame), and POST /model/download (the pinned
@@ -155,6 +182,34 @@ class TestNoListeningSurface(unittest.TestCase):
         self.assertIn("ingress: true", text)
         self.assertIn("ingress_port: 8099", text)
 
+    def test_ha_stream_is_one_pinned_get_through_existing_access(self):
+        # v1.8.0: the no-URL live view reads through the SAME
+        # Supervisor base + token as camera_proxy — the stream
+        # path exists only as the one pinned f-string inside
+        # open_camera_stream, it is a GET, and the entity is
+        # validated to a plain camera.* id before any request.
+        ha_path = os.path.join(APP, "ha_api.py")
+        with open(ha_path, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("def open_camera_stream", src)
+        self.assertIn('f"/core/api/camera_proxy_stream/{entity}"', src)
+        self.assertIn('urllib.request.Request(self.base + path, method="GET")',
+                      src)
+        self.assertIn('entity.startswith("camera.")', src)
+        # The stream module itself holds no path, no host and no
+        # path to action: it is handed an opener by the caller and
+        # only ever reads frames from it.
+        hs_path = os.path.join(APP, "hastream.py")
+        self.assertTrue(os.path.isfile(hs_path))
+        with open(hs_path, encoding="utf-8") as fh:
+            hsrc = fh.read()
+        for name in ("/core/api", "supervisor", "call_service",
+                     "mqtt", "socket", "urllib", "SUPERVISOR_TOKEN"):
+            self.assertNotIn(
+                name, hsrc, f"{name!r} found in hastream.py: the "
+                "HA stream source is a view-only frame reader fed "
+                "by the caller's pinned opener")
+
     def test_service_calls_notify_only(self):
         sys.path.insert(0, APP)
         import ha_api
@@ -210,6 +265,20 @@ class TestPanelWriteSurface(unittest.TestCase):
         self.assertIn("0 bearded_dragon", src)
         self.assertIn("1 heating_lamp", src)
         self.assertNotIn("https://", self.panel_src)
+
+    def test_teach_list_and_lessons_add_no_write(self):
+        # v1.9.0: the teach list, any-snapshot teaching and the
+        # lessons list ride existing surfaces only — /answer
+        # for answers (source "snapshot" included), and a GET
+        # route for lesson thumbnails. No new POST target, no
+        # undo route anywhere in the panel.
+        src = self.panel_src
+        self.assertIn('"/lessons/"', src)  # the GET thumbnail route
+        self.assertIn("lesson_bytes", src)
+        self.assertIn("list_lessons", src)
+        self.assertNotIn('== "/lessons"', src)
+        self.assertNotIn('== "/teach', src)
+        self.assertNotIn("/undo", src)
 
     def test_zones_ride_the_settings_endpoint(self):
         # v1.6.0: the Zones drawer is a scoped form on the

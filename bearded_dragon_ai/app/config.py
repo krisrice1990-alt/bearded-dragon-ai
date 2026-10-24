@@ -62,10 +62,14 @@ DEFAULTS = {
     # config.yaml's ingress_port.
     "panel_enabled": True,
     "panel_port": 8099,
-    # Optional live view (app/liveview.py): the full RTSP URL of the
-    # camera, credentials included, for the panel's live MJPEG view.
-    # View-only — detection never uses it. Empty = latest-frame view
-    # only. Masked in the add-on form (schema: password) and never
+    # Optional live view override (app/liveview.py): the full RTSP
+    # URL of the camera, credentials included, for the panel's live
+    # MJPEG view — an advanced override for a smoother picture
+    # only. View-only — detection never uses it. Empty (the
+    # default) = the live view uses the camera the app already
+    # watches through Home Assistant (app/hastream.py), with an
+    # honest stills fallback when that stream does not answer.
+    # Masked in the add-on form (schema: password) and never
     # logged or exposed by the panel.
     "live_stream_url": "",
     "max_snapshots": 200,

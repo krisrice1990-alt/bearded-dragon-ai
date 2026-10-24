@@ -7,6 +7,12 @@ Uses only documented endpoints:
                                              filtered immediately and only
                                              camera.* entity ids are kept
   GET  /core/api/camera_proxy/<entity_id>    one JPEG frame, no stream needed
+  GET  /core/api/camera_proxy_stream/<entity_id>
+                                             the camera's MJPEG stream
+                                             (v1.8.0: opened ONLY by
+                                             app/hastream.py for the
+                                             panel's live view, through
+                                             the pinned method below)
   POST /core/api/services/<domain>/<svc>     service calls (notify ONLY)
   GET  /services/mqtt                        MQTT broker credentials (optional)
 
@@ -133,6 +139,59 @@ class HomeAssistantAPI:
                 f"camera_proxy for {entity_id} did not return a JPEG image"
             )
         return body
+
+    def open_camera_stream(self, entity_id: str):
+        """Open the camera's MJPEG stream via camera_proxy_stream.
+
+        Returns the live response object (status 200): the caller
+        reads JPEG frames from it incrementally and MUST close it.
+        This is the pinned stream path — the entity id is validated
+        to a plain camera.* id with no path characters, so nothing
+        but the one documented stream endpoint for that one camera
+        can ever be requested through here. Same Supervisor base
+        and token as every other call in this module; no new host,
+        no new credential. Used only by app/hastream.py (the
+        panel's viewer-gated live view); detection never streams.
+        """
+        entity = str(entity_id or "").strip()
+        if not entity.startswith("camera.") or any(
+                ch in entity for ch in "/?#@\\") or ".." in entity \
+                or any(ch.isspace() for ch in entity):
+            raise CameraError(
+                f"camera stream needs a plain camera entity id, "
+                f"got {entity_id!r}")
+        path = f"/core/api/camera_proxy_stream/{entity}"
+        req = urllib.request.Request(self.base + path, method="GET")
+        if self.token:
+            req.add_header("Authorization", "Bearer " + self.token)
+        try:
+            resp = urllib.request.urlopen(req, timeout=self.timeout)
+        except urllib.error.HTTPError as exc:
+            try:
+                exc.read()
+            except Exception:
+                pass
+            if exc.code == 404:
+                raise CameraUnavailable(
+                    f"camera {entity} not found (HTTP 404). "
+                    "Check camera_entity in the add-on configuration."
+                ) from exc
+            raise CameraError(
+                f"camera_proxy_stream for {entity} returned "
+                f"HTTP {exc.code}") from exc
+        except Exception as exc:  # URLError, timeout, reset, ...
+            raise CameraError(
+                f"camera stream request for {entity} failed: {exc}"
+            ) from exc
+        if getattr(resp, "status", 200) != 200:
+            status = resp.status
+            try:
+                resp.close()
+            except Exception:
+                pass
+            raise CameraError(
+                f"camera_proxy_stream for {entity} returned HTTP {status}")
+        return resp
 
     # -- services (notify only) ------------------------------------------
     def call_service(self, domain: str, service: str, data: dict | None = None) -> None:

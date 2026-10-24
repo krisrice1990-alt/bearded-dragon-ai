@@ -55,6 +55,7 @@ from camera_resolve import CameraResolveError, resolve_camera_entity  # noqa: E4
 from config import ConfigError, load_config  # noqa: E402
 from detector import make_detector  # noqa: E402
 from ha_api import HAError, HomeAssistantAPI  # noqa: E402
+from hastream import HaCameraStream  # noqa: E402
 from liveview import LiveView  # noqa: E402
 from model_download import ModelDownloader  # noqa: E402
 from mqtt_pub import MqttError, MqttPublisher, resolve_mqtt_settings  # noqa: E402
@@ -608,6 +609,25 @@ class Worker:
             time.sleep(max(1.0, interval - elapsed))
 
 
+def make_live_source(config: dict, ha):
+    """The panel's live-view source (v1.8.0).
+
+    Precedence: a configured ``live_stream_url`` (the optional
+    advanced RTSP override, for a smoother picture) wins and
+    yields the always-on RTSP grabber exactly as before v1.8.0.
+    With no URL set — the default — the source is the camera the
+    app already watches, streamed through Home Assistant
+    (app/hastream.py): viewer-gated, so nothing is started here;
+    the panel starts it when a viewer arrives. Detection never
+    uses either source.
+    """
+    live_url = str(config.get("live_stream_url", "")).strip()
+    if live_url:
+        return LiveView(live_url)
+    return HaCameraStream(
+        str(config.get("camera_entity", "")), ha.open_camera_stream)
+
+
 def panel_settings(config: dict) -> dict:
     """The resolved config for the read-only sidebar panel.
 
@@ -753,6 +773,17 @@ def main() -> int:
                 # the chooser's AI on/off line is the running
                 # app's actual mode, never a guess.
                 model_dir="/share/animal_detector",
+                # Full app report (v1.9.0): crash report names
+                # and today's activity snapshots for the "Copy
+                # full report" button — names only for crashes,
+                # and both are optional: the report says so
+                # when either is absent.
+                crash_log_dir=str(config.get(
+                    "crash_log_dir", "/share/animal_detector/logs")),
+                activity_summary=(
+                    (lambda: [tracker.today_snapshot(c)
+                              for c in classes])
+                    if tracker is not None else None),
             )
             panel.set_meta(
                 scan_interval_s=float(config.get("scan_interval", 10.0)),
@@ -777,12 +808,15 @@ def main() -> int:
         live_view = None
         if panel is not None:
             # The live view lives on the panel: no panel, no live
-            # view. View-only (app/liveview.py) — detection never
-            # uses the stream, and the URL is never logged.
-            live_url = str(config.get("live_stream_url", "")).strip()
-            if live_url:
-                live_view = LiveView(live_url)
-                panel.attach_live(live_view)
+            # view. View-only — detection never uses the stream,
+            # and a stream URL is never logged. Default source
+            # (v1.8.0): the watched camera through Home Assistant,
+            # viewer-gated, so it is attached but NOT started here
+            # (the panel starts it when a viewer arrives). The
+            # optional RTSP override keeps its always-on behaviour.
+            live_view = make_live_source(config, ha)
+            panel.attach_live(live_view)
+            if isinstance(live_view, LiveView):
                 live_view.start()
         if tracker is not None:
             worker.export_activity()

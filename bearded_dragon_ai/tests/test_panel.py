@@ -1901,7 +1901,7 @@ class TestPanelZonesV2(PanelStateCase):
 
 class TestPanelTeachLive(PanelStateCase):
     """Teach-live (v1.6.0): the live candidate overlay data,
-    the frozen live frame, the review-strip data, and answers
+    the frozen live frame, the teach-list data, and answers
     about snapshot and live pictures through POST /answer."""
 
     FRAME = "uncertain_20261024-113100_0.42.jpg"
@@ -2046,7 +2046,7 @@ class TestPanelTeachLive(PanelStateCase):
 
     # -- page markers -------------------------------------------------
 
-    def test_page_contains_teach_live_draw_and_strip(self):
+    def test_page_contains_teach_live_draw_and_list(self):
         code, _headers, body = self.fetch("/")
         self.assertEqual(code, 200)
         text = body.decode("utf-8")
@@ -2054,19 +2054,28 @@ class TestPanelTeachLive(PanelStateCase):
                 '<div id="teachlive">',
                 "live.mjpg",
                 "Live view isn",
-                "add the camera",
-                "Live view & panel menu",
+                # v1.8.0: no stream address is asked for anywhere —
+                # the live modes are labelled, and the old
+                # "add the camera's stream address" copy is gone.
+                "Live through Home Assistant",
+                "Snapshots — the camera's stream didn't answer",
+                "Optional — only for a smoother",
                 "draw the box",
                 "Draw a box around him",
                 "frozen frame from the live view",
                 "Drag a rectangle around him",
-                "Still to answer (",
-                "Ask about this picture",
-                "the latest snapshot",
+                # v1.9.0: the review strip is replaced by the
+                # teach list; snapshots teach via their Teach
+                # buttons (any snapshot, not just the latest).
+                "Teach list — pictures",
+                "data-teach",
+                "data-snapteach",
+                "The latest snapshot",
                 "liveframe.jpg",
                 "Save the box",
                 ):
             self.assertIn(marker, text)
+        self.assertNotIn("add the camera's stream address", text)
 
     # -- boxed answers --------------------------------------------------
 
@@ -2215,6 +2224,287 @@ class TestPanelTeachLive(PanelStateCase):
             "frame": self.FRAME, "verdict": "yes"})
         self.assertEqual(code, 400)
         self.assertEqual(self.filed("yes"), [])
+
+
+class TestPanelTeachList(PanelStateCase):
+    """Teach list (v1.9.0): the waiting pictures as a full list
+    (newest first, thumbnail + time + AI-% or "from motion"),
+    teach from ANY snapshot, and the read-only "Lessons you've
+    given" list — all through the existing /answer path, no
+    new write. The list count and the "Frames to label" tile
+    are the same number from the same source."""
+
+    FRAME = "uncertain_20261024-113100_0.42.jpg"
+    OLDER = "uncertain_20261024-113000_0.30.jpg"
+    OLDEST = "uncertain_20261024-112900_0.25.jpg"
+    JPEG = b"\xff\xd8\xff\xe0teach-list-frame"
+
+    def setUp(self):
+        super().setUp()
+        self.feedback_root = os.path.join(self._tmp.name, "feedback")
+        self.state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            feedback_root=self.feedback_root)
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def frame(self, name=FRAME, body=JPEG, mtime=2_000_000):
+        path = os.path.join(self.uncertain, name)
+        with open(path, "wb") as fh:
+            fh.write(body)
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def post_answer(self, values):
+        return self.fetch(
+            "/answer", method="POST",
+            data=urllib.parse.urlencode(values).encode("utf-8"))
+
+    def post_raw(self, path, values=None):
+        return self.fetch(
+            path, method="POST",
+            data=urllib.parse.urlencode(values or {}).encode("utf-8"))
+
+    def filed(self, verdict):
+        folder = os.path.join(self.feedback_root, verdict)
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    def index_lines(self):
+        path = os.path.join(self.feedback_root, "verdicts.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    # -- the list itself -------------------------------------------
+
+    def test_list_ordering_metadata_and_count_parity(self):
+        self.frame(self.OLDEST, mtime=1_000_000)
+        self.frame(self.FRAME, mtime=3_000_000)
+        self.frame(self.OLDER, mtime=2_000_000)
+        status = self.state.status()
+        frames = status["ask"]["frames"]
+        # Newest first, with the metadata the collector recorded.
+        self.assertEqual(
+            [f["filename"] for f in frames],
+            [self.FRAME, self.OLDER, self.OLDEST])
+        self.assertEqual(frames[0]["timestamp"], "2026-10-24T11:31:00")
+        self.assertEqual(frames[0]["confidence"], 0.42)
+        self.assertEqual(frames[2]["confidence"], 0.25)
+        # Count parity: list, ask awaiting and the tile's source
+        # are one number from one source.
+        self.assertEqual(status["ask"]["awaiting"], 3)
+        self.assertEqual(status["uncertain_waiting"], 3)
+        self.assertEqual(
+            status["uncertain_waiting"], len(frames))
+
+    def test_page_teach_list_markers_ai_and_motion_captions(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        for marker in (
+                '<div id="teachlist">',
+                '<div id="lessons">',
+                "Teach list — pictures",
+                "data-teach",
+                # AI caption rule (v1.5.5, carried into the list):
+                '"the AI was " + Math.round(f.confidence * 100)',
+                # The honest motion label when the AI is off:
+                "from motion",
+                "Movement set this one aside",
+                # Empty states, said plainly:
+                "No pictures waiting to teach",
+                "Lessons you've given",
+                "No lessons yet",
+                # Snapshot teach affordance + lessons thumbnails:
+                "data-snapteach",
+                ">Teach</button>",
+                "lessons/",
+                "Showing latest ",
+                ):
+            self.assertIn(marker, text)
+        # The strip is gone — subsumed, not duplicated.
+        self.assertNotIn('<div id="reviewstrip">', text)
+        self.assertNotIn("Still to answer", text)
+        self.assertNotIn("renderReview", text)
+
+    def test_empty_states_in_status(self):
+        status = self.state.status()
+        self.assertEqual(status["ask"]["frames"], [])
+        self.assertEqual(status["uncertain_waiting"], 0)
+        self.assertEqual(status["lessons"], [])
+        self.assertEqual(status["lessons_total"], 0)
+
+    # -- teach from a row -------------------------------------------
+
+    def test_teach_from_row_files_lesson_and_row_leaves(self):
+        older_path = self.frame(self.OLDER, mtime=1_000_000)
+        self.frame(self.FRAME, mtime=2_000_000)
+        # Answer the OLDER row specifically — not the newest,
+        # which is what the default ask would have shown.
+        code, body = self.post_answer({
+            "token": self.state.form_token,
+            "frame": self.OLDER, "verdict": "no"})
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertFalse(os.path.exists(older_path))
+        self.assertIn(self.OLDER, self.filed("no"))
+        status = self.state.status()
+        self.assertEqual(
+            [f["filename"] for f in status["ask"]["frames"]],
+            [self.FRAME])
+        self.assertEqual(status["uncertain_waiting"], 1)
+        self.assertEqual(status["ask"]["awaiting"], 1)
+        # …and the lesson shows in the lessons list.
+        self.assertEqual(status["lessons_total"], 1)
+        (lesson,) = status["lessons"]
+        self.assertEqual(lesson["verdict"], "no")
+        self.assertEqual(lesson["stored_name"], self.OLDER)
+
+    def test_teach_from_row_boxed(self):
+        self.frame(self.OLDER, mtime=1_000_000)
+        code, _ = self.post_answer({
+            "token": self.state.form_token,
+            "frame": self.OLDER, "verdict": "boxed",
+            "box": "0.10,0.20,0.50,0.60"})
+        self.assertEqual(code, 200)
+        (lesson,) = self.state.status()["lessons"]
+        self.assertEqual(lesson["verdict"], "boxed")
+        self.assertEqual(lesson["box"], [0.10, 0.20, 0.50, 0.60])
+
+    # -- teach from any snapshot -------------------------------------
+
+    def test_teach_from_any_snapshot_not_just_latest(self):
+        self.write_snap(SNAP_A, b"\xff\xd8snap-a")
+        self.write_snap(SNAP_B, b"\xff\xd8snap-b")  # B is latest
+        # Teach from A — the OLDER snapshot, unreachable before
+        # v1.9.0 (the ask only ever offered the latest).
+        code, body = self.post_answer({
+            "token": self.state.form_token, "source": "snapshot",
+            "frame": SNAP_A, "verdict": "yes"})
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertIn(SNAP_A, self.filed("yes"))
+        # The snapshot itself stays in the gallery.
+        self.assertTrue(os.path.exists(os.path.join(self.snaps, SNAP_A)))
+        self.assertTrue(os.path.exists(os.path.join(self.snaps, SNAP_B)))
+        # The source is marked: verdicts.jsonl records the
+        # snapshot's own path as the lesson's source_frame.
+        (line,) = self.index_lines()
+        self.assertEqual(line["verdict"], "yes")
+        self.assertTrue(line["source_frame"].endswith(SNAP_A))
+        self.assertIn("snapshots", line["source_frame"])
+        (lesson,) = self.state.status()["lessons"]
+        self.assertEqual(lesson["stored_name"], SNAP_A)
+        self.assertTrue(lesson["source_frame"].endswith(SNAP_A))
+
+    def test_teach_from_snapshot_boxed_keeps_snapshot(self):
+        self.write_snap(SNAP_B, b"\xff\xd8snap-b")
+        code, _ = self.post_answer({
+            "token": self.state.form_token, "source": "snapshot",
+            "frame": SNAP_B, "verdict": "boxed",
+            "box": "0.0,0.0,1.0,1.0"})
+        self.assertEqual(code, 200)
+        self.assertIn(SNAP_B, self.filed("boxed"))
+        self.assertTrue(os.path.exists(os.path.join(self.snaps, SNAP_B)))
+
+    # -- lessons list --------------------------------------------------
+
+    def test_lessons_list_newest_first_incl_boxed(self):
+        self.frame(self.OLDEST, mtime=1_000_000)
+        self.frame(self.OLDER, mtime=2_000_000)
+        self.frame(self.FRAME, mtime=3_000_000)
+        self.post_answer({"token": self.state.form_token,
+                          "frame": self.OLDEST, "verdict": "yes"})
+        self.post_answer({"token": self.state.form_token,
+                          "frame": self.OLDER, "verdict": "no"})
+        self.post_answer({"token": self.state.form_token,
+                          "frame": self.FRAME, "verdict": "boxed",
+                          "box": "0.10,0.20,0.50,0.60"})
+        status = self.state.status()
+        self.assertEqual(status["lessons_total"], 3)
+        self.assertEqual(
+            [(l["stored_name"], l["verdict"]) for l in status["lessons"]],
+            [(self.FRAME, "boxed"), (self.OLDER, "no"),
+             (self.OLDEST, "yes")])
+        self.assertTrue(all(l["ts"] for l in status["lessons"]))
+        self.assertEqual(status["lessons"][0]["box"],
+                         [0.10, 0.20, 0.50, 0.60])
+        self.assertIsNone(status["lessons"][1]["box"])
+
+    def test_lessons_cap_and_total(self):
+        import feedback as feedback_mod
+
+        for i in range(25):
+            feedback_mod.record_verdict_bytes(
+                self.JPEG, f"live_20261024-1200{i:02d}.jpg",
+                "yes", self.feedback_root)
+        status = self.state.status()
+        self.assertEqual(status["lessons_total"], 25)
+        self.assertEqual(len(status["lessons"]), 20)
+        self.assertEqual(status["lessons"][0]["stored_name"],
+                         "live_20261024-120024.jpg")
+        self.assertEqual(status["lessons"][-1]["stored_name"],
+                         "live_20261024-120005.jpg")
+
+    def test_lesson_thumbnail_route_and_refusals(self):
+        self.frame()
+        self.post_answer({"token": self.state.form_token,
+                          "frame": self.FRAME, "verdict": "yes"})
+        code, body = self.fetch("/lessons/yes/" + self.FRAME)
+        self.assertEqual(code, 200)
+        self.assertEqual(body, self.JPEG)
+        for path in (
+                "/lessons/no/" + self.FRAME,         # wrong folder
+                "/lessons/yes/" + self.OLDER,        # not a lesson
+                "/lessons/boxed/" + self.FRAME,      # wrong folder
+                "/lessons/evil/" + self.FRAME,       # bad verdict
+                "/lessons/yes/..%2f..%2fverdicts.jsonl",
+                "/lessons/yes",                      # no name
+                ):
+            code, _ = self.fetch(path)
+            self.assertEqual(code, 404, path)
+        self.assertIsNone(self.state.lesson_bytes("yes", "../" + self.FRAME))
+        self.assertIsNone(self.state.lesson_bytes("no", self.FRAME))
+        self.assertIsNone(self.state.lesson_bytes("evil", self.FRAME))
+
+    # -- fences unchanged ----------------------------------------------
+
+    def test_no_new_write_for_lists(self):
+        self.frame()
+        self.post_answer({"token": self.state.form_token,
+                          "frame": self.FRAME, "verdict": "yes"})
+        # The lists are read-only: POSTing at them (or at any
+        # invented undo route) is the blanket 405, and nothing
+        # is filed or removed by it.
+        for path in ("/lessons/yes/" + self.FRAME, "/teachlist",
+                     "/lessons", "/undo", "/answer/undo"):
+            code, _ = self.post_raw(
+                path, {"token": self.state.form_token})
+            self.assertEqual(code, 405, path)
+        self.assertEqual(self.filed("yes"), [self.FRAME])
+        self.assertEqual(self.state.status()["lessons_total"], 1)
+
+    def test_answer_token_fence_still_guards_teach_rows(self):
+        src = self.frame(self.OLDER, mtime=1_000_000)
+        code, _ = self.post_answer({
+            "token": "not-the-token",
+            "frame": self.OLDER, "verdict": "yes"})
+        self.assertEqual(code, 403)
+        self.assertTrue(os.path.exists(src))
+        self.assertEqual(self.filed("yes"), [])
+        self.assertEqual(self.state.status()["lessons_total"], 0)
 
 
 class TestPanelDetectionOverlay(PanelStateCase):

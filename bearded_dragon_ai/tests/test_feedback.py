@@ -415,6 +415,107 @@ class TestRecordBytes(FeedbackCase):
         self.assertEqual(self.filed("boxed"), [])
 
 
+class TestListLessons(FeedbackCase):
+    """Lessons you've given (v1.9.0): list_lessons reads the
+    store (verdicts.jsonl + filed pictures) newest first,
+    capped with an honest total, display only — no undo, no
+    writes, and a lesson whose picture is gone is not listed."""
+
+    def test_newest_first_with_boxed_box_and_source(self):
+        from feedback import list_lessons, record_boxed
+
+        first = self.frame("uncertain_20261024-113000_0.30.jpg")
+        record_verdict(first, "yes", self.root)
+        second = self.frame("uncertain_20261024-113100_0.31.jpg")
+        record_boxed(second, [0.10, 0.20, 0.50, 0.60], self.root)
+        lessons, total = list_lessons(self.root)
+        self.assertEqual(total, 2)
+        self.assertEqual(
+            [l["stored_name"] for l in lessons],
+            ["uncertain_20261024-113100_0.31.jpg",
+             "uncertain_20261024-113000_0.30.jpg"])
+        self.assertEqual(lessons[0]["verdict"], "boxed")
+        self.assertEqual(lessons[0]["box"], [0.10, 0.20, 0.50, 0.60])
+        self.assertEqual(lessons[0]["source_frame"], second)
+        self.assertEqual(lessons[1]["verdict"], "yes")
+        self.assertIsNone(lessons[1]["box"])
+        self.assertTrue(all(l["ts"] for l in lessons))
+
+    def test_snapshot_lesson_source_is_the_snapshot_path(self):
+        from feedback import list_lessons
+
+        # A snapshot lesson is filed as a copy with the
+        # snapshot's path as its recorded source — the mark
+        # that distinguishes it in the list.
+        snap = os.path.join(self._tmp.name, "snapshots",
+                            "20261024_113052_bearded_dragon.jpg")
+        os.makedirs(os.path.dirname(snap))
+        with open(snap, "wb") as fh:
+            fh.write(JPEG)
+        record_verdict(snap, "no", self.root, remove_source=False)
+        lessons, total = list_lessons(self.root)
+        self.assertEqual(total, 1)
+        self.assertEqual(lessons[0]["source_frame"], snap)
+        self.assertEqual(lessons[0]["verdict"], "no")
+
+    def test_cap_and_total(self):
+        from feedback import list_lessons, record_verdict_bytes
+
+        for i in range(7):
+            record_verdict_bytes(
+                JPEG, f"live_20261024-12000{i}.jpg", "yes", self.root)
+        lessons, total = list_lessons(self.root, limit=3)
+        self.assertEqual(total, 7)
+        self.assertEqual(len(lessons), 3)
+        self.assertEqual(lessons[0]["stored_name"],
+                         "live_20261024-120006.jpg")
+        all_lessons, _ = list_lessons(self.root, limit=None)
+        self.assertEqual(len(all_lessons), 7)
+        self.assertEqual(feedback.LESSONS_CAP, 20)
+
+    def test_skips_malformed_missing_and_unknown(self):
+        from feedback import list_lessons
+
+        good = self.frame("uncertain_20261024-113000_0.30.jpg")
+        record_verdict(good, "yes", self.root)
+        index = os.path.join(self.root, "verdicts.jsonl")
+        with open(index, "a", encoding="utf-8") as fh:
+            fh.write("not json\n")
+            fh.write(json.dumps({
+                "ts": "2026-10-24T12:00:00", "verdict": "maybe",
+                "stored_as": "/x/y.jpg",
+                "source_frame": "z"}) + "\n")
+            fh.write(json.dumps({
+                "ts": "2026-10-24T12:01:00", "verdict": "yes",
+                "stored_as": os.path.join(self.root, "yes", "gone.jpg"),
+                "source_frame": "z"}) + "\n")
+            fh.write(json.dumps(["not", "a", "dict"]) + "\n")
+        lessons, total = list_lessons(self.root)
+        self.assertEqual(total, 1)
+        self.assertEqual(lessons[0]["verdict"], "yes")
+
+    def test_missing_index_is_empty_never_error(self):
+        from feedback import list_lessons
+
+        self.assertEqual(
+            list_lessons(os.path.join(self._tmp.name, "nope")), ([], 0))
+        self.assertEqual(list_lessons(self.root), ([], 0))
+
+    def test_display_only_writes_nothing(self):
+        from feedback import list_lessons
+
+        src = self.frame("uncertain_20261024-113000_0.30.jpg")
+        record_verdict(src, "yes", self.root)
+        index = os.path.join(self.root, "verdicts.jsonl")
+        with open(index, "rb") as fh:
+            before = fh.read()
+        list_lessons(self.root)
+        with open(index, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        self.assertEqual(
+            self.filed("yes"), ["uncertain_20261024-113000_0.30.jpg"])
+
+
 class TestSummary(FeedbackCase):
     def test_counts_awaiting_yes_and_no(self):
         self.frame("uncertain_20261024-113000_0.30.jpg")

@@ -32,6 +32,12 @@ it only becomes useful when a future model is trained on the
 collected lessons. This module imports nothing from the detector,
 the worker, MQTT, or Home Assistant, and it never will.
 
+list_lessons() (v1.9.0) is the read-only other side: it lists the
+lessons already filed (verdicts.jsonl + the filed pictures) for
+the panel's "Lessons you've given" list. It writes nothing and
+there is no undo — removing a lesson is not a thing this module
+does.
+
 Standard library only.
 
 What the collector actually stores (read from app/uncertain.py, not
@@ -503,6 +509,88 @@ def record_boxed_bytes(data, filename: str, box,
         data, filename, BOXED_VERDICT, feedback_root,
         label_text=yolo_label_line(normalized, class_index) + "\n",
         box=normalized)
+
+
+#: Lessons list cap (v1.9.0): the panel shows the newest this
+#: many lessons and says how many there are in total.
+LESSONS_CAP = 20
+
+
+def list_lessons(feedback_root: str = DEFAULT_FEEDBACK_ROOT,
+                 limit: int = LESSONS_CAP) -> tuple[list[dict], int]:
+    """Lessons already given, newest first (v1.9.0).
+
+    Sourced from the feedback store itself: verdicts.jsonl
+    (one line per answer, in the order answers were filed) plus
+    the filed pictures it points at. Returns (lessons, total)
+    where lessons is capped at ``limit`` newest entries and
+    total is the number of usable lessons in the store, so the
+    panel can say "showing latest N of X" honestly.
+
+    Each lesson is a dict with exactly what the index recorded:
+
+        ts           when the answer was filed (ISO string)
+        verdict      "yes" / "no" / "boxed"
+        stored_name  basename of the filed picture
+        stored_as    the stored path, as recorded
+        box          the drawn box for a boxed lesson, else None
+        source_frame the picture the lesson came from, as
+                     recorded (an uncertain-frame path, a
+                     snapshot path, or a live-frame name) — the
+                     source is marked by that recorded value
+
+    Display only: this function reads and never writes. A line
+    that does not parse, a verdict that is not one of the
+    three, or a lesson whose picture is no longer in its
+    verdict folder is skipped — the list shows filed lessons
+    that actually exist, never an invented one. A missing or
+    unreadable index yields ([], 0), never an error.
+    """
+    feedback_root = str(feedback_root)
+    index_path = os.path.join(feedback_root, _INDEX_NAME)
+    try:
+        with open(index_path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return [], 0
+    lessons: list[dict] = []
+    for line in reversed(lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        verdict = record.get("verdict")
+        if verdict not in VERDICTS and verdict != BOXED_VERDICT:
+            continue
+        stored_as = record.get("stored_as")
+        if not isinstance(stored_as, str) or not stored_as:
+            continue
+        stored_name = os.path.basename(stored_as)
+        if not stored_name:
+            continue
+        # The picture must actually be filed under its verdict
+        # folder — the store, not the index line alone, decides.
+        filed_path = os.path.join(feedback_root, verdict, stored_name)
+        if not os.path.isfile(filed_path):
+            continue
+        box = record.get("box") if verdict == BOXED_VERDICT else None
+        lessons.append({
+            "ts": record.get("ts"),
+            "verdict": verdict,
+            "stored_name": stored_name,
+            "stored_as": stored_as,
+            "box": box,
+            "source_frame": record.get("source_frame"),
+        })
+    total = len(lessons)
+    if limit is not None:
+        lessons = lessons[:max(0, int(limit))]
+    return lessons, total
 
 
 def _count_jpgs(directory: str) -> int:
