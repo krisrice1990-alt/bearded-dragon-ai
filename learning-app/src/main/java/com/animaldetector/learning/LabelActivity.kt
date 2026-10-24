@@ -29,6 +29,7 @@ class LabelActivity : Activity() {
     private lateinit var notesInput: EditText
     private lateinit var aiText: TextView
     private lateinit var boxStatus: TextView
+    private lateinit var askCard: LinearLayout
 
     private val behaviourItems = listOf("none") + Labels.BEHAVIOUR_TAGS
 
@@ -50,6 +51,34 @@ class LabelActivity : Activity() {
             }
             aiText = text(aiSummary(rec))
             col.addView(aiText)
+            // "Is this him?" ask card (v0.1.8): when the detector has a
+            // verdict and nobody has answered yet, ask right at the top.
+            askCard = LinearLayout(this@LabelActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(16, Ui.SURFACE)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, dp(6), 0, dp(8)) }
+                visibility = android.view.View.GONE
+            }
+            col.addView(askCard)
+            if (AskLogic.shouldAsk(rec.aiPrediction, rec.verification)) {
+                val present = rec.aiPrediction == Labels.BEARDED_DRAGON
+                askCard.addView(text(AskLogic.questionTitle(present), 19f, Ui.ACCENT))
+                askCard.addView(text(AskLogic.verdictText(present, rec.aiConfidence), 15f))
+                askCard.addView(primaryButton("✓ Yes, that's right") {
+                    labelSpinner.setSelection(
+                        Labels.CONFIRMED_LABELS.indexOf(rec.aiPrediction).coerceAtLeast(0))
+                    verificationSpinner.setSelection(
+                        Labels.VERIFICATIONS.indexOf(Labels.CONFIRMED).coerceAtLeast(0))
+                    save()
+                })
+                askCard.addView(bigButton("✗ No — I'll fix it below") {
+                    askCard.visibility = android.view.View.GONE
+                })
+                askCard.visibility = android.view.View.VISIBLE
+            }
             boxStatus = text("", 15f, Ui.ACCENT)
             col.addView(boxStatus)
             draw = DrawingView(this@LabelActivity).apply {
