@@ -50,11 +50,22 @@ class CaptureService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_SNAP -> {
-                // Notification button: flag that the activity should save
-                // the current frame next time it is in front, AND keep a
-                // copy request timestamp the activity polls. Simpler and
-                // robust: save directly here via the shared saver.
-                ScreenCaptureSaver.saveLatestWithToast(this)
+                // Notification button: save the frame right here, then
+                // get the detector's verdict and post the "Is this him?"
+                // question as its own notification (v0.1.10) — before,
+                // these captures were never asked about at all.
+                val (msg, rec) = ScreenCaptureSaver.saveLatestRecord(this)
+                android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+                if (rec != null) {
+                    val id = rec.id
+                    kotlin.concurrent.thread {
+                        val updated = AskVerdict.fetchInto(this, id)
+                        if (updated != null &&
+                            AskLogic.shouldAsk(updated.aiPrediction, updated.verification)) {
+                            postAskNotification(updated)
+                        }
+                    }
+                }
                 return START_STICKY
             }
         }
@@ -87,6 +98,36 @@ class CaptureService : Service() {
             stopSelf()
         }
         return START_STICKY
+    }
+
+    /** The question, delivered as a notification the user can tap to
+     *  answer on the label screen (whose ask card shows at the top). */
+    private fun postAskNotification(rec: Example) {
+        val channelId = "detector_ask"
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(channelId, "Detector questions",
+                NotificationManager.IMPORTANCE_HIGH)
+        )
+        val present = rec.aiPrediction == Labels.BEARDED_DRAGON
+        val open = PendingIntent.getActivity(
+            this, rec.id.hashCode(),
+            Intent(this, LabelActivity::class.java).putExtra("example_id", rec.id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val n = Notification.Builder(this, channelId)
+            .setContentTitle(AskLogic.questionTitle(present))
+            .setContentText(AskLogic.verdictText(present, rec.aiConfidence) + " Tap to answer.")
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        try {
+            nm.notify(2000 + (rec.id.hashCode() and 0x3FFF), n)
+        } catch (e: SecurityException) {
+            // Notifications not granted: the verdict is still saved on
+            // the record, and the label screen asks when it's opened.
+        }
     }
 
     private fun startReader() {
