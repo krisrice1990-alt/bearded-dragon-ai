@@ -23,6 +23,13 @@ Loop (every ``scan_interval`` seconds):
      (time counts unknown) and ``camera_stale`` can notify once per
      bout, while presence keeps publishing from the frozen frame.
 
+Learning App inbox (docs/LEARNING_CONTRACT.md): the publisher's own
+MQTT connection also subscribes to the learning inbox/status topics;
+labelled examples land in a SQLite store beside the activity DB and
+are summarised by four learning sensors on the same HA device. The
+subscription rides the outbound connection this process initiates —
+it opens no listener either.
+
 This process opens NO listening sockets and accepts NO inbound
 connections — every connection is one it initiates. Service calls to
 Home Assistant stay restricted to `notify` by app/ha_api.py.
@@ -53,6 +60,7 @@ from activity import ActivityTracker  # noqa: E402
 from config import ConfigError, load_config  # noqa: E402
 from detector import make_detector  # noqa: E402
 from ha_api import HAError, HomeAssistantAPI  # noqa: E402
+from learning_inbox import LearningStore, parse_event, parse_status  # noqa: E402
 from mqtt_pub import MqttError, MqttPublisher, resolve_mqtt_settings  # noqa: E402
 from uncertain import UncertainFrameCollector  # noqa: E402
 
@@ -143,6 +151,49 @@ def report_previous_crashes(config: dict, ha) -> None:
             log.exception("crash notification failed")
     for path in pending:
         mark_crash_reported(path)
+
+
+class LearningHandler:
+    """Route Learning App MQTT messages to the store + sensors.
+
+    Implements the add-on behaviour in docs/LEARNING_CONTRACT.md:
+    an inbox message is validated, stored (duplicates are a counted
+    no-op) and the learning sensors are refreshed; a status message is
+    remembered and the sensors refreshed. A malformed message is
+    logged and dropped — this handler never raises, so a bad message
+    can never crash the worker or paho's network thread.
+    """
+
+    def __init__(self, store, publisher):
+        self.store = store
+        self.publisher = publisher
+        self.last_status: dict | None = None
+
+    def __call__(self, topic: str, payload: bytes) -> None:
+        try:
+            if topic == self.publisher.learning_inbox_topic():
+                event = parse_event(payload)
+                result = self.store.insert_event(event)
+                log.info(
+                    "learning example %s: %s (%s)",
+                    result, event["event_id"], event["confirmed_label"])
+                self.publisher.publish_learning_stats(
+                    self.store.stats(), self.last_status)
+            elif topic == self.publisher.learning_status_topic():
+                self.last_status = parse_status(payload)
+                log.info(
+                    "learning app status: %s examples, %s pending",
+                    self.last_status["total_examples"],
+                    self.last_status["pending_uploads"])
+                self.publisher.publish_learning_stats(
+                    self.store.stats(), self.last_status)
+            else:
+                log.warning("learning message on unexpected topic %s", topic)
+        except ValueError as exc:
+            log.warning(
+                "dropping malformed learning message on %s: %s", topic, exc)
+        except Exception:
+            log.exception("learning message handling failed on %s", topic)
 
 
 def _frame_array(jpeg_bytes: bytes, analysis_width: int):
@@ -608,11 +659,25 @@ def main() -> int:
             discovery_prefix=config.get("discovery_prefix", "homeassistant"),
             activity_enabled=bool(config.get("activity_enabled", False)),
         )
+        # Learning App inbox: subscribe on the publisher's existing
+        # connection (no new port/listener/credentials — see
+        # docs/LEARNING_CONTRACT.md). Enabled before connect() so the
+        # subscriptions happen in the connect callback.
+        learning_store = LearningStore(
+            config.get("learning_db_path") or None)
+        log.info("learning inbox enabled (db: %s)", learning_store.db_path)
+        learning_handler = LearningHandler(learning_store, publisher)
+        publisher.enable_learning_inbox(learning_handler)
         try:
             publisher.connect()
         except MqttError as exc:
             log.error("MQTT unavailable: %s", exc)
+            learning_store.close()
             return 2
+        try:
+            publisher.publish_learning_stats(learning_store.stats(), None)
+        except MqttError as exc:
+            log.warning("initial learning stats publish failed: %s", exc)
         collector = UncertainFrameCollector(
             config.get("uncertain_dir", "/data/uncertain"),
             max_frames=int(config.get("max_uncertain_frames", 200)),
@@ -632,6 +697,7 @@ def main() -> int:
             pass
         finally:
             publisher.disconnect()
+            learning_store.close()
             if tracker is not None:
                 tracker.close()
     except Exception as exc:  # fatal: save a crash report, then exit
