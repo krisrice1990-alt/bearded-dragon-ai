@@ -1,1 +1,9 @@
-ewogICJ2ZXJzaW9uX25hbWUiOiAiMC4xLjMiLAogICJ2ZXJzaW9uX2NvZGUiOiA0LAogICJhcGtfdXJsIjogImh0dHBzOi8vZ2l0aHViLmNvbS9rcmlzcmljZTE5OTAtYWx0L2JlYXJkZWQtZHJhZ29uLWFpL3JlbGVhc2VzL2Rvd25sb2FkL2xlYXJuaW5nLXYwLjEuMy9EcmFnb25MZWFybmluZy12MC4xLjMuYXBrIiwKICAic2hhMjU2IjogIjRkNDlmNDIzZWY5ZTdmY2JiY2M0M2ZiZDAxNTE4YTJlMDVhMzNiYzhiN2VhNDNhMGE2OTE3Yjk2NjQ1NmQyYTYiLAogICJzaXplX2J5dGVzIjogMjQzNzUyMywKICAicHVibGlzaGVkX2F0IjogIjIwMjYtMTAtMjQiLAogICJjaGFuZ2Vsb2ciOiAiWW91J3JlIG9uIHRoZSBuZXdlc3QgYnVpbGQuIFRoaXMgcmVsZWFzZSBhZGRlZCBpbi1hcHAgdXBkYXRlczogU2V0dGluZ3MgLT4gVXBkYXRlcyBjaGVja3MgZm9yIG5ldyB2ZXJzaW9ucywgc2hvd3Mgd2hhdCdzIG5ldywgYW5kIGluc3RhbGxzIG9uIHlvdXIgdGFwIGFmdGVyIGEgZmluZ2VycHJpbnQgKFNIQS0yNTYpIGNoZWNrLiIKfQ==
+{
+  "version_name": "0.1.3",
+  "version_code": 4,
+  "apk_url": "https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/learning-v0.1.3/DragonLearning-v0.1.3.apk",
+  "sha256": "4d49f423ef9e7fcbbcc43fbd01518a2e05a33bc8b7ea43a0a6917b966456d2a6",
+  "size_bytes": 2437523,
+  "published_at": "2026-10-24",
+  "changelog": "You're on the newest build. This release added in-app updates: Settings -> Updates checks for new versions, shows what's new, and installs on your tap after a fingerprint (SHA-256) check."
+}
