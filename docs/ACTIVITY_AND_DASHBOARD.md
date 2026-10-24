@@ -229,72 +229,176 @@ Notes:
 
 ---
 
-## 4. Example dashboard
+## 4. Example dashboard — "Pet Life"
 
 This is a starting-point Lovelace dashboard built from the sensors in
-Section 3: today's basking minutes and visits, the current zone, last
-seen, and a history graph of basking minutes over the past week. It
-is **your** dashboard, in Home Assistant — the add-on has no web page
-of its own and none is added by this feature.
+Section 3, laid out as a **"Pet Life" dashboard for Spike**: live
+picture and status at the top, today's numbers as metric tiles in
+the middle, camera health underneath, and history graphs at the
+bottom. It is **metric-heavy on purpose** — every number the
+add-on publishes for the animal is on the page, grouped by what it
+means (presence, zones, movement, camera health) instead of one
+long list. It is **your** dashboard, in Home Assistant — the add-on
+has no web page of its own and none is added by this feature.
+
+It uses **built-in Home Assistant cards only** (picture, entity,
+grid, stack, entities, history-graph, markdown) — no HACS, no
+custom cards, nothing extra to install. The section headers are
+plain markdown cards, so the page reads as labelled groups rather
+than a wall of tiles.
 
 Replace the entity ids with the ones your Home Assistant actually
-created (find them on the device page, as in the install guide). This
-dashboard only displays sensors — it contains nothing that controls
-anything.
+created (find them on the device page, as in the install guide).
+The examples use profile #1: `camera.terrarium` and the
+`bearded_dragon` class. This dashboard only displays sensors — it
+contains nothing that controls anything.
 
 To use it: **Settings → Dashboards → ⋮ → New dashboard**, create an
 empty dashboard, then **Edit → ⋮ → Raw configuration editor** and
 paste:
 
 ```yaml
-title: Enclosure activity
+title: Pet Life — Spike
 views:
   - title: Today
     path: today
     cards:
+      # --- Header -------------------------------------------------
+      - type: markdown
+        content: |
+          ## 🦎 Spike — Pet Life
+          Live picture, today's numbers, and the week's pattern.
+          Everything here is a reading, not a control.
+
+      # --- Live view + status ------------------------------------
+      # Left: the enclosure camera. Right: is Spike there, where,
+      # and when he was last seen.
+      - type: horizontal-stack
+        cards:
+          - type: picture-entity
+            entity: camera.terrarium
+            camera_view: live
+            show_state: true
+            show_name: false
+          - type: vertical-stack
+            cards:
+              - type: entity
+                name: Spike right now
+                icon: mdi:eye
+                entity: binary_sensor.camera_terrarium_bearded_dragon_present
+              - type: entity
+                name: Current zone
+                icon: mdi:map-marker
+                entity: sensor.camera_terrarium_bearded_dragon_current_zone
+
+      # --- Today at a glance --------------------------------------
+      # The four minute totals, side by side. These are the numbers
+      # to compare day to day.
+      - type: markdown
+        content: |
+          ### ☀️ Today at a glance
       - type: grid
-        columns: 3
+        columns: 4
         square: false
         cards:
           - type: entity
-            name: Basking today
+            name: Basking
+            icon: mdi:weather-sunny
             entity: sensor.camera_terrarium_bearded_dragon_basking_minutes_today
           - type: entity
-            name: Basking visits today
-            entity: sensor.camera_terrarium_bearded_dragon_basking_visits_today
+            name: Hide
+            icon: mdi:home
+            entity: sensor.camera_terrarium_bearded_dragon_hide_minutes_today
           - type: entity
-            name: Current zone
-            entity: sensor.camera_terrarium_bearded_dragon_current_zone
+            name: Active
+            icon: mdi:run
+            entity: sensor.camera_terrarium_bearded_dragon_active_minutes_today
+          - type: entity
+            name: Resting
+            icon: mdi:sleep
+            entity: sensor.camera_terrarium_bearded_dragon_rest_minutes_today
+
+      # --- Visits, feeding, last seen ------------------------------
+      - type: markdown
+        content: |
+          ### 🍽️ Visits & feeding
       - type: grid
         columns: 3
         square: false
         cards:
           - type: entity
-            name: Hide today
-            entity: sensor.camera_terrarium_bearded_dragon_hide_minutes_today
+            name: Basking visits
+            icon: mdi:counter
+            entity: sensor.camera_terrarium_bearded_dragon_basking_visits_today
           - type: entity
-            name: Active today
-            entity: sensor.camera_terrarium_bearded_dragon_active_minutes_today
+            name: Feed zone
+            icon: mdi:food
+            entity: sensor.camera_terrarium_bearded_dragon_feed_minutes_today
           - type: entity
-            name: Resting today
-            entity: sensor.camera_terrarium_bearded_dragon_rest_minutes_today
-      - type: entity
-        name: Last seen
-        entity: sensor.camera_terrarium_bearded_dragon_last_seen
+            name: Last seen
+            icon: mdi:clock
+            entity: sensor.camera_terrarium_bearded_dragon_last_seen
+
+      # --- Camera health -------------------------------------------
+      # If these look wrong, the numbers above can't be trusted —
+      # check the camera first (Section 7).
+      - type: markdown
+        content: |
+          ### 📷 Camera health
+      - type: entities
+        show_header_toggle: false
+        entities:
+          - name: Camera status
+            icon: mdi:camera
+            entity: sensor.camera_terrarium_camera_status
+          - name: Last frame
+            icon: mdi:clock-outline
+            entity: sensor.camera_terrarium_last_frame_at
+          - name: Failed fetches today
+            icon: mdi:alert-circle-outline
+            entity: sensor.camera_terrarium_camera_failures_today
+
+      # --- History --------------------------------------------------
+      - type: markdown
+        content: |
+          ### 📈 The week so far
       - type: history-graph
-        title: Basking minutes - past 7 days
+        title: Basking minutes — past 7 days
         hours_to_show: 168
         entities:
           - entity: sensor.camera_terrarium_bearded_dragon_basking_minutes_today
             name: Basking minutes (daily total, resets at midnight)
+      - type: history-graph
+        title: Active vs resting — past 7 days
+        hours_to_show: 168
+        entities:
+          - entity: sensor.camera_terrarium_bearded_dragon_active_minutes_today
+            name: Active
+          - entity: sensor.camera_terrarium_bearded_dragon_rest_minutes_today
+            name: Resting
+      - type: history-graph
+        title: Where Spike has been — past 24 hours
+        hours_to_show: 24
+        entities:
+          - entity: sensor.camera_terrarium_bearded_dragon_current_zone
+            name: Zone
 ```
 
-Reading the graph: the basking-minutes sensor climbs during the day
-and resets to zero at midnight, so the week shows as a row of daily
+Reading the graphs: the minute sensors climb during the day and
+reset to zero at midnight, so the week shows as a row of daily
 ramps. The height each ramp reaches before it resets is that day's
-total — that is the number to compare day to day.
+total — that is the number to compare day to day. The zone graph
+shows the same idea for place instead of time: each step is a move
+between basking, feed, hide, elsewhere, or unknown. A long flat
+stretch of `unknown` means the animal was out of view or detection
+was failing — the totals cannot tell you which (Section 1).
 
----
+**Making it yours:** keep the layout and swap the pieces — drop
+the feed-zone tile if you don't use a feed zone, add the
+`heating_lamp` sensors from the same device if you want them, or
+move the camera-health group to the top on days you are
+troubleshooting the camera. The grouping is the point: status
+first, today's numbers second, health third, history last.
 
 ## 5. Daily summaries, the routine baseline, and the unusual-pattern flag
 
