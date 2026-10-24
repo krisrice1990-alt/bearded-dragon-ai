@@ -27,7 +27,11 @@ class ConfigError(Exception):
 
 
 DEFAULTS = {
-    "camera_entity": "camera.terrarium",
+    # Camera: "" (or "auto") means auto-detect at startup — the worker
+    # asks Home Assistant for its cameras and watches the one it finds
+    # (app/camera_resolve.py). An explicit entity id always wins.
+    # load_config() derives the boolean "camera_auto" flag from this.
+    "camera_entity": "",
     "scan_interval": 10,
     "analysis_width": 192,
     "motion_threshold": 25,
@@ -124,12 +128,18 @@ def load_config(path: str = OPTIONS_PATH) -> dict:
             cfg[key] = value
 
     entity = str(cfg["camera_entity"]).strip()
-    if not entity.startswith("camera."):
+    if entity.lower() in ("", "auto"):
+        cfg["camera_entity"] = ""
+        cfg["camera_auto"] = True
+    elif not entity.startswith("camera."):
         raise ConfigError(
-            f'camera_entity must be a Home Assistant camera entity id like '
-            f'"camera.terrarium", got {entity!r}'
+            f'camera_entity must be a Home Assistant camera entity id '
+            f'like "camera.terrarium" (or blank / "auto" to detect the '
+            f'camera automatically), got {entity!r}'
         )
-    cfg["camera_entity"] = entity
+    else:
+        cfg["camera_entity"] = entity
+        cfg["camera_auto"] = False
 
     cfg["basking_zone"] = _validate_zone("basking_zone", cfg["basking_zone"])
     cfg["hide_zone"] = _validate_zone("hide_zone", cfg["hide_zone"])

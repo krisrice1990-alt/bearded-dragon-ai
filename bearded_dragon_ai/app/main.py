@@ -50,6 +50,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from activity import ActivityTracker  # noqa: E402
+from camera_resolve import CameraResolveError, resolve_camera_entity  # noqa: E402
 from config import ConfigError, load_config  # noqa: E402
 from detector import make_detector  # noqa: E402
 from ha_api import HAError, HomeAssistantAPI  # noqa: E402
@@ -589,6 +590,11 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     ha = HomeAssistantAPI()
+    try:
+        config["camera_entity"] = resolve_camera_entity(config, ha)
+    except CameraResolveError as exc:
+        log.error("camera selection: %s", exc)
+        return 2
     try:
         report_previous_crashes(config, ha)
         detector, mode = make_detector(config)

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.1
+
+- Camera auto-detect: leave the Camera entity setting blank (or
+  "auto") and the add-on finds the camera itself at startup. It asks
+  Home Assistant for its cameras once; with one camera it watches
+  it, with several it watches the first and logs the full list plus
+  how to override, and with none it stops with a clear message
+  instead of guessing. Typing an entity id in the setting still
+  always wins, and existing installs keep the camera they already
+  have set.
+- The add-on now ships an icon and logo, shown in the App store and
+  on the add-on page.
+
 ## 1.4.0
 
 - 32-bit ARM (armv7) support: Home Assistant installs on armv7

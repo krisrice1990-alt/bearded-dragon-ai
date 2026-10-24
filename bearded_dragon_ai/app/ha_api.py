@@ -2,6 +2,10 @@
 
 Uses only documented endpoints:
   GET  /core/api/states/<entity_id>          entity state (camera status)
+  GET  /core/api/states                      entity list — startup camera
+                                             auto-detect only; the list is
+                                             filtered immediately and only
+                                             camera.* entity ids are kept
   GET  /core/api/camera_proxy/<entity_id>    one JPEG frame, no stream needed
   POST /core/api/services/<domain>/<svc>     service calls (notify ONLY)
   GET  /services/mqtt                        MQTT broker credentials (optional)
@@ -87,6 +91,30 @@ class HomeAssistantAPI:
             return json.loads(body.decode("utf-8"))
         except ValueError as exc:
             raise CameraError(f"states API returned invalid JSON: {exc}") from exc
+
+    def list_camera_entities(self) -> list[str]:
+        """Return the sorted entity ids of every camera in Home Assistant.
+
+        Used once at startup when camera_entity is blank ("auto"). The
+        full states list is filtered here: only camera.* entity ids are
+        returned; nothing else in the list is read or stored.
+        """
+        status, body = self._request("GET", "/core/api/states")
+        if status != 200:
+            raise CameraError(f"states API returned HTTP {status}")
+        try:
+            states = json.loads(body.decode("utf-8"))
+        except ValueError as exc:
+            raise CameraError(f"states API returned invalid JSON: {exc}") from exc
+        if not isinstance(states, list):
+            raise CameraError("states API returned an unexpected payload")
+        cameras = {
+            str(item.get("entity_id"))
+            for item in states
+            if isinstance(item, dict)
+            and str(item.get("entity_id", "")).startswith("camera.")
+        }
+        return sorted(cameras)
 
     def fetch_snapshot(self, entity_id: str) -> bytes:
         """Fetch one JPEG frame via camera_proxy. No stream is opened."""
