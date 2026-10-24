@@ -63,21 +63,21 @@ class LabelActivity : Activity() {
                 visibility = android.view.View.GONE
             }
             col.addView(askCard)
-            if (AskLogic.shouldAsk(rec.aiPrediction, rec.verification)) {
-                val present = rec.aiPrediction == Labels.BEARDED_DRAGON
-                askCard.addView(text(AskLogic.questionTitle(present), 19f, Ui.ACCENT))
-                askCard.addView(text(AskLogic.verdictText(present, rec.aiConfidence), 15f))
-                askCard.addView(primaryButton("✓ Yes, that's right") {
-                    labelSpinner.setSelection(
-                        Labels.CONFIRMED_LABELS.indexOf(rec.aiPrediction).coerceAtLeast(0))
-                    verificationSpinner.setSelection(
-                        Labels.VERIFICATIONS.indexOf(Labels.CONFIRMED).coerceAtLeast(0))
-                    save()
-                })
-                askCard.addView(bigButton("✗ No — I'll fix it below") {
-                    askCard.visibility = android.view.View.GONE
-                })
-                askCard.visibility = android.view.View.VISIBLE
+            renderAskCard(rec)
+            // No verdict on this record yet (e.g. a screen capture taken
+            // before v0.1.10, or HA was unreachable then): fetch the
+            // detector's read now so the question can still be asked.
+            if (rec.aiPrediction == null && rec.verification == Labels.UNCONFIRMED) {
+                val id = rec.id
+                thread {
+                    val fresh = AskVerdict.fetchInto(this@LabelActivity, id)
+                    if (fresh?.aiPrediction != null) {
+                        runOnUiThread {
+                            aiText.text = aiSummary(fresh)
+                            renderAskCard(fresh)
+                        }
+                    }
+                }
             }
             boxStatus = text("", 15f, Ui.ACCENT)
             col.addView(boxStatus)
@@ -171,6 +171,31 @@ class LabelActivity : Activity() {
         val outline = if (draw.box != null) "✓ outline" else "no outline yet"
         val border = if (draw.border != null) "✓ enclosure border" else "no border yet"
         boxStatus.text = "Drawing: $drawing · $outline · $border"
+    }
+
+    /** (Re)build the "Is this him?" ask card for a record. */
+    private fun renderAskCard(r: Example) {
+      with(Ui) {
+        askCard.removeAllViews()
+        if (!AskLogic.shouldAsk(r.aiPrediction, r.verification)) {
+            askCard.visibility = android.view.View.GONE
+            return
+        }
+        val present = r.aiPrediction == Labels.BEARDED_DRAGON
+        askCard.addView(text(AskLogic.questionTitle(present), 19f, Ui.ACCENT))
+        askCard.addView(text(AskLogic.verdictText(present, r.aiConfidence), 15f))
+        askCard.addView(primaryButton("✓ Yes, that's right") {
+            labelSpinner.setSelection(
+                Labels.CONFIRMED_LABELS.indexOf(r.aiPrediction).coerceAtLeast(0))
+            verificationSpinner.setSelection(
+                Labels.VERIFICATIONS.indexOf(Labels.CONFIRMED).coerceAtLeast(0))
+            save()
+        })
+        askCard.addView(bigButton("✗ No — I'll fix it below") {
+            askCard.visibility = android.view.View.GONE
+        })
+        askCard.visibility = android.view.View.VISIBLE
+      }
     }
 
     private fun aiSummary(rec: Example): String = when (rec.aiPrediction) {
