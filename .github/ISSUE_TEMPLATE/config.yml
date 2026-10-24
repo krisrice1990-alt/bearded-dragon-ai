@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Home Assistant Community thread
+    url: https://community.home-assistant.io/t/animal-detector-train-your-own-animal-detection-add-on-for-home-assistant/1030168
+    about: Questions, setup help, and "does it work with my animal?" discussion
+  - name: Install and live-test guide
+    url: https://github.com/krisrice1990-alt/bearded-dragon-ai/blob/main/docs/INSTALL_AND_LIVE_TEST.md
+    about: Step-by-step install, expected entities, and troubleshooting (including crash logs)

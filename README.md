@@ -117,6 +117,20 @@ camera's photos — see `dataset/LABELING_GUIDE.md`.
 Tests: `python3 -m unittest discover -s bearded_dragon_ai/tests`
 (24 tests; the suite is self-contained and needs no private photos).
 
+## Problems?
+
+- **Crash?** The add-on saves a crash report to
+  `/share/animal_detector/logs/` and restarts itself (watchdog). The
+  newest report says exactly what failed.
+- **Something not working?** Open a
+  [GitHub issue](https://github.com/krisrice1990-alt/bearded-dragon-ai/issues)
+  — the bug-report form asks for the few things that make a fix
+  possible (versions, camera, the crash report, the add-on log).
+- **Questions and setup help:** the
+  [Home Assistant Community thread](https://community.home-assistant.io/t/animal-detector-train-your-own-animal-detection-add-on-for-home-assistant/1030168).
+- Fixes ship as new versions, and Home Assistant delivers them to you
+  as a one-click update on the add-on page.
+
 ## Credits
 
 Bootstrap training data: the NTU bearded dragon dataset via Zenodo,
