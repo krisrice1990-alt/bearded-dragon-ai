@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.2.0
+
+- Optional activity tracking (`activity_enabled`, off by default —
+  presence behaviour is unchanged until you turn it on). Using the
+  detection box you already get every scan, the add-on now estimates
+  how long the animal spends in the configured basking and hide
+  zones, how often it visits the basking zone, and how much of the
+  day it is active vs resting. These are zone-time estimates from a
+  camera, not behaviour recognition: a "basking" total means the
+  animal's position was inside the basking zone rectangle, nothing
+  more.
+- New MQTT sensors per animal when activity tracking is on: current
+  zone, basking minutes today, basking visits today, hide minutes
+  today, active minutes today, rest minutes today — plus the full
+  daily snapshot (including the recent-routine baseline, once a week
+  of history exists) as sensor attributes.
+- Activity history is kept locally in a small database: closed
+  zone sessions for `retention_days_observations` (default 14 days),
+  daily summaries for `retention_days_summaries` (default 365 days).
+  Time when the animal is not detected — or the camera is down —
+  counts as unknown, never as basking, hiding, or absence.
+- The `hiding_long` notification now actually fires: the animal in
+  its hide zone, or not detected while the camera works, for longer
+  than `hide_timeout_minutes`.
+- Optional enclosure correlation: set `temperature_entity` and/or
+  `humidity_entity` to existing Home Assistant sensors and their
+  daily min/max/average is recorded alongside the activity summaries
+  for comparison. Read-only — the add-on still never controls
+  anything.
+- Optional `activity_unusual` notification (add it to
+  `notify_events` to use it): once at least 14 days of history
+  exist, a day whose basking time by late afternoon is under half
+  the usual full day is flagged as an unusual pattern worth a look.
+  It is a pattern flag for you to review, never a health claim.
+
 ## 1.1.5
 
 - Clearer MQTT startup failure: if the broker is configured but

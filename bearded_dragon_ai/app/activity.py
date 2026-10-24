@@ -1,0 +1,719 @@
+"""Zone / session activity tracking for the Animal Detector add-on.
+
+This module turns the detector's per-scan results into *zone-time
+estimates*: how long the animal spent in a configured basking zone or
+hide zone, how much it moved, and how that compares with its recent
+routine. It is deliberately honest about what it is:
+
+- A zone visit is a bounding-box centre inside a rectangle the user
+  configured. It is an estimate of time-in-area, NOT behaviour
+  recognition, NOT a body-temperature reading, and NOT a health check.
+- Time when the animal is not detected, or the camera is down, is
+  counted as ``unknown`` — never as basking, hiding, or absence.
+- The "activity_unusual" flag is a simple pattern comparison against
+  the animal's own recent routine. It means "worth a look", never
+  "something is wrong with the animal".
+
+Accounting model (per class, per local day):
+
+- Detections arrive via :meth:`ActivityTracker.observe` with an
+  explicit timestamp. Time is credited lazily in segments: everything
+  before a per-class ``seg_start`` timestamp has been credited to the
+  day's counters, and a segment is credited once its nature is known
+  (confirmed zone, or unknown).
+- A *session* is continuous time in one confirmed zone. Entering the
+  basking zone is only confirmed after the centre stays there for
+  ``basking_settle_seconds`` (a walk-through never counts); entering
+  hide/elsewhere confirms immediately. A session closes when a
+  different zone is confirmed (close time = first detection in the new
+  zone, located at the last-seen timestamp if a detection gap came
+  first), when a detection gap exceeds ``activity_gap_seconds``
+  (closed at the last-seen timestamp), or at day rollover (midnight).
+- Missed detections leave the session open in a pending state. If the
+  animal reappears in the same zone within the gap, the session
+  continues and the missed interval counts as unknown time.
+- Camera failure counts as unknown time and never opens or closes a
+  session by itself; the gap clock keeps running on wall time and is
+  evaluated at the next camera-OK observation.
+- Movement: between consecutive detections (interval <= gap), a centre
+  shift below ``moving_motion_threshold`` counts the interval as rest,
+  otherwise as active.
+
+Storage is stdlib sqlite3 only: a ``sessions`` table (one row per
+closed session) and a ``daily_summaries`` table (one row per class per
+day, upserted as counters change, carrying optional temperature /
+humidity aggregates sampled from Home Assistant sensors). Retention:
+sessions are pruned after ``retention_days_observations``, summaries
+after ``retention_days_summaries``.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import os
+import sqlite3
+import statistics
+from datetime import datetime, time as dtime, timedelta
+
+log = logging.getLogger(__name__)
+
+ZONE_BASKING = "basking"
+ZONE_HIDE = "hide"
+ZONE_ELSEWHERE = "elsewhere"
+ZONE_UNKNOWN = "unknown"
+
+DEFAULT_DB_PATH = "/share/animal_detector/activity.db"
+
+_COUNTER_COLS = (
+    "basking_s",
+    "hide_s",
+    "elsewhere_s",
+    "unknown_s",
+    "active_s",
+    "rest_s",
+)
+
+
+class _ClassState:
+    """Mutable per-class accounting state for one local day."""
+
+    def __init__(self, date_str: str, start: datetime):
+        self.date = date_str
+        self.counters = {col: 0.0 for col in _COUNTER_COLS}
+        self.basking_visits = 0
+        self.first_seen: str | None = None
+        self.last_seen: str | None = None
+        # Confirmed session.
+        self.zone: str | None = None
+        self.session_start: datetime | None = None
+        # Unconfirmed basking candidate.
+        self.candidate_since: datetime | None = None
+        self.candidate_missed_s = 0.0
+        # Detection bookkeeping.
+        self.last_det_time: datetime | None = None
+        self.last_center: tuple[float, float] | None = None
+        self.in_gap = False  # non-detection observations since last det
+        self.gap_camera_only = True  # current gap is purely camera-down
+        # Lazy segment crediting: time < seg_start is already counted.
+        self.seg_start: datetime | None = start
+        self.last_obs_time: datetime | None = start
+        # hiding_long bout tracking.
+        self.hide_fired = False
+        self.nodetect_active = False
+        self.nodetect_s = 0.0
+        self.nodetect_last_time: datetime | None = None
+        self.nodetect_fired = False
+        # activity_unusual: local date string it last fired for.
+        self.unusual_fired_date: str | None = None
+
+
+class ActivityTracker:
+    """Per-class zone/session tracker with sqlite persistence."""
+
+    def __init__(self, config: dict, db_path: str | None = None):
+        self.config = dict(config or {})
+        self.basking_zone = self._zone(self.config.get("basking_zone"),
+                                        [0.55, 0.05, 0.95, 0.45])
+        self.hide_zone = self._zone(self.config.get("hide_zone"),
+                                    [0.02, 0.55, 0.30, 0.95])
+        self.settle_s = float(self.config.get("basking_settle_seconds", 120))
+        self.hide_timeout_s = float(
+            self.config.get("hide_timeout_minutes", 30)) * 60.0
+        self.move_threshold = float(
+            self.config.get("moving_motion_threshold", 0.02))
+        self.gap_s = float(self.config.get("activity_gap_seconds", 300))
+        self.retention_observations = int(
+            self.config.get("retention_days_observations", 14))
+        self.retention_summaries = int(
+            self.config.get("retention_days_summaries", 365))
+        self.db_path = (
+            db_path
+            or self.config.get("activity_db_path")
+            or DEFAULT_DB_PATH
+        )
+        directory = os.path.dirname(os.path.abspath(self.db_path))
+        os.makedirs(directory, exist_ok=True)
+        self._db = sqlite3.connect(self.db_path)
+        self._db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                class TEXT,
+                zone TEXT,
+                start_ts REAL,
+                end_ts REAL,
+                duration_s REAL,
+                end_reason TEXT
+            )
+            """
+        )
+        self._db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS daily_summaries (
+                date TEXT,
+                class TEXT,
+                basking_s REAL DEFAULT 0,
+                hide_s REAL DEFAULT 0,
+                elsewhere_s REAL DEFAULT 0,
+                unknown_s REAL DEFAULT 0,
+                active_s REAL DEFAULT 0,
+                rest_s REAL DEFAULT 0,
+                basking_visits INTEGER DEFAULT 0,
+                first_seen TEXT,
+                last_seen TEXT,
+                temp_min REAL,
+                temp_max REAL,
+                temp_avg REAL,
+                humidity_avg REAL,
+                temp_count INTEGER DEFAULT 0,
+                humidity_count INTEGER DEFAULT 0,
+                PRIMARY KEY (date, class)
+            )
+            """
+        )
+        self._db.commit()
+        self._states: dict[str, _ClassState] = {}
+        # Enclosure environment aggregates for one local date.
+        self._env_date: str | None = None
+        self._env = self._fresh_env()
+        self._prune(datetime.now().astimezone())
+
+    # -- construction helpers -------------------------------------------
+    @staticmethod
+    def _zone(value, default):
+        try:
+            vals = [float(v) for v in value]
+            if len(vals) != 4:
+                raise ValueError
+            return vals
+        except (TypeError, ValueError):
+            return list(default)
+
+    @staticmethod
+    def _fresh_env() -> dict:
+        return {
+            "temp_min": None,
+            "temp_max": None,
+            "temp_sum": 0.0,
+            "temp_count": 0,
+            "hum_sum": 0.0,
+            "hum_count": 0,
+        }
+
+    def close(self) -> None:
+        try:
+            self._db.commit()
+            self._db.close()
+        except Exception:
+            pass
+
+    # -- zone lookup ------------------------------------------------------
+    def zone_of(self, center: tuple[float, float]) -> str:
+        x, y = float(center[0]), float(center[1])
+        bx1, by1, bx2, by2 = self.basking_zone
+        if bx1 <= x <= bx2 and by1 <= y <= by2:
+            return ZONE_BASKING
+        hx1, hy1, hx2, hy2 = self.hide_zone
+        if hx1 <= x <= hx2 and hy1 <= y <= hy2:
+            return ZONE_HIDE
+        return ZONE_ELSEWHERE
+
+    # -- internal accounting ---------------------------------------------
+    def _state_for(self, class_name: str, now: datetime) -> _ClassState:
+        st = self._states.get(class_name)
+        if st is None:
+            st = _ClassState(now.date().isoformat(), now)
+            self._states[class_name] = st
+        return st
+
+    def _credit(self, st: _ClassState, upto: datetime, kind: str) -> None:
+        """Credit [st.seg_start, upto) to one day counter."""
+        if st.seg_start is None:
+            st.seg_start = upto
+            return
+        seconds = (upto - st.seg_start).total_seconds()
+        if seconds > 0:
+            col = f"{kind}_s" if kind != ZONE_UNKNOWN else "unknown_s"
+            st.counters[col] += seconds
+        st.seg_start = upto
+
+    def _write_session(self, class_name: str, zone: str,
+                       start: datetime, end: datetime, reason: str) -> None:
+        duration = (end - start).total_seconds()
+        if duration <= 0:
+            return
+        self._db.execute(
+            "INSERT INTO sessions (class, zone, start_ts, end_ts,"
+            " duration_s, end_reason) VALUES (?, ?, ?, ?, ?, ?)",
+            (class_name, zone, start.timestamp(), end.timestamp(),
+             duration, reason),
+        )
+
+    def _close_session(self, st: _ClassState, class_name: str,
+                       end: datetime, reason: str) -> None:
+        if st.zone is not None and st.session_start is not None:
+            self._write_session(class_name, st.zone, st.session_start,
+                                end, reason)
+        st.zone = None
+        st.session_start = None
+
+    def _open_session(self, st: _ClassState, zone: str,
+                      start: datetime) -> None:
+        st.zone = zone
+        st.session_start = start
+        if zone == ZONE_BASKING:
+            st.basking_visits += 1
+
+    def _upsert_summary(self, class_name: str, st: _ClassState) -> None:
+        c = st.counters
+        env_match = self._env_date == st.date
+        temp_avg = (
+            self._env["temp_sum"] / self._env["temp_count"]
+            if env_match and self._env["temp_count"] else None
+        )
+        hum_avg = (
+            self._env["hum_sum"] / self._env["hum_count"]
+            if env_match and self._env["hum_count"] else None
+        )
+        self._db.execute(
+            """
+            INSERT INTO daily_summaries (
+                date, class, basking_s, hide_s, elsewhere_s, unknown_s,
+                active_s, rest_s, basking_visits, first_seen, last_seen,
+                temp_min, temp_max, temp_avg, humidity_avg,
+                temp_count, humidity_count
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(date, class) DO UPDATE SET
+                basking_s = excluded.basking_s,
+                hide_s = excluded.hide_s,
+                elsewhere_s = excluded.elsewhere_s,
+                unknown_s = excluded.unknown_s,
+                active_s = excluded.active_s,
+                rest_s = excluded.rest_s,
+                basking_visits = excluded.basking_visits,
+                first_seen = excluded.first_seen,
+                last_seen = excluded.last_seen
+            """,
+            (
+                st.date, class_name,
+                c["basking_s"], c["hide_s"], c["elsewhere_s"],
+                c["unknown_s"], c["active_s"], c["rest_s"],
+                st.basking_visits, st.first_seen, st.last_seen,
+                self._env["temp_min"] if env_match else None,
+                self._env["temp_max"] if env_match else None,
+                temp_avg, hum_avg,
+                self._env["temp_count"] if env_match else 0,
+                self._env["hum_count"] if env_match else 0,
+            ),
+        )
+        if env_match:
+            self._write_env_columns(st.date)
+        self._db.commit()
+
+    def _write_env_columns(self, date_str: str) -> None:
+        env = self._env
+        temp_avg = env["temp_sum"] / env["temp_count"] if env["temp_count"] else None
+        hum_avg = env["hum_sum"] / env["hum_count"] if env["hum_count"] else None
+        self._db.execute(
+            "UPDATE daily_summaries SET temp_min = ?, temp_max = ?,"
+            " temp_avg = ?, humidity_avg = ?, temp_count = ?,"
+            " humidity_count = ? WHERE date = ?",
+            (env["temp_min"], env["temp_max"], temp_avg, hum_avg,
+             env["temp_count"], env["hum_count"], date_str),
+        )
+        self._db.commit()
+
+    def _prune(self, now: datetime) -> None:
+        try:
+            obs_cutoff = (
+                now - timedelta(days=self.retention_observations)
+            ).timestamp()
+            self._db.execute(
+                "DELETE FROM sessions WHERE start_ts < ?", (obs_cutoff,))
+            sum_cutoff = (
+                now.date() - timedelta(days=self.retention_summaries)
+            ).isoformat()
+            self._db.execute(
+                "DELETE FROM daily_summaries WHERE date < ?", (sum_cutoff,))
+            self._db.commit()
+        except sqlite3.Error:
+            log.exception("activity retention prune failed")
+
+    def _rollover(self, st: _ClassState, class_name: str,
+                  now: datetime) -> None:
+        """Finalize st.date (an earlier day) and start now's day."""
+        old_date = datetime.fromisoformat(st.date).date()
+        old_midnight = datetime.combine(
+            old_date + timedelta(days=1), dtime(0, 0), tzinfo=now.tzinfo)
+        today_midnight = datetime.combine(
+            now.date(), dtime(0, 0), tzinfo=now.tzinfo)
+        reopen_zone = None
+        if st.candidate_since is not None:
+            self._credit(st, old_midnight, ZONE_UNKNOWN)
+            st.candidate_since = None
+            st.candidate_missed_s = 0.0
+        elif st.zone is not None:
+            if st.in_gap and st.last_det_time is not None:
+                self._credit(st, old_midnight, ZONE_UNKNOWN)
+                self._close_session(st, class_name, st.last_det_time,
+                                    "day_rollover")
+            else:
+                old_zone = st.zone
+                self._credit(st, old_midnight, old_zone)
+                self._close_session(st, class_name, old_midnight,
+                                    "day_rollover")
+                reopen_zone = old_zone
+        else:
+            self._credit(st, old_midnight, ZONE_UNKNOWN)
+        self._upsert_summary(class_name, st)
+        self._prune(now)
+        # Reset for the new day.
+        st.date = now.date().isoformat()
+        st.counters = {col: 0.0 for col in _COUNTER_COLS}
+        st.basking_visits = 0
+        st.first_seen = None
+        st.last_seen = None
+        st.last_det_time = None
+        st.last_center = None
+        st.in_gap = False
+        st.hide_fired = False
+        st.nodetect_active = False
+        st.nodetect_s = 0.0
+        st.nodetect_last_time = None
+        st.nodetect_fired = False
+        st.seg_start = today_midnight
+        st.last_obs_time = now
+        if reopen_zone is not None:
+            # Session continues into the new day from midnight.
+            st.zone = reopen_zone
+            st.session_start = today_midnight
+            if reopen_zone == ZONE_BASKING:
+                st.basking_visits = 1
+
+    # -- public API --------------------------------------------------------
+    def observe(self, now: datetime, class_name: str,
+                center: tuple[float, float] | None,
+                camera_ok: bool = True) -> list[dict]:
+        """Feed one scan result. Returns a list of event dicts."""
+        events: list[dict] = []
+        st = self._state_for(class_name, now)
+        if st.date != now.date().isoformat():
+            self._rollover(st, class_name, now)
+
+        if not camera_ok:
+            center = None
+
+        if center is None:
+            self._observe_missed(st, class_name, now, camera_ok)
+        else:
+            self._observe_detected(st, class_name, now, center, events)
+
+        # hiding_long, variant (a): too long in the hide zone.
+        if st.zone == ZONE_HIDE and st.session_start is not None:
+            if (now - st.session_start).total_seconds() >= self.hide_timeout_s \
+                    and not st.hide_fired:
+                st.hide_fired = True
+                events.append({
+                    "type": "hiding_long",
+                    "class": class_name,
+                    "reason": (
+                        f"in the hide zone continuously for over "
+                        f"{int(self.hide_timeout_s // 60)} minutes"
+                    ),
+                })
+        else:
+            st.hide_fired = False
+
+        # Timed events: hiding_long (not-detected variant) and the
+        # once-a-day activity_unusual pattern flag.
+        self._check_timed_events(st, class_name, now, events)
+
+        st.last_obs_time = now
+        self._upsert_summary(class_name, st)
+        return events
+
+    def _observe_missed(self, st: _ClassState, class_name: str,
+                        now: datetime, camera_ok: bool) -> None:
+        """Handle a scan with no usable detection."""
+        prev_obs = st.last_obs_time or now
+        if camera_ok:
+            st.gap_camera_only = False
+        elif not st.in_gap:
+            st.gap_camera_only = True
+        if st.candidate_since is not None:
+            # Candidate survives a short gap (settle clock keeps its
+            # original start); the missed span is remembered so a later
+            # confirmation does not count it as basking time.
+            st.candidate_missed_s += max(
+                0.0, (now - prev_obs).total_seconds())
+            if camera_ok and st.last_det_time is not None and \
+                    (now - st.last_det_time).total_seconds() > self.gap_s:
+                # Gap too long: candidate fails, all its time unknown.
+                self._credit(st, now, ZONE_UNKNOWN)
+                st.candidate_since = None
+                st.candidate_missed_s = 0.0
+            st.in_gap = True
+        elif st.zone is not None:
+            if camera_ok:
+                # Missed interval counts as unknown; the session itself
+                # only closes once the gap is exceeded.
+                self._credit(st, now, ZONE_UNKNOWN)
+                if st.last_det_time is not None and \
+                        (now - st.last_det_time).total_seconds() > self.gap_s:
+                    self._close_session(st, class_name, st.last_det_time,
+                                        "gap_timeout")
+            st.in_gap = True
+        else:
+            self._credit(st, now, ZONE_UNKNOWN)
+            st.in_gap = True
+
+        # hiding_long variant (b) bookkeeping: accumulated camera-OK
+        # not-detected time since the last detection.
+        if camera_ok:
+            if st.nodetect_active:
+                if st.nodetect_last_time is not None:
+                    st.nodetect_s += max(
+                        0.0, (now - st.nodetect_last_time).total_seconds())
+                st.nodetect_last_time = now
+            else:
+                st.nodetect_active = True
+                if st.last_det_time is not None:
+                    st.nodetect_s = max(
+                        0.0, (now - st.last_det_time).total_seconds())
+                else:
+                    st.nodetect_s = 0.0
+                st.nodetect_last_time = now
+        else:
+            # Camera-down time does not grow the not-detected bout.
+            if st.nodetect_active:
+                st.nodetect_last_time = now
+
+    def _observe_detected(self, st: _ClassState, class_name: str,
+                          now: datetime, center: tuple[float, float],
+                          events: list[dict]) -> None:
+        zone_now = self.zone_of(center)
+
+        # Movement accounting vs the previous detection.
+        if st.last_center is not None and st.last_det_time is not None:
+            interval = (now - st.last_det_time).total_seconds()
+            if 0 < interval <= self.gap_s:
+                dist = math.hypot(center[0] - st.last_center[0],
+                                  center[1] - st.last_center[1])
+                if dist < self.move_threshold:
+                    st.counters["rest_s"] += interval
+                else:
+                    st.counters["active_s"] += interval
+
+        was_in_gap = st.in_gap
+        gap_exceeded = (
+            st.last_det_time is not None
+            and (now - st.last_det_time).total_seconds() > self.gap_s
+        )
+        # A gap made purely of camera failures never closes a session
+        # or kills a candidate by itself, however long it lasted.
+        pure_down_gap = was_in_gap and st.gap_camera_only
+
+        if st.candidate_since is not None:
+            if was_in_gap:
+                # Account the tail of the gap (last missed scan -> now)
+                # as missed candidate time too.
+                if st.last_obs_time is not None:
+                    st.candidate_missed_s += max(
+                        0.0, (now - st.last_obs_time).total_seconds())
+            if was_in_gap and (
+                    (gap_exceeded and not pure_down_gap)
+                    or zone_now != ZONE_BASKING):
+                # Candidate died during the gap: all its time unknown.
+                self._credit(st, now, ZONE_UNKNOWN)
+                st.candidate_since = None
+                st.candidate_missed_s = 0.0
+                self._start_fresh(st, zone_now, now)
+            elif zone_now == ZONE_BASKING:
+                if (now - st.candidate_since).total_seconds() >= self.settle_s:
+                    # Confirm: in-zone time counts as basking, the
+                    # missed span inside it counts as unknown.
+                    missed = min(st.candidate_missed_s,
+                                 (now - st.candidate_since).total_seconds())
+                    in_zone = (now - st.candidate_since).total_seconds() - missed
+                    st.counters["basking_s"] += max(0.0, in_zone)
+                    st.counters["unknown_s"] += max(0.0, missed)
+                    st.seg_start = now
+                    candidate_start = st.candidate_since
+                    st.candidate_since = None
+                    st.candidate_missed_s = 0.0
+                    self._open_session(st, ZONE_BASKING, candidate_start)
+                # else: still settling; nothing credited yet.
+            else:
+                # Walked out before settling: never counted as basking.
+                self._credit(st, now, ZONE_UNKNOWN)
+                st.candidate_since = None
+                st.candidate_missed_s = 0.0
+                self._start_fresh(st, zone_now, now)
+        elif st.zone is not None:
+            if was_in_gap:
+                # The missed span was already credited as unknown by the
+                # missed observations; credit any remainder.
+                self._credit(st, now, ZONE_UNKNOWN)
+                if zone_now != st.zone or (
+                        gap_exceeded and not pure_down_gap):
+                    self._close_session(
+                        st, class_name,
+                        st.last_det_time or now, "zone_change")
+                    self._start_fresh(st, zone_now, now)
+                # else: same zone, gap within limits or purely a camera
+                # outage — the session continues.
+            else:
+                self._credit(st, now, st.zone)
+                if zone_now != st.zone:
+                    self._close_session(st, class_name, now, "zone_change")
+                    self._start_fresh(st, zone_now, now)
+        else:
+            # Unknown state: time up to now was unknown.
+            self._credit(st, now, ZONE_UNKNOWN)
+            self._start_fresh(st, zone_now, now)
+
+        st.in_gap = False
+        st.gap_camera_only = True
+        st.last_det_time = now
+        st.last_center = (float(center[0]), float(center[1]))
+        iso = now.isoformat()
+        if st.first_seen is None:
+            st.first_seen = iso
+        st.last_seen = iso
+
+        # Detection ends any not-detected bout (the event itself is
+        # emitted from _check_timed_events on missed observations).
+        st.nodetect_active = False
+        st.nodetect_s = 0.0
+        st.nodetect_last_time = None
+        st.nodetect_fired = False
+
+    def _start_fresh(self, st: _ClassState, zone_now: str,
+                     now: datetime) -> None:
+        """Open a session/candidate for a detection with no open state."""
+        st.seg_start = now
+        if zone_now == ZONE_BASKING:
+            st.candidate_since = now
+            st.candidate_missed_s = 0.0
+        else:
+            self._open_session(st, zone_now, now)
+
+    def _check_timed_events(self, st: _ClassState, class_name: str,
+                            now: datetime, events: list[dict]) -> None:
+        # hiding_long variant (b) fires from here so it is evaluated on
+        # every observation, including missed ones.
+        if st.nodetect_active and st.nodetect_s >= self.hide_timeout_s \
+                and not st.nodetect_fired:
+            st.nodetect_fired = True
+            events.append({
+                "type": "hiding_long",
+                "class": class_name,
+                "reason": (
+                    f"not detected for over "
+                    f"{int(self.hide_timeout_s // 60)} minutes while the "
+                    f"camera was working"
+                ),
+            })
+        # activity_unusual: once per day, not before 16:00 local, needs
+        # a 14-day baseline, fires when today's basking is under half
+        # the baseline full-day median.
+        if (now.hour, now.minute) < (16, 0):
+            return
+        if st.unusual_fired_date == st.date:
+            return
+        base = self._baseline_median_basking(
+            class_name, before=st.date, min_days=14, days=14)
+        if base is None:
+            return
+        if st.counters["basking_s"] < 0.5 * base:
+            st.unusual_fired_date = st.date
+            events.append({
+                "type": "activity_unusual",
+                "class": class_name,
+                "reason": (
+                    f"basking time today ({st.counters['basking_s'] / 60:.0f} "
+                    f"min) is under half the usual full day "
+                    f"({base / 60:.0f} min) for {class_name}"
+                ),
+            })
+
+    # -- environment (Phase 4) ---------------------------------------------
+    def observe_env(self, now: datetime, temperature: float | None,
+                    humidity: float | None) -> None:
+        """Sample enclosure temperature/humidity into today's summary."""
+        date_str = now.date().isoformat()
+        if self._env_date != date_str:
+            self._env_date = date_str
+            self._env = self._fresh_env()
+        env = self._env
+        if temperature is not None:
+            t = float(temperature)
+            env["temp_min"] = t if env["temp_min"] is None else min(env["temp_min"], t)
+            env["temp_max"] = t if env["temp_max"] is None else max(env["temp_max"], t)
+            env["temp_sum"] += t
+            env["temp_count"] += 1
+        if humidity is not None:
+            env["hum_sum"] += float(humidity)
+            env["hum_count"] += 1
+        self._write_env_columns(date_str)
+
+    # -- reporting -----------------------------------------------------------
+    def baseline(self, class_name: str, days: int = 14) -> dict | None:
+        """Median routine over prior days (excluding today).
+
+        Returns None when fewer than 7 prior days of summaries exist.
+        """
+        st = self._states.get(class_name)
+        before = st.date if st is not None else datetime.now() \
+            .astimezone().date().isoformat()
+        rows = self._db.execute(
+            "SELECT basking_s, hide_s, elsewhere_s, active_s, rest_s"
+            " FROM daily_summaries WHERE class = ? AND date < ?"
+            " ORDER BY date DESC LIMIT ?",
+            (class_name, before, days),
+        ).fetchall()
+        if len(rows) < 7:
+            return None
+        cols = ("basking_s", "hide_s", "elsewhere_s", "active_s", "rest_s")
+        result = {col: float(statistics.median(r[i] for r in rows))
+                  for i, col in enumerate(cols)}
+        result["days"] = len(rows)
+        return result
+
+    def _baseline_median_basking(self, class_name: str, before: str,
+                                 min_days: int, days: int) -> float | None:
+        rows = self._db.execute(
+            "SELECT basking_s FROM daily_summaries WHERE class = ?"
+            " AND date < ? ORDER BY date DESC LIMIT ?",
+            (class_name, before, days),
+        ).fetchall()
+        if len(rows) < min_days:
+            return None
+        return float(statistics.median(r[0] for r in rows))
+
+    def today_snapshot(self, class_name: str) -> dict:
+        """Current zone + today's counters (minutes as floats)."""
+        st = self._states.get(class_name)
+        if st is None:
+            now = datetime.now().astimezone()
+            st = _ClassState(now.date().isoformat(), now)
+        c = st.counters
+        snap = {
+            "class": class_name,
+            "date": st.date,
+            "current_zone": st.zone or ZONE_UNKNOWN,
+            "basking_minutes": c["basking_s"] / 60.0,
+            "hide_minutes": c["hide_s"] / 60.0,
+            "elsewhere_minutes": c["elsewhere_s"] / 60.0,
+            "unknown_minutes": c["unknown_s"] / 60.0,
+            "active_minutes": c["active_s"] / 60.0,
+            "rest_minutes": c["rest_s"] / 60.0,
+            "basking_visits": int(st.basking_visits),
+            "first_seen": st.first_seen,
+            "last_seen": st.last_seen,
+        }
+        base = self.baseline(class_name)
+        if base is not None:
+            snap["baseline_basking_minutes"] = base["basking_s"] / 60.0
+            snap["baseline_days"] = base["days"]
+        return snap

@@ -32,9 +32,11 @@ import os
 import sys
 import time
 import traceback
+from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from activity import ActivityTracker  # noqa: E402
 from config import ConfigError, load_config  # noqa: E402
 from detector import make_detector  # noqa: E402
 from ha_api import CameraError, HAError, HomeAssistantAPI  # noqa: E402
@@ -145,12 +147,17 @@ def _frame_array(jpeg_bytes: bytes, analysis_width: int):
 class Worker:
     """One poll cycle, factored for testability (run_once)."""
 
-    def __init__(self, config: dict, ha, detector, publisher, collector):
+    def __init__(self, config: dict, ha, detector, publisher, collector,
+                 tracker=None):
         self.config = config
         self.ha = ha
         self.detector = detector
         self.publisher = publisher
         self.collector = collector
+        self.tracker = tracker
+        self._activity_published: dict[str, tuple] = {}
+        self._last_env_read = 0.0
+        self.env_interval = float(config.get("env_read_interval", 60.0))
         self.threshold = float(config.get("confidence_threshold", 0.45))
         self.low = float(config.get("uncertainty_low", 0.20))
         self.entity = config["camera_entity"]
@@ -186,6 +193,17 @@ class Worker:
             # Camera down ≠ animal absent: publish nothing this cycle.
             log.warning("camera fetch failed: %s", exc)
             summary["camera_ok"] = False
+            if self.tracker is not None:
+                # The tracker counts camera-down time as unknown; it
+                # never opens or closes a session because of it.
+                now_dt = datetime.now().astimezone()
+                for cls in self.classes:
+                    events = self.tracker.observe(
+                        now_dt, cls, None, camera_ok=False)
+                    self._handle_activity_events(events)
+                heartbeat_due = (
+                    time.monotonic() - self._last_publish_at) >= self.heartbeat
+                self._publish_activity(heartbeat_due)
             return summary
         frame = _frame_array(jpeg, int(self.config.get("analysis_width", 640)))
         detections = self.detector.detect(frame)
@@ -194,8 +212,10 @@ class Worker:
         published_any = False
         changed: list[str] = []
         best_overall = 0.0
+        now_dt = datetime.now().astimezone()
         for cls in self.classes:
-            confs = [d.confidence for d in detections if d.label == cls]
+            cls_dets = [d for d in detections if d.label == cls]
+            confs = [d.confidence for d in cls_dets]
             best = max(confs) if confs else 0.0
             best_overall = max(best_overall, best)
             present = best >= self.threshold
@@ -215,8 +235,21 @@ class Worker:
                 self._published[cls] = signature
                 published_any = True
             summary["present"][cls] = present
+            if self.tracker is not None:
+                strong = [d for d in cls_dets
+                          if d.confidence >= self.threshold]
+                center = (
+                    max(strong, key=lambda d: d.confidence).center
+                    if strong else None
+                )
+                events = self.tracker.observe(
+                    now_dt, cls, center, camera_ok=True)
+                self._handle_activity_events(events)
         if published_any:
             self._last_publish_at = time.monotonic()
+        if self.tracker is not None:
+            self._read_env(now_dt)
+            self._publish_activity(heartbeat_due)
         if changed and self.snapshot_on_event:
             summary["snapshot_saved"] = self._save_snapshot(jpeg, changed)
         saved = self.collector.consider(
@@ -256,6 +289,98 @@ class Worker:
         except OSError as exc:
             log.warning("snapshot save failed: %s", exc)
             return None
+
+    # -- activity tracking (optional; tracker is None when disabled) ----
+    def _handle_activity_events(self, events) -> None:
+        """Notify on tracker events the user opted into. Best-effort."""
+        if not events:
+            return
+        service = str(self.config.get("notify_service", "")).strip()
+        enabled = self.config.get("notify_events") or []
+        for event in events:
+            etype = event.get("type")
+            if etype not in ("hiding_long", "activity_unusual"):
+                continue
+            cls = event.get("class", "animal")
+            reason = event.get("reason", "")
+            log.info("activity event: %s %s (%s)", etype, cls, reason)
+            if not service or etype not in enabled:
+                continue
+            if etype == "hiding_long":
+                title = "Animal Detector: hiding a long time"
+                message = (
+                    f"{cls}: {reason}. This is from camera zone/time "
+                    f"tracking only — a look at the enclosure is the "
+                    f"way to check."
+                )
+            else:
+                title = "Animal Detector: unusual activity pattern"
+                message = (
+                    f"{reason}. This is an unusual pattern compared "
+                    f"with the animal's own recent routine and is "
+                    f"worth a look — it is not a health diagnosis."
+                )
+            try:
+                self.ha.notify(service, title, message)
+            except Exception:
+                log.exception("activity event notification failed")
+
+    def _publish_activity(self, heartbeat_due: bool) -> None:
+        """Publish activity snapshots on change, or on the heartbeat.
+
+        "Change" means zone or basking-visit count changed; the
+        minute counters ride along. This bounds activity traffic to
+        roughly the presence heartbeat rate instead of every scan.
+        """
+        publish = getattr(self.publisher, "publish_activity", None)
+        if self.tracker is None or publish is None:
+            return
+        for cls in self.classes:
+            snapshot = self.tracker.today_snapshot(cls)
+            signature = (snapshot.get("current_zone"),
+                         snapshot.get("basking_visits"))
+            if heartbeat_due or self._activity_published.get(cls) != signature:
+                publish(cls, snapshot)
+                self._activity_published[cls] = signature
+
+    def _read_env(self, now_dt) -> None:
+        """Sample configured temperature/humidity entities (read-only).
+
+        At most once per env_interval seconds; unparseable or missing
+        states become None and never break the scan cycle.
+        """
+        temp_entity = str(self.config.get("temperature_entity", "")).strip()
+        hum_entity = str(self.config.get("humidity_entity", "")).strip()
+        if not temp_entity and not hum_entity:
+            return
+        now_mono = time.monotonic()
+        if now_mono - self._last_env_read < self.env_interval:
+            return
+        self._last_env_read = now_mono
+
+        def read(entity):
+            if not entity:
+                return None
+            try:
+                state = self.ha.get_state(entity)
+            except Exception as exc:
+                log.debug("env read failed for %s: %s", entity, exc)
+                return None
+            if not isinstance(state, dict):
+                return None
+            try:
+                return float(state.get("state"))
+            except (TypeError, ValueError):
+                log.debug(
+                    "env state for %s is not numeric: %r",
+                    entity, state.get("state"))
+                return None
+
+        try:
+            self.tracker.observe_env(
+                now_dt, read(temp_entity), read(hum_entity))
+        except Exception:
+            log.exception("observe_env failed")
 
     def run_forever(self) -> None:
         interval = int(self.config.get("scan_interval", 10))
@@ -304,6 +429,11 @@ def main() -> int:
             classes,
             discovery_prefix=config.get("discovery_prefix", "homeassistant"),
         )
+        # Set post-construction: the flag is a plain attribute, and
+        # keeping the constructor call unchanged leaves existing
+        # publisher stubs/factories working.
+        publisher.activity_enabled = bool(
+            config.get("activity_enabled", False))
         try:
             publisher.connect()
         except MqttError as exc:
@@ -313,13 +443,21 @@ def main() -> int:
             config.get("uncertain_dir", "/data/uncertain"),
             max_frames=int(config.get("max_uncertain_frames", 200)),
         )
-        worker = Worker(config, ha, detector, publisher, collector)
+        tracker = None
+        if config.get("activity_enabled"):
+            tracker = ActivityTracker(config)
+            log.info(
+                "activity tracking enabled (db: %s)", tracker.db_path)
+        worker = Worker(config, ha, detector, publisher, collector,
+                        tracker=tracker)
         try:
             worker.run_forever()
         except KeyboardInterrupt:
             pass
         finally:
             publisher.disconnect()
+            if tracker is not None:
+                tracker.close()
     except Exception as exc:  # fatal: save a crash report, then exit
         crash_dir = str(
             config.get("crash_log_dir", "/share/animal_detector/logs")

@@ -74,6 +74,29 @@ def resolve_mqtt_settings(config: dict, ha_api=None) -> dict:
     return settings
 
 
+# Activity sensors published per class when activity tracking is
+# enabled: (sensor key, unit_of_measurement or None). States come from
+# ActivityTracker.today_snapshot() via publish_activity().
+ACTIVITY_SENSORS = (
+    ("current_zone", None),
+    ("basking_minutes_today", "min"),
+    ("basking_visits_today", None),
+    ("hide_minutes_today", "min"),
+    ("active_minutes_today", "min"),
+    ("rest_minutes_today", "min"),
+)
+
+# publish_activity() snapshot key for each ACTIVITY_SENSORS key.
+_ACTIVITY_SNAPSHOT_KEYS = {
+    "current_zone": "current_zone",
+    "basking_minutes_today": "basking_minutes",
+    "basking_visits_today": "basking_visits",
+    "hide_minutes_today": "hide_minutes",
+    "active_minutes_today": "active_minutes",
+    "rest_minutes_today": "rest_minutes",
+}
+
+
 class MqttPublisher:
     """Discovery + presence state for one camera and its model classes."""
 
@@ -84,6 +107,7 @@ class MqttPublisher:
         class_names,
         discovery_prefix: str = "homeassistant",
         client=None,
+        activity_enabled: bool = False,
     ):
         self.settings = settings
         self.camera_entity = camera_entity
@@ -92,6 +116,7 @@ class MqttPublisher:
         self.class_names = list(class_names)
         self.prefix = discovery_prefix.strip("/")
         self.availability_topic = f"animal_detector/{self.node}/availability"
+        self.activity_enabled = bool(activity_enabled)
         self._client = client  # injectable for tests
 
     # -- topics / discovery payloads ------------------------------------
@@ -103,6 +128,17 @@ class MqttPublisher:
 
     def attributes_topic(self, class_name: str) -> str:
         return f"animal_detector/{self.node}/{slugify(class_name)}/attributes"
+
+    def activity_state_topic(self, class_name: str, sensor_key: str) -> str:
+        return (
+            f"animal_detector/{self.node}/{slugify(class_name)}/{sensor_key}"
+        )
+
+    def activity_attributes_topic(self, class_name: str) -> str:
+        return (
+            f"animal_detector/{self.node}/{slugify(class_name)}"
+            f"/activity_attributes"
+        )
 
     def _device_block(self) -> dict:
         return {
@@ -148,6 +184,25 @@ class MqttPublisher:
                     json.dumps(seen_cfg),
                 )
             )
+            if self.activity_enabled:
+                for sensor_key, unit in ACTIVITY_SENSORS:
+                    act_cfg = {
+                        "name": f"{cls} {sensor_key.replace('_', ' ')}",
+                        "unique_id": f"{self.device_id}_{cslug}_{sensor_key}",
+                        "state_topic": self.activity_state_topic(
+                            cls, sensor_key),
+                        "availability_topic": self.availability_topic,
+                        "device": self._device_block(),
+                    }
+                    if unit:
+                        act_cfg["unit_of_measurement"] = unit
+                    msgs.append(
+                        (
+                            f"{self.prefix}/sensor/"
+                            f"{self.node}_{cslug}_{sensor_key}/config",
+                            json.dumps(act_cfg),
+                        )
+                    )
         return msgs
 
     # -- connection ------------------------------------------------------
@@ -240,3 +295,33 @@ class MqttPublisher:
                 qos=1,
                 retain=True,
             )
+
+    def publish_activity(self, class_name: str, snapshot: dict) -> None:
+        """Publish one class's activity snapshot (zone + today's totals).
+
+        Sensor states go to their own retained topics; the full
+        snapshot (including baseline fields, when the tracker provides
+        them) goes to the activity attributes topic as JSON.
+        """
+        if self._client is None:
+            raise MqttError("publish attempted before connect()")
+        for sensor_key, _unit in ACTIVITY_SENSORS:
+            value = snapshot.get(_ACTIVITY_SNAPSHOT_KEYS[sensor_key])
+            if value is None:
+                continue
+            if isinstance(value, float):
+                payload = f"{value:.1f}"
+            else:
+                payload = str(value)
+            self._client.publish(
+                self.activity_state_topic(class_name, sensor_key),
+                payload,
+                qos=1,
+                retain=True,
+            )
+        self._client.publish(
+            self.activity_attributes_topic(class_name),
+            json.dumps(snapshot),
+            qos=1,
+            retain=True,
+        )

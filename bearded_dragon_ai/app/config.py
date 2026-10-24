@@ -11,7 +11,13 @@ import os
 
 OPTIONS_PATH = os.environ.get("BD_OPTIONS_PATH", "/data/options.json")
 
-KNOWN_NOTIFY_EVENTS = ("camera_offline", "camera_recovered", "hiding_long", "crash")
+KNOWN_NOTIFY_EVENTS = (
+    "camera_offline",
+    "camera_recovered",
+    "hiding_long",
+    "activity_unusual",
+    "crash",
+)
 LOG_LEVELS = ("debug", "info", "warning", "error")
 
 
@@ -31,6 +37,12 @@ DEFAULTS = {
     "basking_settle_seconds": 120,
     "moving_motion_threshold": 0.02,
     "hide_timeout_minutes": 30,
+    # Activity tracking (zone/session history, app/activity.py). Off by
+    # default: presence behaviour is unchanged until it is switched on.
+    "activity_enabled": False,
+    "activity_gap_seconds": 300,
+    "temperature_entity": "",
+    "humidity_entity": "",
     "snapshot_on_event": True,
     "max_snapshots": 200,
     "retention_days_observations": 14,
@@ -53,6 +65,7 @@ DEFAULTS = {
     "notify_service": "",
     "notify_events": ["camera_offline", "camera_recovered", "crash"],
     "crash_log_dir": "/share/animal_detector/logs",
+    "activity_db_path": "/share/animal_detector/activity.db",
     "log_level": "info",
 }
 
@@ -104,6 +117,20 @@ def load_config(path: str = OPTIONS_PATH) -> dict:
 
     if not 2 <= int(cfg["scan_interval"]) <= 3600:
         raise ConfigError("scan_interval must be between 2 and 3600 seconds")
+
+    cfg["activity_enabled"] = bool(cfg["activity_enabled"])
+    if not 30 <= int(cfg["activity_gap_seconds"]) <= 3600:
+        raise ConfigError(
+            "activity_gap_seconds must be between 30 and 3600 seconds")
+
+    for key in ("temperature_entity", "humidity_entity"):
+        value = str(cfg[key]).strip()
+        if value and "." not in value:
+            raise ConfigError(
+                f"{key} must be a Home Assistant entity id like "
+                f"'sensor.terrarium_temperature', got {value!r}"
+            )
+        cfg[key] = value
 
     level = str(cfg["log_level"]).lower()
     if level not in LOG_LEVELS:
