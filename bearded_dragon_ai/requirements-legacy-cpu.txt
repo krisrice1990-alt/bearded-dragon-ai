@@ -1,0 +1,23 @@
+# Legacy-CPU runtime dependencies — installed by the Dockerfile ONLY
+# when an x86_64 build host's CPU has no AVX2 (older Intel PCs, e.g.
+# pre-Haswell Core / early Atom / Bay Trail). Home Assistant builds the
+# add-on image on the user's own machine, so build host == run host and
+# the Dockerfile can pick the set the CPU can actually execute. Every
+# other machine installs requirements.txt, unchanged.
+#
+#  - onnxruntime : pinned to 1.17.3 for this path. Its wheels predate the
+#                  AVX2 baseline of current releases (whose binaries die
+#                  with SIGILL — "Illegal instruction" — on CPUs without
+#                  AVX2). 1.17.3 is the last 1.17 patch; the 1.16 line
+#                  cannot be used here at all because it ships no
+#                  Python 3.12 wheel (binary resolution checked against
+#                  PyPI 2026-10-24: earliest cp312 wheel is 1.17.0).
+#  - numpy       : 1.26.4, the final 1.26 patch. onnxruntime 1.17
+#                  predates numpy 2 support, so this path stays on the
+#                  numpy 1.x line the runtime was built against.
+#  - Pillow / paho-mqtt : identical pins to requirements.txt — neither
+#                  has any AVX2 dependency.
+paho-mqtt==2.1.0
+Pillow==11.1.0
+numpy==1.26.4
+onnxruntime==1.17.3

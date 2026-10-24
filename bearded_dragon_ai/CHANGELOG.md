@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.4
+
+- Older Intel PCs now work: Home Assistant builds the add-on on your
+  own machine, so the build checks the CPU — an x86_64 processor
+  without AVX2 (older Intel, e.g. pre-Haswell) automatically gets a
+  compatible set of runtime libraries (onnxruntime 1.17.3 / numpy
+  1.26.4) instead of the current ones, whose binaries cannot run on
+  those CPUs. Machines with AVX2 and ARM machines are unchanged.
+
 ## 1.1.3
 
 - Crash logs: a fatal crash now writes a timestamped report to
