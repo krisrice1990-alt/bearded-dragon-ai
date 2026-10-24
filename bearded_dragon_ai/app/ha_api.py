@@ -1,0 +1,145 @@
+"""Talk to Home Assistant through the Supervisor-proxied Core API.
+
+Uses only documented endpoints:
+  GET  /core/api/states/<entity_id>          entity state (camera status)
+  GET  /core/api/camera_proxy/<entity_id>    one JPEG frame, no stream needed
+  POST /core/api/services/<domain>/<svc>     service calls (notify ONLY)
+  GET  /services/mqtt                        MQTT broker credentials (optional)
+
+Authentication is the Supervisor token injected as SUPERVISOR_TOKEN. Nothing
+is hard-coded: no tokens, passwords or URLs live in this file.
+
+SAFETY: call_service() refuses every service domain except "notify". This
+add-on must never be able to touch heaters, lights, UVB lamps, plugs,
+thermostats or any other control domain, and there is a unit test that
+enforces this (tests/test_no_control.py).
+"""
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+
+SUPERVISOR_BASE = "http://supervisor"
+
+#: The ONLY Home Assistant service domain this add-on may ever call.
+#: Everything else raises ForbiddenServiceCall.
+ALLOWED_SERVICE_DOMAINS = ("notify",)
+
+
+class HAError(Exception):
+    """Base class for Home Assistant communication errors."""
+
+
+class CameraUnavailable(HAError):
+    """The camera entity does not exist or Home Assistant reports a problem."""
+
+
+class CameraError(HAError):
+    """Transport-level failure while talking to Home Assistant / the camera."""
+
+
+class ForbiddenServiceCall(HAError):
+    """Blocked attempt to call a service outside the allow-list."""
+
+
+class HomeAssistantAPI:
+    def __init__(self, token: str | None = None,
+                 base: str = SUPERVISOR_BASE, timeout: int = 15):
+        self.base = base.rstrip("/")
+        self.timeout = timeout
+        if token is None:
+            token = os.environ.get("SUPERVISOR_TOKEN", "")
+        self.token = token
+
+    # -- low level ------------------------------------------------------
+    def _request(self, method: str, path: str, payload: dict | None = None):
+        """Returns (status_code, body_bytes). Raises HAError on transport failure."""
+        url = self.base + path
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        if self.token:
+            req.add_header("Authorization", "Bearer " + self.token)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read()
+            except Exception:
+                body = b""
+            return exc.code, body
+        except Exception as exc:  # URLError, timeout, connection reset, ...
+            raise CameraError(f"request to {path} failed: {exc}") from exc
+
+    # -- camera ---------------------------------------------------------
+    def get_state(self, entity_id: str) -> dict | None:
+        """Return the entity's state dict, or None if Home Assistant has none."""
+        status, body = self._request("GET", f"/core/api/states/{entity_id}")
+        if status == 404:
+            return None
+        if status != 200:
+            raise CameraError(f"states API returned HTTP {status}")
+        try:
+            return json.loads(body.decode("utf-8"))
+        except ValueError as exc:
+            raise CameraError(f"states API returned invalid JSON: {exc}") from exc
+
+    def fetch_snapshot(self, entity_id: str) -> bytes:
+        """Fetch one JPEG frame via camera_proxy. No stream is opened."""
+        status, body = self._request("GET", f"/core/api/camera_proxy/{entity_id}")
+        if status == 404:
+            raise CameraUnavailable(
+                f"camera {entity_id} not found (HTTP 404). "
+                "Check camera_entity in the add-on configuration."
+            )
+        if status != 200:
+            raise CameraError(
+                f"camera_proxy for {entity_id} returned HTTP {status}"
+            )
+        if len(body) < 100 or not body.startswith(b"\xff\xd8"):
+            raise CameraError(
+                f"camera_proxy for {entity_id} did not return a JPEG image"
+            )
+        return body
+
+    # -- services (notify only) ------------------------------------------
+    def call_service(self, domain: str, service: str, data: dict | None = None) -> None:
+        """Call a Home Assistant service. Only the 'notify' domain is allowed."""
+        if domain not in ALLOWED_SERVICE_DOMAINS:
+            raise ForbiddenServiceCall(
+                f"refusing to call service domain {domain!r}: this add-on may "
+                f"only call {ALLOWED_SERVICE_DOMAINS}. It must never control "
+                "heaters, lights, plugs or thermostats."
+            )
+        status, _body = self._request(
+            "POST", f"/core/api/services/{domain}/{service}", payload=data or {}
+        )
+        if status not in (200, 201):
+            raise HAError(f"service {domain}.{service} returned HTTP {status}")
+
+    def notify(self, notify_service: str, title: str, message: str) -> None:
+        """Send a notification via e.g. 'notify.mobile_app_phone'."""
+        if "." not in notify_service:
+            raise HAError(f"invalid notify service {notify_service!r}")
+        domain, service = notify_service.split(".", 1)
+        self.call_service(domain, service, {"title": title, "message": message})
+
+    # -- supervisor services ---------------------------------------------
+    def get_mqtt_service(self) -> dict | None:
+        """Return MQTT broker credentials from the Supervisor, if configured."""
+        status, body = self._request("GET", "/services/mqtt")
+        if status == 404:
+            return None
+        if status != 200:
+            raise HAError(f"supervisor MQTT service lookup returned HTTP {status}")
+        try:
+            info = json.loads(body.decode("utf-8"))
+        except ValueError as exc:
+            raise HAError(f"invalid MQTT service JSON: {exc}") from exc
+        if not info.get("host"):
+            return None
+        return info

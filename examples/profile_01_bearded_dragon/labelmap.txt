@@ -1,0 +1,2 @@
+0 bearded_dragon
+1 heating_lamp

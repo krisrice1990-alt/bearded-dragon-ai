@@ -1,0 +1,78 @@
+name: Animal Detector
+description: >-
+  Train-your-own animal detector for Home Assistant. You label photos from
+  your own camera, train a model on them, and this add-on detects that
+  animal in the camera feed and publishes presence to Home Assistant
+  (binary sensor via MQTT discovery). Detection only — it never controls
+  heaters, lights, switches or thermostats; Home Assistant automations do
+  any switching. Local only, no cloud, no subscriptions.
+version: "1.0.0"
+slug: bearded_dragon_ai
+init: false
+arch:
+  - aarch64
+  - amd64
+startup: application
+boot: auto
+hassio_api: true
+homeassistant_api: true
+options:
+  camera_entity: camera.terrarium
+  scan_interval: 10
+  analysis_width: 192
+  motion_threshold: 25
+  min_blob_area: 120
+  confidence_threshold: 0.45
+  basking_zone: [0.55, 0.05, 0.95, 0.45]
+  hide_zone: [0.02, 0.55, 0.3, 0.95]
+  basking_settle_seconds: 120
+  moving_motion_threshold: 0.02
+  hide_timeout_minutes: 30
+  snapshot_on_event: true
+  max_snapshots: 200
+  retention_days_observations: 14
+  retention_days_summaries: 365
+  retention_days_snapshots: 7
+  model_path: ""
+  model_sha256: ""
+  labelmap_path: ""
+  mqtt_host: ""
+  mqtt_port: 1883
+  mqtt_use_tls: false
+  mqtt_username: ""
+  mqtt_password: ""
+  discovery_prefix: homeassistant
+  notify_service: ""
+  notify_events:
+    - camera_offline
+    - camera_recovered
+  log_level: info
+schema:
+  camera_entity: str
+  scan_interval: int(5,300)
+  analysis_width: int(96,640)
+  motion_threshold: int(5,100)
+  min_blob_area: int(20,5000)
+  confidence_threshold: float(0.1,0.99)
+  basking_zone: list(float)
+  hide_zone: list(float)
+  basking_settle_seconds: int(10,1800)
+  moving_motion_threshold: float(0.001,0.5)
+  hide_timeout_minutes: int(5,480)
+  snapshot_on_event: bool
+  max_snapshots: int(0,2000)
+  retention_days_observations: int(1,365)
+  retention_days_summaries: int(30,3650)
+  retention_days_snapshots: int(1,90)
+  model_path: str
+  model_sha256: str
+  labelmap_path: str
+  mqtt_host: str
+  mqtt_port: port
+  mqtt_use_tls: bool
+  mqtt_username: str
+  mqtt_password: password
+  discovery_prefix: str
+  notify_service: str
+  notify_events: list(str)
+  log_level: list(debug|info|warning|error)

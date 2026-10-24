@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Bearded Dragon Label Tool</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 12px; background: #141414; color: #eee; }
+  h1 { font-size: 1.1rem; margin: 0 0 8px; }
+  p.hint { font-size: 0.85rem; color: #aaa; margin: 0 0 10px; }
+  #bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  button, label.filebtn {
+    background: #2e7d32; color: #fff; border: none; border-radius: 8px;
+    padding: 10px 14px; font-size: 0.95rem; cursor: pointer;
+  }
+  button.secondary { background: #424242; }
+  button.warn { background: #b26a00; }
+  button:disabled { opacity: 0.4; }
+  input[type=file] { display: none; }
+  #stage { position: relative; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #c { display: block; max-width: 100%; border-radius: 8px; background: #000; }
+  #meta { font-size: 0.9rem; color: #ccc; margin: 8px 0; }
+  #progress { font-size: 0.85rem; color: #8f8; margin: 8px 0; }
+</style>
+</head>
+<body>
+<h1>🦎 Bearded Dragon Label Tool</h1>
+<p class="hint">Draw a box around the whole visible dragon (finger or mouse: drag diagonally).
+One class only. If he's not visible, tap "No dragon here". Progress auto-saves on this device.</p>
+
+<div id="bar">
+  <label class="filebtn" for="picker">📷 Load photos</label>
+  <input type="file" id="picker" accept="image/*" multiple>
+  <button id="prev" class="secondary">◀ Prev</button>
+  <button id="next" class="secondary">Next ▶</button>
+  <button id="undo" class="secondary">Undo box</button>
+  <button id="empty" class="warn">No dragon here</button>
+  <button id="save">💾 Save label (.txt)</button>
+  <button id="saveall" class="secondary">💾 Save ALL labels</button>
+</div>
+
+<div id="meta">No photos loaded yet.</div>
+<div id="stage"><canvas id="c"></canvas></div>
+<div id="progress"></div>
+
+<script>
+const LS_KEY = 'bd-labels-v1';
+let files = [];        // {name, url}
+let idx = 0;
+let img = new Image();
+let boxes = [];       // normalized {x1,y1,x2,y2} for current image
+let drawing = null;
+let loadToken = 0;  // guards against out-of-order image loads
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem(LS_KEY) || '{}'); } catch(e) { saved = {}; }
+function persist() { try { localStorage.setItem(LS_KEY, JSON.stringify(saved)); } catch(e){} }
+
+document.getElementById('picker').addEventListener('change', e => {
+  files = [...e.target.files].map(f => ({ name: f.name, url: URL.createObjectURL(f) }));
+  idx = 0;
+  if (files.length) showImage(0);
+});
+
+function baseName(n) { return n.replace(/\.[^.]+$/, ''); }
+
+function showImage(i) {
+  idx = (i + files.length) % files.length;
+  const f = files[idx];
+  boxes = (saved[f.name] || []).map(b => ({x1:b[0],y1:b[1],x2:b[2],y2:b[3]}));
+  const token = ++loadToken;
+  img.onload = () => {
+    if (token !== loadToken) return;  // a newer photo was requested; ignore this stale load
+    const maxW = document.getElementById('stage').clientWidth || window.innerWidth - 24;
+    const scale = Math.min(1, maxW / img.naturalWidth);
+    canvas.width = Math.round(img.naturalWidth * scale);
+    canvas.height = Math.round(img.naturalHeight * scale);
+    redraw();
+    updateMeta();
+  };
+  img.src = f.url;
+}
+
+function redraw(rubber) {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const draw = (b, color) => {
+    ctx.strokeStyle = color; ctx.lineWidth = 3;
+    ctx.strokeRect(b.x1*canvas.width, b.y1*canvas.height,
+                   (b.x2-b.x1)*canvas.width, (b.y2-b.y1)*canvas.height);
+  };
+  boxes.forEach(b => draw(b, '#4caf50'));
+  if (rubber) draw(rubber, '#ffeb3b');
+}
+
+function updateMeta() {
+  const f = files[idx];
+  const done = Object.keys(saved).length;
+  const state = !(f.name in saved) ? ' — not done yet'
+              : (saved[f.name].length ? ' — ✓ labeled' : ' — ✓ checked, no dragon');
+  document.getElementById('meta').textContent =
+    `${idx+1} / ${files.length} — ${f.name} — ${boxes.length} box(es)${state}`;
+  document.getElementById('progress').textContent =
+    `Labeled in this browser: ${done} photo(s)`;
+}
+
+function pos(e) {
+  const r = canvas.getBoundingClientRect();
+  return {
+    x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+    y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))
+  };
+}
+
+canvas.addEventListener('pointerdown', e => {
+  if (!files.length) return;
+  e.preventDefault();
+  drawing = { start: pos(e), cur: pos(e) };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', e => {
+  if (!drawing) return;
+  drawing.cur = pos(e);
+  const s = drawing.start, c = drawing.cur;
+  redraw({ x1: Math.min(s.x,c.x), y1: Math.min(s.y,c.y),
+           x2: Math.max(s.x,c.x), y2: Math.max(s.y,c.y) });
+});
+canvas.addEventListener('pointerup', e => {
+  if (!drawing) return;
+  const s = drawing.start, c = pos(e);
+  const b = { x1: Math.min(s.x,c.x), y1: Math.min(s.y,c.y),
+              x2: Math.max(s.x,c.x), y2: Math.max(s.y,c.y) };
+  if ((b.x2-b.x1) > 0.01 && (b.y2-b.y1) > 0.01) {
+    boxes.push(b);
+    const f = files[idx];
+    saved[f.name] = boxes.map(q => [q.x1,q.y1,q.x2,q.y2]);
+    persist();
+  }
+  drawing = null;
+  redraw(); updateMeta();
+});
+
+document.getElementById('undo').onclick = () => {
+  if (!files.length || !boxes.length) return;  // nothing to undo; never clears a "No dragon here" mark
+  boxes.pop();
+  const f = files[idx];
+  if (boxes.length) saved[f.name] = boxes.map(q => [q.x1,q.y1,q.x2,q.y2]);
+  else delete saved[f.name];
+  persist(); redraw(); updateMeta();
+};
+document.getElementById('empty').onclick = () => {
+  if (!files.length) return;
+  boxes = [];
+  saved[files[idx].name] = [];   // empty = checked, nothing visible
+  persist(); redraw(); updateMeta();
+};
+document.getElementById('prev').onclick = () => files.length && showImage(idx-1);
+document.getElementById('next').onclick = () => files.length && showImage(idx+1);
+document.getElementById('save').onclick = () => {
+  if (!files.length) return;
+  const f = files[idx];
+  if (!(f.name in saved)) {
+    // An untouched photo must NOT export an empty .txt: in the dataset an
+    // empty label file means "checked, no dragon", while no file means
+    // "not labeled yet". Exporting here would falsely mark it as checked.
+    alert('This photo is not marked yet. Draw a box around the dragon, or tap "No dragon here", then save.');
+    return;
+  }
+  const lines = boxes.map(b => {
+    const cx = ((b.x1+b.x2)/2).toFixed(4), cy = ((b.y1+b.y2)/2).toFixed(4);
+    const w = (b.x2-b.x1).toFixed(4), h = (b.y2-b.y1).toFixed(4);
+    return `0 ${cx} ${cy} ${w} ${h}`;
+  });
+  const blob = new Blob([lines.join('\n')], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = baseName(f.name) + '.txt';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+document.getElementById('saveall').onclick = () => {
+  if (!files.length) return;
+  const names = Object.keys(saved);
+  if (!names.length) { alert('Nothing labeled yet.'); return; }
+  // One .txt per labeled photo, staggered so the browser accepts them all.
+  names.forEach((name, k) => {
+    setTimeout(() => {
+      const bs = saved[name];
+      const lines = bs.map(b => {
+        const cx = ((b[0]+b[2])/2).toFixed(4), cy = ((b[1]+b[3])/2).toFixed(4);
+        const w = (b[2]-b[0]).toFixed(4), h = (b[3]-b[1]).toFixed(4);
+        return `0 ${cx} ${cy} ${w} ${h}`;
+      });
+      const blob = new Blob([lines.join('\n')], { type: 'text/plain' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = baseName(name) + '.txt';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }, k * 350);
+  });
+};
+</script>
+</body>
+</html>

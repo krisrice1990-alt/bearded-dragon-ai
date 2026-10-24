@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+venv/
+.venv/
+demo_output*/
+recognizer_output/
+*.muse-github-snapshot-sync.json

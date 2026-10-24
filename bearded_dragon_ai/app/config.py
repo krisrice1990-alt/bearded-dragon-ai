@@ -1,0 +1,127 @@
+"""Load and validate the add-on options written by the Supervisor.
+
+The Supervisor writes the configured options to /data/options.json before the
+add-on starts. Every value has a safe default so the add-on also runs with an
+empty or missing options file (useful for local testing).
+"""
+from __future__ import annotations
+
+import json
+import os
+
+OPTIONS_PATH = os.environ.get("BD_OPTIONS_PATH", "/data/options.json")
+
+KNOWN_NOTIFY_EVENTS = ("camera_offline", "camera_recovered", "hiding_long")
+LOG_LEVELS = ("debug", "info", "warning", "error")
+
+
+class ConfigError(Exception):
+    """Raised when the add-on configuration is missing or invalid."""
+
+
+DEFAULTS = {
+    "camera_entity": "camera.terrarium",
+    "scan_interval": 10,
+    "analysis_width": 192,
+    "motion_threshold": 25,
+    "min_blob_area": 120,
+    "confidence_threshold": 0.45,
+    "basking_zone": [0.55, 0.05, 0.95, 0.45],
+    "hide_zone": [0.02, 0.55, 0.30, 0.95],
+    "basking_settle_seconds": 120,
+    "moving_motion_threshold": 0.02,
+    "hide_timeout_minutes": 30,
+    "snapshot_on_event": True,
+    "max_snapshots": 200,
+    "retention_days_observations": 14,
+    "retention_days_summaries": 365,
+    "retention_days_snapshots": 7,
+    "model_path": "",
+    "model_sha256": "",
+    "labelmap_path": "",
+    # Internal tuning (not exposed in the add-on UI): sub-threshold band for
+    # the uncertain-frame collection hook, and its storage.
+    "uncertainty_low": 0.20,
+    "uncertain_dir": "/data/uncertain",
+    "max_uncertain_frames": 200,
+    "mqtt_host": "",
+    "mqtt_port": 1883,
+    "mqtt_use_tls": False,
+    "mqtt_username": "",
+    "mqtt_password": "",
+    "discovery_prefix": "homeassistant",
+    "notify_service": "",
+    "notify_events": ["camera_offline", "camera_recovered"],
+    "log_level": "info",
+}
+
+
+def _validate_zone(name: str, value) -> list:
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        raise ConfigError(
+            f"{name} must be a list of 4 numbers [x1, y1, x2, y2] in 0..1"
+        )
+    try:
+        x1, y1, x2, y2 = (float(v) for v in value)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{name} must contain numbers only")
+    for v in (x1, y1, x2, y2):
+        if not 0.0 <= v <= 1.0:
+            raise ConfigError(f"{name} values must be between 0 and 1")
+    if not (x2 > x1 and y2 > y1):
+        raise ConfigError(f"{name} needs x2 > x1 and y2 > y1")
+    return [x1, y1, x2, y2]
+
+
+def load_config(path: str = OPTIONS_PATH) -> dict:
+    """Read options file, apply defaults, validate. Returns a plain dict."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except FileNotFoundError:
+        raw = {}
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"options file {path} is not valid JSON: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError(f"options file {path} must contain a JSON object")
+
+    cfg = dict(DEFAULTS)
+    for key, value in raw.items():
+        if value is not None:
+            cfg[key] = value
+
+    entity = str(cfg["camera_entity"]).strip()
+    if not entity.startswith("camera."):
+        raise ConfigError(
+            f'camera_entity must be a Home Assistant camera entity id like '
+            f'"camera.terrarium", got {entity!r}'
+        )
+    cfg["camera_entity"] = entity
+
+    cfg["basking_zone"] = _validate_zone("basking_zone", cfg["basking_zone"])
+    cfg["hide_zone"] = _validate_zone("hide_zone", cfg["hide_zone"])
+
+    if not 5 <= int(cfg["scan_interval"]) <= 300:
+        raise ConfigError("scan_interval must be between 5 and 300 seconds")
+
+    level = str(cfg["log_level"]).lower()
+    if level not in LOG_LEVELS:
+        raise ConfigError(f"log_level must be one of {LOG_LEVELS}")
+    cfg["log_level"] = level
+
+    events = cfg["notify_events"] or []
+    unknown = [e for e in events if e not in KNOWN_NOTIFY_EVENTS]
+    if unknown:
+        raise ConfigError(
+            f"unknown notify_events {unknown}; known: {list(KNOWN_NOTIFY_EVENTS)}"
+        )
+
+    notify_service = str(cfg["notify_service"]).strip()
+    if notify_service and "." not in notify_service:
+        raise ConfigError(
+            "notify_service must look like 'notify.mobile_app_phone' "
+            "(domain.service)"
+        )
+    cfg["notify_service"] = notify_service
+
+    return cfg

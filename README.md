@@ -1,0 +1,119 @@
+# Animal Detector — Train-Your-Own Animal Detector for Home Assistant
+
+A Home Assistant add-on (plus a standalone camera recognizer) that you
+train on photos from **your own camera** to detect **your own animal**.
+You label the photos, train a small YOLOv8n model on Kaggle's free GPU,
+and this software watches the camera and publishes a clean presence
+entity into Home Assistant.
+
+**Detection only.** This software never controls anything — no heaters,
+lights, switches, or thermostats. Home Assistant automations do any
+switching, using the presence sensor this add-on publishes.
+
+Profile #1 is a bearded dragon, because that's the animal it was built
+for — but nothing in the code is dragon-specific. The animal is just
+the model file: train a model for a cat, a dog, or birds at a feeder
+and the same software recognizes that instead.
+
+## How it works
+
+1. **Label** photos from your camera with the bundled browser label
+   tool (`dataset/label_tool/index.html` — no server, no account,
+   photos never leave your machine) and export YOLO `.txt` labels.
+2. **Train** YOLOv8n on Kaggle's free GPU with the notebook in
+   `training/kaggle/` (100 epochs, ONNX export, SHA-256 recorded).
+3. **Detect**: every scan interval the add-on pulls one frame through
+   Home Assistant's authenticated `camera_proxy`, runs the **full
+   frame** through your ONNX model on CPU (no motion gate — a
+   motionless basking animal is still seen), and publishes presence
+   via MQTT discovery:
+   - `binary_sensor.<camera>_<class>_present` (ON/OFF, retained)
+   - `sensor.<camera>_<class>_last_seen` (timestamp)
+   - availability via MQTT Last-Will, so a dead detector reads
+     *unavailable* in Home Assistant — never a fake "animal absent".
+     A camera failure likewise publishes nothing at all.
+
+## Install in Home Assistant
+
+1. In HA: Settings → Add-ons → Add-on Store → ⋮ → Repositories, add
+   `https://github.com/krisrice1990-alt/bearded-dragon-ai`
+2. Install the **Animal Detector** add-on and the official
+   **Mosquitto broker** add-on (with a username/password).
+3. Copy the profile model + labelmap to `/share/animal_detector/`
+   (see `examples/profile_01_bearded_dragon/`) and set the add-on
+   options to match.
+4. Start it and look for the `<class>_present` binary sensors.
+
+Full step-by-step guide, expected entities, live-test checklist, and
+troubleshooting: [`docs/INSTALL_AND_LIVE_TEST.md`](docs/INSTALL_AND_LIVE_TEST.md).
+
+## Standalone recognizer (no Home Assistant)
+
+The same detector also runs on its own:
+
+```
+pip install onnxruntime==1.31.0 numpy==2.2.4 Pillow==11.1.0
+python3 camera_recognizer.py --source photo.jpg
+python3 camera_recognizer.py --source /path/to/snapshots/ --output-dir out/
+python3 camera_recognizer.py --source video.mp4 --save-all
+python3 camera_recognizer.py --source 0 --interval 5 --max-frames 60
+```
+
+It writes annotated frames plus a `detections.json` log (per frame:
+present ON/OFF per class, every box with confidence). MQTT publishing
+is optional and refuses anonymous brokers. Verify the whole run
+without any camera or broker:
+
+```
+python3 simulated_live_test.py --photo <a photo of your animal>
+```
+
+## Security posture
+
+- **No inbound surface at all**: no listening ports, no Ingress panel,
+  no web UI. Every connection is outbound (frames in via the
+  Supervisor-authenticated camera proxy; presence out via MQTT).
+- **Authenticated everywhere**: Supervisor token for the HA API;
+  MQTT with username/password (TLS supported) — anonymous is a
+  configuration error, not a default.
+- The add-on never holds camera credentials (HA's camera integration
+  does), and no secret is ever logged.
+- Model integrity: the ONNX file's SHA-256 is verified on every load.
+
+## Profile #1 — bearded dragon (included model)
+
+`examples/profile_01_bearded_dragon/model/bearded_dragon.onnx` is the
+v1 model (YOLOv8n, 100 epochs at 320px): precision 0.84, recall 0.77,
+mAP50 0.81. SHA-256:
+`147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688e58700d71d6d`.
+
+Verified results on the build machine: 0.698 confidence on the
+owner's own enclosure photo; 0.900 present/absent accuracy across the
+70-image held-out test set at threshold 0.45. Accuracy on *your*
+camera improves the most from labeling a few dozen of your own
+camera's photos — see `dataset/LABELING_GUIDE.md`.
+
+## Repository layout
+
+- `bearded_dragon_ai/` — the Home Assistant add-on (headless worker).
+- `examples/profile_01_bearded_dragon/` — profile #1: model, labelmap,
+  example options.
+- `camera_recognizer.py` — standalone front end (photos, folders,
+  video, webcam, stream).
+- `simulated_live_test.py` — end-to-end simulated live run.
+- `dataset/` — label tool, labeling guide, dataset card.
+- `training/` — Kaggle training notebook/packager and a local script.
+- `docs/` — install + live-test guide.
+
+Tests: `python3 -m unittest discover -s bearded_dragon_ai/tests`
+(24 tests; the suite is self-contained and needs no private photos).
+
+## Credits
+
+Bootstrap training data: the NTU bearded dragon dataset via Zenodo,
+licensed CC BY 4.0 (attribution as required by that license). The
+dataset itself is not redistributed in this repository.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
