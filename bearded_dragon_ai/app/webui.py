@@ -283,6 +283,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import feedback
 from config import (ConfigError, parse_zones_json,
                     seed_zones_from_classics, sync_classic_zones)
+from hero_art import hero_jpeg
 from model_download import EXPECTED_SHA256
 from sysstats import SysStats
 
@@ -483,6 +484,9 @@ _PAGE_HTML = r"""
   .hero { position: relative; border-radius: 20px; overflow: hidden;
           background: #000; box-shadow: 0 18px 40px rgba(0,0,0,.45);
           border: 1px solid var(--line); }
+  .artbanner { margin: 0 0 14px; border-radius: 20px; overflow: hidden;
+               border: 1px solid var(--line); box-shadow: 0 18px 40px rgba(0,0,0,.45); }
+  .artbanner img { width: 100%; height: 150px; object-fit: cover; display: block; }
   .hero img { width: 100%; display: block; }
   .hero .noframe { padding: 64px 16px; text-align: center; color: var(--dim);
                    background: #131a16; }
@@ -694,6 +698,7 @@ _PAGE_HTML = r"""
     <h1>Animal <span class="accent">Detector</span></h1>
     <span id="camstate" class="badge"><span class="dot"></span>…</span>
   </header>
+  <div class="artbanner"><img src="art/hero.jpg" alt="Spike, the bearded dragon"></div>
   <div class="hero" id="hero">
     <div class="noframe" id="noframe">Waiting for the first frame…</div>
     <span class="chip left"><span class="dot"></span><span id="chipcam">camera</span></span>
@@ -3299,6 +3304,13 @@ def _make_handler(state: PanelState):
                     self._send(200, data, "image/jpeg",
                                extra_headers={
                                    "X-Freeze-Id": str(freeze_id)})
+            elif path == "/art/hero.jpg":
+                # Panel art (v1.9.2): the Spike banner at the
+                # top of the page. The bytes live in
+                # app/hero_art.py as base64 text, so the art
+                # ships with the code — nothing extra to upload,
+                # and it is there on a fresh install.
+                self._send(200, hero_jpeg(), "image/jpeg")
             elif path.startswith("/snapshots/"):
                 data = state.snapshot_bytes(unquote(path[len("/snapshots/"):]))
                 if data is None:

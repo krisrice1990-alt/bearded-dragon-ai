@@ -309,6 +309,18 @@ class TestPanelHttp(PanelStateCase):
         code, _ = self.fetch("/api/status", method="PUT", data=b"{}")
         self.assertEqual(code, 405)
 
+    def test_art_hero_over_http(self):
+        # Panel art (v1.9.2): the Spike banner ships with the
+        # code (base64 in app/hero_art.py) and is served as a
+        # plain image, and the index page points at it.
+        from hero_art import hero_jpeg
+        code, body = self.fetch("/art/hero.jpg")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, hero_jpeg())
+        code, page = self.fetch("/")
+        self.assertEqual(code, 200)
+        self.assertIn(b"art/hero.jpg", page)
+
     def test_unknown_path_404(self):
         code, _ = self.fetch("/nope")
         self.assertEqual(code, 404)

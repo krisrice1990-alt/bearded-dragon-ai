@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.9.2 (2026-10-24)
+
+- Added: Spike art inside the app. The panel now opens
+  with the woodblock-style bearded dragon banner above
+  the live view, served at GET /art/hero.jpg. The art
+  lives in app/hero_art.py as base64 text, so it ships
+  with the code and is there on a fresh install — no
+  extra file to upload.
+
 ## 1.9.1 (2026-10-24)
 
 - Fixed: removing a zone in the Zones drawer didn't stick.
