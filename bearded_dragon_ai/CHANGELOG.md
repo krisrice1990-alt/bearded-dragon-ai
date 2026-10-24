@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.9.1 (2026-10-24)
+
+- Fixed: removing a zone in the Zones drawer didn't stick.
+  The save itself reached the Supervisor — Feed and Hide
+  were already gone in the saved options — but the panel
+  kept reporting its startup settings, so the next
+  3-second refresh put the removed zone straight back on
+  the picture, and tapping "Save zones" after that (as the
+  hint told you to) re-saved it for real. The panel now
+  refreshes its own settings from a save that succeeded,
+  so a removal shows as gone at once, before the restart.
+  The hint under the drawer now says removals save right
+  away.
+
 ## 1.9.0 (2026-10-24)
 
 - Added: Teach from the list: every waiting picture in one

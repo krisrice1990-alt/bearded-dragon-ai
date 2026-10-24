@@ -1740,6 +1740,32 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["hide_zone"], [])
         self.assertEqual(written["feed_zone"], [])
 
+    def test_status_zones_follow_a_removal_without_a_restart(self):
+        # The owner's complaint: "can't remove Basking." The
+        # Supervisor options WERE written (his report shows
+        # feed_zone [] and hide_zone []), but the panel kept
+        # showing Basking: status() read the startup settings,
+        # so the next 3-second tick put the removed zone
+        # straight back on the picture — and tapping "Save
+        # zones" after that (as the hint told him to) re-saved
+        # it for real. A removal must be visible in status at
+        # once, before any restart.
+        code, _body = self.post_zones([self.FEED])
+        self.assertEqual(code, 200)
+        status = self.state.status()
+        self.assertEqual(
+            [z["classic"] for z in status["zones"]], ["feed"])
+        self.assertEqual(status["settings"]["basking_zone"], [])
+        self.assertEqual(status["settings"]["hide_zone"], [])
+        # And removing the last zone too: status must show none.
+        self.calls.clear()
+        code, _body = self.post_zones([])
+        self.assertEqual(code, 200)
+        status = self.state.status()
+        self.assertEqual(status["zones"], [])
+        self.assertEqual(status["settings"]["basking_zone"], [])
+        self.assertEqual(status["settings"]["feed_zone"], [])
+
     # -- custom marks + name validation -------------------------
 
     def test_add_custom_mark_keeps_classics_untouched(self):

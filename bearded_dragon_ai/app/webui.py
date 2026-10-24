@@ -281,7 +281,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 import feedback
-from config import ConfigError, parse_zones_json, seed_zones_from_classics
+from config import (ConfigError, parse_zones_json,
+                    seed_zones_from_classics, sync_classic_zones)
 from model_download import EXPECTED_SHA256
 from sysstats import SysStats
 
@@ -2087,7 +2088,7 @@ function buildZones(){
       ? "Tap a zone name, then tap points around it on the picture. " +
         "Tap the first point again (or Finish outline) to close it."
       : "Tap a zone name, then drag a new rectangle for it on the picture.") +
-    ' Repeat for each zone, then save.</div>' +
+    ' Repeat for each zone. Removals save right away; a newly drawn zone needs Save zones.</div>' +
     '<div class="zoneadd">' +
     '<input type="text" id="zonename" maxlength="40" ' +
     'placeholder="Name a mark — Rock, Log, Supply tub, Water dish…" ' +
@@ -2530,7 +2531,44 @@ class PanelState:
         """Hand a parsed form to the caller's save callback."""
         if self._on_save is None:
             return False, "Settings cannot be saved from this page."
-        return self._on_save(submitted)
+        ok, message = self._on_save(submitted)
+        if ok:
+            self._apply_saved_settings(submitted)
+        return ok, message
+
+    def _apply_saved_settings(self, submitted: dict) -> None:
+        """Refresh the panel's own settings from a save that
+        succeeded, so status() reports the new values at once
+        instead of the startup values until the restart.
+
+        This is the Zones-removal fix (v1.9.1): the writer
+        (SelfConfigWriter) keeps its own copy, but the panel
+        kept the startup copy — so after removing a zone the
+        next 3-second tick handed the drawer the OLD zones and
+        the removed zone popped straight back on the picture.
+        Tapping "Save zones" after that (as the hint told the
+        owner to) then re-saved it for real. Blank password
+        fields are skipped (blank means "keep current" — the
+        writer resolves that, and the panel must not overwrite
+        the stored value with ""). A zones_json save also syncs
+        the three classic options, exactly as validate_config
+        does on the writer side.
+        """
+        kinds = {f["key"]: f["kind"] for f in self._settings_fields}
+        with self._lock:
+            for key, value in submitted.items():
+                if kinds.get(key) == "password" and value == "":
+                    continue
+                self._settings[key] = value
+            raw = submitted.get("zones_json")
+            if isinstance(raw, str) and raw.strip() != "":
+                try:
+                    zones = parse_zones_json(raw)
+                except ConfigError:
+                    zones = None
+                if zones is not None:
+                    for key, rect in sync_classic_zones(zones).items():
+                        self._settings[key] = rect
 
     def add_event(self, kind: str, cls: str, at: str,
                   snapshot: str | None = None) -> None:
