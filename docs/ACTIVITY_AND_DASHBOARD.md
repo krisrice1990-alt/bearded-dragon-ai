@@ -110,6 +110,7 @@ bottom-left, the settings might look like:
 ```yaml
 basking_zone: [0.55, 0.05, 0.95, 0.45]   # EXAMPLE - measure your own frame
 hide_zone: [0.02, 0.55, 0.30, 0.95]      # EXAMPLE - measure your own frame
+feed_zone: [0.40, 0.60, 0.60, 0.95]      # EXAMPLE - measure your own frame
 ```
 
 Those numbers describe one particular camera view. Copied into a
@@ -117,6 +118,22 @@ different setup they will be wrong. A detection only counts as being
 in a zone when the **centre of its bounding box** falls inside the
 rectangle, so make the rectangle cover where the animal's body centre
 sits when it is using that spot, not just the spot itself.
+
+There are three zones: `basking_zone`, `hide_zone`, and `feed_zone`
+(time near the feeding area — the add-on cannot tell whether the
+animal actually ate). If rectangles overlap, the priority is
+basking, then feed, then hide.
+
+**Easier: the zone calibration tool.** Estimating fractions by eye
+works, but the project also ships a small single-page tool that
+does it visually: `tools/zone_calibrator/index.html` in the project
+repository. Download that one file and open it in any browser (it
+works straight from disk, nothing is uploaded — the image never
+leaves your computer). Load a snapshot from your camera, pick a
+zone (Basking / Hide / Feeding), drag the rectangle over the image,
+and repeat for the other zones. The tool shows the exact
+`basking_zone:` / `hide_zone:` / `feed_zone:` lines to paste into
+the add-on configuration.
 
 ### Step 2.3 — The timing settings
 
@@ -151,17 +168,23 @@ never writes to them and never controls anything based on them.
 
 ### Step 2.5 — Optional notifications
 
-Two notification events belong to this feature. They work through
-the same `notify_service` / `notify_events` settings as the existing
-camera and crash notifications (see the install guide):
+These events work through the same `notify_service` /
+`notify_events` settings as the crash notification (see the install
+guide). The first three are about the camera itself; the last two
+belong to activity tracking:
 
 | Event name | Fires when |
 |---|---|
+| `camera_offline` | The camera could not be fetched **3 times in a row**. Once per outage — it does not repeat while the camera stays down. `camera_offline` and `camera_recovered` are in the default `notify_events`, so they work as soon as `notify_service` is set |
+| `camera_recovered` | The first successful frame fetch after a `camera_offline` bout. Once per outage |
+| `camera_stale` | The camera keeps returning the **identical frame** for over 10 minutes — a frozen image. While the image is stale, activity time counts as unknown (the tracker treats it like a camera failure), but presence keeps publishing from the frozen frame as before. Once per stale bout. **Not** in the default `notify_events` — add it if you want it |
 | `hiding_long` | The animal has been in the hide zone, or completely unseen, for longer than `hide_timeout_minutes`. Once per bout |
 | `activity_unusual` | A day's basking is far below the animal's usual pattern by late afternoon. Only available after a routine baseline exists (Section 5) |
 
 Add the ones you want to `notify_events`, and set `notify_service`
 (e.g. `notify.mobile_app_your_phone`) if you have not already.
+One or two failed fetches never send anything — short hiccups are
+ignored by design.
 
 ### Step 2.6 — Restart and check
 
@@ -185,12 +208,22 @@ Assistant device. Following the existing naming pattern
 
 | Entity | What it shows | Unit / values |
 |---|---|---|
-| `sensor.camera_terrarium_bearded_dragon_current_zone` | Where the animal was on the latest scan | `basking`, `hide`, `elsewhere`, or `unknown` (no usable detection — gap, hidden, or camera problem) |
+| `sensor.camera_terrarium_bearded_dragon_current_zone` | Where the animal was on the latest scan | `basking`, `feed`, `hide`, `elsewhere`, or `unknown` (no usable detection — gap, hidden, or camera problem) |
 | `sensor.camera_terrarium_bearded_dragon_basking_minutes_today` | Minutes counted as basking so far today (after the settle time in Step 2.3). Carries the daily summary and routine baseline as attributes (Section 5) | minutes |
 | `sensor.camera_terrarium_bearded_dragon_basking_visits_today` | Number of basking visits counted so far today | count |
 | `sensor.camera_terrarium_bearded_dragon_hide_minutes_today` | Minutes detected in the hide zone so far today | minutes |
+| `sensor.camera_terrarium_bearded_dragon_feed_minutes_today` | Minutes detected in the feed zone so far today — time near the feeding area, **not** proof the animal ate | minutes |
 | `sensor.camera_terrarium_bearded_dragon_active_minutes_today` | Minutes where the detected centre moved more than `moving_motion_threshold` between scans | minutes |
 | `sensor.camera_terrarium_bearded_dragon_rest_minutes_today` | Minutes detected but effectively still (centre movement below the threshold) | minutes |
+
+**Camera diagnostics** (one set per camera, not per class — same
+device, also only when activity tracking is on):
+
+| Entity | What it shows | Unit / values |
+|---|---|---|
+| `sensor.camera_terrarium_camera_status` | Camera health from the add-on's point of view | `ok`, `offline` (the latest fetch failed), or `stale` (identical frame for over 10 minutes) |
+| `sensor.camera_terrarium_last_frame_at` | When the last frame was successfully fetched | timestamp |
+| `sensor.camera_terrarium_camera_failures_today` | Failed frame fetches since local midnight. This is an in-memory counter: it resets when the add-on restarts | count |
 
 Notes:
 
@@ -350,6 +383,26 @@ Older records are deleted automatically. The daily summaries are
 small — a year of them is a negligible file; the 14-day session
 records are the bulk of the database.
 
+**CSV export.** So the history is useful outside Home Assistant
+too, the add-on writes two plain CSV files — once when it starts
+with activity tracking on, and again each time a day is finalized
+(at midnight rollover):
+
+```
+/share/animal_detector/exports/daily_summaries.csv   (one row per day per animal, all summary columns)
+/share/animal_detector/exports/sessions.csv          (zone sessions still within the retention window)
+```
+
+They are overwritten with the current data each time, and open in
+any spreadsheet.
+
+**Database backup.** At the same moments, the add-on copies the
+database itself to `/share/animal_detector/backups/`, named
+`activity-YYYYMMDD-HHMMSS.db`. Only the **newest 7** copies are
+kept; older ones are deleted automatically. To restore, stop the
+add-on, copy the backup over `/share/animal_detector/activity.db`,
+and start it again.
+
 **Turning it off.** Set `activity_enabled: false` and restart the
 add-on. Tracking stops, the daily totals stop updating, and presence
 detection carries on exactly as before. The activity sensors remain
@@ -375,11 +428,14 @@ with this add-on.
 | **Everything is unknown** — current zone stuck on `unknown`, minute totals stay at zero, but presence seems to work | Detections are not reaching the tracker: camera fetches are failing, or the model is not detecting on this camera, so every gap runs past `activity_gap_seconds` and time is honestly recorded as unknown rather than guessed | 1. Check the log for repeated `camera fetch failed: …` lines and fix the camera in Home Assistant first (see the install guide's Troubleshooting). 2. Watch the presence sensor: if it is also mostly `off` with the animal in view, this is a detection problem, not an activity problem — save snapshots of the misses for labeling and a retrain. 3. Confirm `activity_enabled` is actually `true` and the add-on was restarted after changing it |
 | **No baseline yet** — daily summaries appear, but no routine baseline attribute, and `activity_unusual` never fires | Not enough history. The baseline is published only after at least 7 days of daily summaries, and the unusual-pattern flag needs a full 14 days of baseline | Wait. Check the summaries are actually accumulating (Section 5) — if the device was off or the database was deleted, the clock restarted. There is no way to shortcut this honestly: a "usual routine" built from two days would flag normal days as unusual |
 | `hiding_long` fires when the animal is visibly out of its hide | The animal has gone *unseen* for `hide_timeout_minutes` — unseen counts toward this event as well as time in the hide, by design, because the add-on cannot tell "hidden" from "not detected" | Check whether the presence sensor was detecting during that period. If detections were dropping out, fix detection (or raise `hide_timeout_minutes`). If the animal was sitting somewhere outside both zones and out of the model's confidence, that is a zones/model limit — see Section 1 |
+| Camera status shows `stale`, or a `camera_stale` notification arrived | The camera (or its Home Assistant integration) is returning the same image again and again — a frozen stream. Activity totals for the stale period are recorded as unknown, not guessed | Open the camera in Home Assistant and check whether the picture actually changes. Restart the camera or its integration. A single still-looking scene is not enough to trigger this: the frame must be *byte-identical* for over 10 minutes |
+| Camera status shows `offline` and failures today keeps climbing | Frame fetches are failing — the same failure the log reports as `camera fetch failed` | Fix the camera in Home Assistant first (install guide Troubleshooting). Presence is *not* being marked absent meanwhile; the add-on simply publishes nothing new |
 | Activity sensors missing entirely, presence sensors fine | Activity tracking is off, or the add-on version predates the feature | Confirm `activity_enabled: true`, restart the add-on, and check the device page (Step 2.6). If the option does not exist on the Configuration tab, update the add-on first |
 | Temperature / humidity missing from the daily summary | `temperature_entity` / `humidity_entity` blank, or pointing at an entity that does not exist | Check the exact entity ids in **Developer tools → States**. A blank setting disables that reading by design; a wrong id reads nothing |
 
 **If you get stuck, report these things** (in addition to the three
-items in the install guide): the values of `basking_zone` and
-`hide_zone` from the Configuration tab, a snapshot from your camera
-showing where the animal's basking spot and hide actually are, and
-one day's totals next to what you observed that day.
+items in the install guide): the values of `basking_zone`,
+`hide_zone`, and `feed_zone` from the Configuration tab, a snapshot
+from your camera showing where the animal's basking spot and hide
+actually are, and one day's totals next to what you observed that
+day.

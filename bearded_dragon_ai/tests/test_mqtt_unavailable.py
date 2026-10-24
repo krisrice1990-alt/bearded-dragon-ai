@@ -88,13 +88,15 @@ class TestUnreachableBroker(unittest.TestCase):
             real_publisher = worker_main.MqttPublisher
 
             def refusing_publisher(
-                settings, entity, classes, discovery_prefix="homeassistant"
+                settings, entity, classes, discovery_prefix="homeassistant",
+                activity_enabled=False
             ):
                 return real_publisher(
                     settings,
                     entity,
                     classes,
                     discovery_prefix=discovery_prefix,
+                    activity_enabled=activity_enabled,
                     client=RefusingClient(),
                 )
 

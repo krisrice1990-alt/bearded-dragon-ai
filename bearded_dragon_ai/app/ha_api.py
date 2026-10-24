@@ -12,7 +12,7 @@ is hard-coded: no tokens, passwords or URLs live in this file.
 SAFETY: call_service() refuses every service domain except "notify". This
 add-on must never be able to touch heaters, lights, UVB lamps, plugs,
 thermostats or any other control domain, and there is a unit test that
-enforces this (tests/test_no_control.py).
+enforces this (tests/test_security_surface.py).
 """
 from __future__ import annotations
 

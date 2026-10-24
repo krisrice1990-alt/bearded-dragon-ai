@@ -82,6 +82,7 @@ ACTIVITY_SENSORS = (
     ("basking_minutes_today", "min"),
     ("basking_visits_today", None),
     ("hide_minutes_today", "min"),
+    ("feed_minutes_today", "min"),
     ("active_minutes_today", "min"),
     ("rest_minutes_today", "min"),
 )
@@ -92,9 +93,19 @@ _ACTIVITY_SNAPSHOT_KEYS = {
     "basking_minutes_today": "basking_minutes",
     "basking_visits_today": "basking_visits",
     "hide_minutes_today": "hide_minutes",
+    "feed_minutes_today": "feed_minutes",
     "active_minutes_today": "active_minutes",
     "rest_minutes_today": "rest_minutes",
 }
+
+# Camera-health diagnostic sensors, one set per camera/device (not
+# per class), published via publish_diagnostics() when activity
+# tracking is enabled: (sensor key, device_class or None).
+DIAGNOSTICS_SENSORS = (
+    ("camera_status", None),
+    ("last_frame_at", "timestamp"),
+    ("camera_failures_today", None),
+)
 
 
 class MqttPublisher:
@@ -139,6 +150,9 @@ class MqttPublisher:
             f"animal_detector/{self.node}/{slugify(class_name)}"
             f"/activity_attributes"
         )
+
+    def diagnostics_topic(self, sensor_key: str) -> str:
+        return f"animal_detector/{self.node}/diagnostics/{sensor_key}"
 
     def _device_block(self) -> dict:
         return {
@@ -196,6 +210,13 @@ class MqttPublisher:
                     }
                     if unit:
                         act_cfg["unit_of_measurement"] = unit
+                    if sensor_key == "basking_minutes_today":
+                        # The full snapshot (incl. baseline fields)
+                        # rides as this sensor's attributes, as the
+                        # docs promise; publish_activity() already
+                        # emits that topic.
+                        act_cfg["json_attributes_topic"] = (
+                            self.activity_attributes_topic(cls))
                     msgs.append(
                         (
                             f"{self.prefix}/sensor/"
@@ -203,6 +224,24 @@ class MqttPublisher:
                             json.dumps(act_cfg),
                         )
                     )
+        if self.activity_enabled:
+            for sensor_key, device_class in DIAGNOSTICS_SENSORS:
+                diag_cfg = {
+                    "name": f"camera {sensor_key.replace('_', ' ')}",
+                    "unique_id": f"{self.device_id}_{sensor_key}",
+                    "state_topic": self.diagnostics_topic(sensor_key),
+                    "availability_topic": self.availability_topic,
+                    "device": self._device_block(),
+                }
+                if device_class:
+                    diag_cfg["device_class"] = device_class
+                msgs.append(
+                    (
+                        f"{self.prefix}/sensor/"
+                        f"{self.node}_{sensor_key}/config",
+                        json.dumps(diag_cfg),
+                    )
+                )
         return msgs
 
     # -- connection ------------------------------------------------------
@@ -322,6 +361,37 @@ class MqttPublisher:
         self._client.publish(
             self.activity_attributes_topic(class_name),
             json.dumps(snapshot),
+            qos=1,
+            retain=True,
+        )
+
+    def publish_diagnostics(self, camera_status: str,
+                            last_frame_iso: str | None,
+                            failures_today: int) -> None:
+        """Publish the camera-health diagnostic sensors.
+
+        One set per camera (not per class). ``last_frame_iso`` is the
+        local timestamp of the last successful frame fetch; when it
+        is None (no frame yet) that topic is left unpublished.
+        """
+        if self._client is None:
+            raise MqttError("publish attempted before connect()")
+        self._client.publish(
+            self.diagnostics_topic("camera_status"),
+            str(camera_status),
+            qos=1,
+            retain=True,
+        )
+        if last_frame_iso:
+            self._client.publish(
+                self.diagnostics_topic("last_frame_at"),
+                str(last_frame_iso),
+                qos=1,
+                retain=True,
+            )
+        self._client.publish(
+            self.diagnostics_topic("camera_failures_today"),
+            str(int(failures_today)),
             qos=1,
             retain=True,
         )

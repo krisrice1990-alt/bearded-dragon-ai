@@ -14,6 +14,7 @@ OPTIONS_PATH = os.environ.get("BD_OPTIONS_PATH", "/data/options.json")
 KNOWN_NOTIFY_EVENTS = (
     "camera_offline",
     "camera_recovered",
+    "camera_stale",
     "hiding_long",
     "activity_unusual",
     "crash",
@@ -34,6 +35,7 @@ DEFAULTS = {
     "confidence_threshold": 0.45,
     "basking_zone": [0.55, 0.05, 0.95, 0.45],
     "hide_zone": [0.02, 0.55, 0.30, 0.95],
+    "feed_zone": [0.40, 0.60, 0.60, 0.95],
     "basking_settle_seconds": 120,
     "moving_motion_threshold": 0.02,
     "hide_timeout_minutes": 30,
@@ -56,6 +58,13 @@ DEFAULTS = {
     "uncertainty_low": 0.20,
     "uncertain_dir": "/data/uncertain",
     "max_uncertain_frames": 200,
+    # Camera-health tuning: a frame byte-identical for this long is
+    # treated as a frozen/stale camera image. Internal only.
+    "frozen_frame_seconds": 600,
+    # Activity history export + backup locations (app/activity.py
+    # export_all()/backup_db()). Internal only.
+    "export_dir": "/share/animal_detector/exports",
+    "backup_dir": "/share/animal_detector/backups",
     "mqtt_host": "",
     "mqtt_port": 1883,
     "mqtt_use_tls": False,
@@ -114,9 +123,14 @@ def load_config(path: str = OPTIONS_PATH) -> dict:
 
     cfg["basking_zone"] = _validate_zone("basking_zone", cfg["basking_zone"])
     cfg["hide_zone"] = _validate_zone("hide_zone", cfg["hide_zone"])
+    cfg["feed_zone"] = _validate_zone("feed_zone", cfg["feed_zone"])
 
     if not 2 <= int(cfg["scan_interval"]) <= 3600:
         raise ConfigError("scan_interval must be between 2 and 3600 seconds")
+
+    if not 0 <= int(cfg["frozen_frame_seconds"]) <= 86400:
+        raise ConfigError(
+            "frozen_frame_seconds must be between 0 and 86400 seconds")
 
     cfg["activity_enabled"] = bool(cfg["activity_enabled"])
     if not 30 <= int(cfg["activity_gap_seconds"]) <= 3600:

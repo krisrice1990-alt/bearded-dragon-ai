@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.3.0
+
+- Fixed: activity daily summaries and the routine baseline now
+  actually reach Home Assistant. The add-on published them to an
+  attributes topic that no sensor was connected to; the basking
+  minutes sensor now carries them as attributes, as the 1.2.0 notes
+  promised.
+- Camera notifications that were listed in the settings but never
+  sent now work: with a notify service configured, `camera_offline`
+  fires once after 3 failed frames in a row, and `camera_recovered`
+  once when the camera comes back. A new opt-in `camera_stale` event
+  covers a frozen camera (below).
+- With activity tracking on, three camera-health sensors are
+  published: camera status (ok / offline / stale), last successful
+  frame time, and failed frames today. Frozen-frame detection: if
+  the camera sends the identical image for 10 minutes, that time
+  counts as unknown in the activity record (never as basking or
+  absence) until a different frame arrives.
+- Feeding zone: a third configurable zone (`feed_zone`) with its own
+  daily minutes sensor, alongside basking and hide. A new zone
+  calibration tool (`tools/zone_calibrator/index.html`) lets you
+  draw the three zones on a snapshot from your camera and copy the
+  exact settings values — no more estimating coordinates.
+- Activity history export: daily summaries and session records are
+  written as CSV files to `/share/animal_detector/exports/`, and the
+  activity database is backed up to `/share/animal_detector/backups/`
+  (newest 7 kept), at startup and at each day rollover.
+- Cleanup from a full code audit: dead code and stale comments and
+  documentation corrected (including the README, which did not
+  mention activity tracking at all). Presence detection behaviour
+  is unchanged.
+
 ## 1.2.0
 
 - Optional activity tracking (`activity_enabled`, off by default —

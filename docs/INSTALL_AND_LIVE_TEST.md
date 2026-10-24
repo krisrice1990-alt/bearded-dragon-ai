@@ -218,7 +218,8 @@ add-on refuses to connect to a broker anonymously and will stop with
 add-on has more options in `config.yaml` / `config.py` (for example
 `analysis_width`, `motion_threshold`, `basking_zone`, `hide_zone`,
 snapshot and retention settings, and `notify_service` / `notify_events`
-for camera offline/recovered notifications). None of them need changing
+— used for the crash notification, and for activity events when
+activity tracking is on). None of them need changing
 to run profile #1 with the model. The motion settings only matter for
 the fallback mode described in Troubleshooting.
 

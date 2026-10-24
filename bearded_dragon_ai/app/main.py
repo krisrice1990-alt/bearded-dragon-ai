@@ -10,6 +10,18 @@ Loop (every ``scan_interval`` seconds):
      last-seen sensor, retained, Last-Will availability).
   4. If the model's best candidate was a near-miss, save the frame for
      relabeling (the retrain loop hook).
+  5. If activity tracking is enabled (``activity_enabled``), feed the
+     best detection's centre to the zone/session tracker
+     (app/activity.py) and publish the activity sensors; the tracker
+     is None otherwise and presence behaviour is unchanged.
+  6. Camera health: consecutive fetch failures are counted — at 3 in
+     a row a camera-offline bout opens (and, if configured, the
+     ``camera_offline`` notification fires once); the first success
+     after a bout sends ``camera_recovered``. A frame that stays
+     byte-identical for ``frozen_frame_seconds`` marks the camera
+     stale: the tracker is then fed as if the camera were down
+     (time counts unknown) and ``camera_stale`` can notify once per
+     bout, while presence keeps publishing from the frozen frame.
 
 This process opens NO listening sockets and accepts NO inbound
 connections — every connection is one it initiates. Service calls to
@@ -26,6 +38,7 @@ Run as ``python3 -u /app/main.py`` (see run.sh).
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import os
@@ -39,7 +52,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from activity import ActivityTracker  # noqa: E402
 from config import ConfigError, load_config  # noqa: E402
 from detector import make_detector  # noqa: E402
-from ha_api import CameraError, HAError, HomeAssistantAPI  # noqa: E402
+from ha_api import HAError, HomeAssistantAPI  # noqa: E402
 from mqtt_pub import MqttError, MqttPublisher, resolve_mqtt_settings  # noqa: E402
 from uncertain import UncertainFrameCollector  # noqa: E402
 
@@ -173,6 +186,24 @@ class Worker:
         self._published: dict[str, tuple] = {}
         self._last_publish_at = 0.0
         self.heartbeat = float(config.get("heartbeat_interval", HEARTBEAT_SECONDS))
+        # Camera-health state: consecutive-failure bout tracking,
+        # frozen-frame (stale image) detection, diagnostic counters.
+        self.offline_threshold = 3
+        self._consec_failures = 0
+        self._offline_bout_open = False
+        self._last_fetch_ok = True
+        self.frozen_seconds = float(
+            config.get("frozen_frame_seconds", 600))
+        self._last_frame_hash: str | None = None
+        self._frame_streak_start: float | None = None
+        self._stale = False
+        self._last_frame_iso: str | None = None
+        self._failures_date: str | None = None
+        self._failures_today = 0
+        self._diag_signature: tuple | None = None
+        # Activity CSV export + db backup triggers (tracker only).
+        self._export_started = False
+        self._export_marker: str | None = None
         self.snapshot_on_event = bool(config.get("snapshot_on_event", True))
         self.snapshot_dir = str(
             config.get("snapshot_dir", "/share/animal_detector/snapshots")
@@ -193,6 +224,21 @@ class Worker:
             # Camera down ≠ animal absent: publish nothing this cycle.
             log.warning("camera fetch failed: %s", exc)
             summary["camera_ok"] = False
+            self._last_fetch_ok = False
+            self._consec_failures += 1
+            self._note_failure_today()
+            if self._consec_failures >= self.offline_threshold and \
+                    not self._offline_bout_open:
+                self._offline_bout_open = True
+                self._notify_camera_event(
+                    "camera_offline",
+                    "Animal Detector: camera offline",
+                    f"Camera {self.entity} could not be fetched "
+                    f"{self._consec_failures} times in a row. Presence "
+                    f"has not changed — a failed camera is not an "
+                    f"absent animal.")
+            heartbeat_due = (
+                time.monotonic() - self._last_publish_at) >= self.heartbeat
             if self.tracker is not None:
                 # The tracker counts camera-down time as unknown; it
                 # never opens or closes a session because of it.
@@ -201,10 +247,25 @@ class Worker:
                     events = self.tracker.observe(
                         now_dt, cls, None, camera_ok=False)
                     self._handle_activity_events(events)
-                heartbeat_due = (
-                    time.monotonic() - self._last_publish_at) >= self.heartbeat
                 self._publish_activity(heartbeat_due)
+                self.export_activity()
+            self._publish_diagnostics(heartbeat_due)
             return summary
+        # Camera health: a successful fetch closes any offline bout
+        # (one recovery notification), and the frame hash drives
+        # frozen-frame (stale image) detection.
+        if self._offline_bout_open:
+            self._offline_bout_open = False
+            self._notify_camera_event(
+                "camera_recovered",
+                "Animal Detector: camera recovered",
+                f"Camera {self.entity} is fetching frames again "
+                f"after {self._consec_failures} failed attempt(s).")
+        self._consec_failures = 0
+        self._last_fetch_ok = True
+        self._last_frame_iso = datetime.now().astimezone().isoformat()
+        self._update_frame_streak(jpeg)
+
         frame = _frame_array(jpeg, int(self.config.get("analysis_width", 640)))
         detections = self.detector.detect(frame)
         now_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())
@@ -242,14 +303,21 @@ class Worker:
                     max(strong, key=lambda d: d.confidence).center
                     if strong else None
                 )
+                # While the frame is stale (frozen image), the
+                # tracker is fed as if the camera were down: the
+                # time counts unknown and no session opens or closes
+                # on a picture that is not changing. Presence above
+                # still uses the frozen frame's detections as before.
                 events = self.tracker.observe(
-                    now_dt, cls, center, camera_ok=True)
+                    now_dt, cls, center, camera_ok=not self._stale)
                 self._handle_activity_events(events)
         if published_any:
             self._last_publish_at = time.monotonic()
         if self.tracker is not None:
             self._read_env(now_dt)
             self._publish_activity(heartbeat_due)
+            self.export_activity()
+        self._publish_diagnostics(heartbeat_due)
         if changed and self.snapshot_on_event:
             summary["snapshot_saved"] = self._save_snapshot(jpeg, changed)
         saved = self.collector.consider(
@@ -289,6 +357,116 @@ class Worker:
         except OSError as exc:
             log.warning("snapshot save failed: %s", exc)
             return None
+
+    # -- camera health ---------------------------------------------------
+    def _note_failure_today(self) -> None:
+        today = datetime.now().astimezone().date().isoformat()
+        if self._failures_date != today:
+            self._failures_date = today
+            self._failures_today = 0
+        self._failures_today += 1
+
+    def _update_frame_streak(self, jpeg: bytes) -> None:
+        """Frozen-frame detection from raw frame bytes.
+
+        A streak of byte-identical frames reaching
+        ``frozen_frame_seconds`` marks the camera stale; the stale
+        notification fires once, when the bout opens. A different
+        frame ends the bout (and re-arms the notification).
+        """
+        digest = hashlib.sha256(jpeg).hexdigest()
+        now_mono = time.monotonic()
+        if digest != self._last_frame_hash:
+            self._last_frame_hash = digest
+            self._frame_streak_start = now_mono
+            self._stale = False
+            return
+        if self._frame_streak_start is None:
+            self._frame_streak_start = now_mono
+            return
+        if not self._stale and \
+                (now_mono - self._frame_streak_start) >= self.frozen_seconds:
+            self._stale = True
+            log.warning(
+                "camera frame unchanged for %.0fs — treating the "
+                "image as stale", self.frozen_seconds)
+            self._notify_camera_event(
+                "camera_stale",
+                "Animal Detector: camera image stale",
+                f"Camera {self.entity} has returned the identical "
+                f"frame for over {int(self.frozen_seconds // 60)} "
+                f"minutes. Activity time in this period counts as "
+                f"unknown; check the camera if this persists.")
+
+    def _notify_camera_event(self, event: str, title: str,
+                             message: str) -> None:
+        """Send a camera-health notification if opted in. Best-effort."""
+        log.info("camera event: %s (%s)", event, self.entity)
+        service = str(self.config.get("notify_service", "")).strip()
+        enabled = self.config.get("notify_events") or []
+        if not service or event not in enabled:
+            return
+        try:
+            self.ha.notify(service, title, message)
+        except Exception:
+            log.exception("camera event notification failed")
+
+    def _camera_status(self) -> str:
+        if not self._last_fetch_ok:
+            return "offline"
+        if self._stale:
+            return "stale"
+        return "ok"
+
+    def _publish_diagnostics(self, heartbeat_due: bool) -> None:
+        """Publish camera-health diagnostics on change / heartbeat.
+
+        The diagnostic entities exist only when activity tracking is
+        enabled (their discovery configs are part of that block), so
+        publishing is tied to the tracker being present, exactly like
+        _publish_activity.
+        """
+        publish = getattr(self.publisher, "publish_diagnostics", None)
+        if self.tracker is None or publish is None:
+            return
+        signature = (
+            self._camera_status(),
+            self._last_frame_iso,
+            self._failures_today,
+        )
+        if heartbeat_due or signature != self._diag_signature:
+            try:
+                publish(*signature)
+            except Exception:
+                log.exception("diagnostics publish failed")
+                return
+            self._diag_signature = signature
+
+    def export_activity(self) -> None:
+        """CSV export + database backup for the activity tracker.
+
+        Runs once at worker startup (forced from main) and again
+        whenever the tracker has finalized a day (day rollover).
+        Best-effort: failures are warnings, never fatal to scanning.
+        """
+        if self.tracker is None:
+            return
+        marker = getattr(self.tracker, "last_rollover_date", None)
+        due = (not self._export_started) or (
+            marker is not None and marker != self._export_marker)
+        if not due:
+            return
+        try:
+            self.tracker.export_all()
+        except Exception:
+            log.warning("activity CSV export failed", exc_info=True)
+        try:
+            self.tracker.backup_db()
+        except Exception:
+            log.warning("activity database backup failed", exc_info=True)
+        self._export_started = True
+        if marker is not None:
+            self._export_marker = marker
 
     # -- activity tracking (optional; tracker is None when disabled) ----
     def _handle_activity_events(self, events) -> None:
@@ -428,12 +606,8 @@ def main() -> int:
             config["camera_entity"],
             classes,
             discovery_prefix=config.get("discovery_prefix", "homeassistant"),
+            activity_enabled=bool(config.get("activity_enabled", False)),
         )
-        # Set post-construction: the flag is a plain attribute, and
-        # keeping the constructor call unchanged leaves existing
-        # publisher stubs/factories working.
-        publisher.activity_enabled = bool(
-            config.get("activity_enabled", False))
         try:
             publisher.connect()
         except MqttError as exc:
@@ -450,6 +624,8 @@ def main() -> int:
                 "activity tracking enabled (db: %s)", tracker.db_path)
         worker = Worker(config, ha, detector, publisher, collector,
                         tracker=tracker)
+        if tracker is not None:
+            worker.export_activity()
         try:
             worker.run_forever()
         except KeyboardInterrupt:

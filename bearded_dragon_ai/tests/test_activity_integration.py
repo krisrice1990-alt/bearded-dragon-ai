@@ -196,7 +196,7 @@ class TestDiscoveryShape(unittest.TestCase):
                            ["bearded_dragon"], client=FakeClient(),
                            activity_enabled=True)
         msgs = dict(on.discovery_messages())
-        self.assertEqual(len(msgs), 2 + 6)
+        self.assertEqual(len(msgs), 2 + 7 + 3)
         for key in ("current_zone", "basking_minutes_today",
                     "basking_visits_today", "hide_minutes_today",
                     "active_minutes_today", "rest_minutes_today"):
@@ -214,6 +214,17 @@ class TestDiscoveryShape(unittest.TestCase):
             "homeassistant/sensor/camera_terrarium"
             "_bearded_dragon_basking_minutes_today/config"])
         self.assertEqual(minutes["unit_of_measurement"], "min")
+        # The full activity snapshot (incl. baseline) is wired as
+        # this sensor's attributes — without json_attributes_topic
+        # the published activity_attributes topic reaches no entity.
+        self.assertEqual(
+            minutes["json_attributes_topic"],
+            "animal_detector/camera_terrarium/bearded_dragon"
+            "/activity_attributes")
+        zone = json.loads(msgs[
+            "homeassistant/sensor/camera_terrarium"
+            "_bearded_dragon_current_zone/config"])
+        self.assertNotIn("json_attributes_topic", zone)
         visits = json.loads(msgs[
             "homeassistant/sensor/camera_terrarium"
             "_bearded_dragon_basking_visits_today/config"])

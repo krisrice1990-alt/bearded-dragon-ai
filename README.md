@@ -33,6 +33,25 @@ and the same software recognizes that instead.
      *unavailable* in Home Assistant — never a fake "animal absent".
      A camera failure likewise publishes nothing at all.
 
+   With activity tracking enabled (off by default), it also estimates
+   how long the animal spends in basking and hide zones you draw on
+   the frame, and publishes activity sensors (current zone, basking
+   minutes/visits today, hide, active and rest minutes) alongside
+   presence — see `docs/ACTIVITY_AND_DASHBOARD.md`.
+
+## Optional activity tracking
+
+Presence is the core job. If you turn on `activity_enabled`, the
+add-on also keeps a local history of where in the enclosure the
+animal spends its time — basking-zone and hide-zone time, visits,
+active vs resting time — in a small on-device database, with daily
+summaries and, after a week or two, a "usual routine" baseline and
+an optional unusual-pattern notification. These are zone-time
+estimates from one camera, not behaviour recognition or health
+monitoring. It is off by default and changes nothing about presence
+detection. Setup and an example Home Assistant dashboard:
+`docs/ACTIVITY_AND_DASHBOARD.md`.
+
 ## Install in Home Assistant
 
 1. In HA: Settings → Add-ons → Add-on Store → ⋮ → Repositories, add
@@ -115,7 +134,7 @@ camera's photos — see `dataset/LABELING_GUIDE.md`.
 - `docs/` — install + live-test guide.
 
 Tests: `python3 -m unittest discover -s bearded_dragon_ai/tests`
-(24 tests; the suite is self-contained and needs no private photos).
+(87 tests; the suite is self-contained and needs no private photos).
 
 ## Problems?
 

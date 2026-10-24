@@ -219,8 +219,6 @@ class OnnxDetector:
         return ()
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
-        from PIL import Image
-
         h0, w0 = frame.shape[:2]
         blob, scale, pad_x, pad_y = _letterbox(frame, self._in_w, self._in_h)
         out = self._session.run(None, {self._input_name: blob})[0]

@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Animal Detector — Zone Calibrator</title>
+<style>
+  :root { color-scheme: dark; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    margin: 0; padding: 16px; background: #16181d; color: #e8e9eb;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.sub { margin: 0 0 14px; color: #a7abb5; max-width: 70ch; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+         margin-bottom: 12px; }
+  button {
+    font: inherit; padding: 7px 14px; border-radius: 8px; cursor: pointer;
+    border: 2px solid #3a3f4a; background: #22252d; color: #e8e9eb;
+  }
+  button:hover { border-color: #5a6070; }
+  button.zone-btn.active { color: #101114; font-weight: 600; }
+  button[data-zone="basking"].active { background: #ffb340; border-color: #ffb340; }
+  button[data-zone="hide"].active    { background: #6db3f2; border-color: #6db3f2; }
+  button[data-zone="feed"].active    { background: #7ee787; border-color: #7ee787; }
+  #stage {
+    position: relative; display: inline-block; max-width: 100%;
+    background: #000; line-height: 0; user-select: none;
+  }
+  #stage img { max-width: 100%; height: auto; display: block; }
+  #overlay { position: absolute; inset: 0; cursor: crosshair;
+             touch-action: none; }
+  .rect { position: absolute; border: 2px solid; box-sizing: border-box;
+          pointer-events: none; }
+  .rect span {
+    position: absolute; top: 0; left: 0; padding: 1px 5px; font-size: 12px;
+    line-height: 1.4; color: #101114; font-weight: 600;
+  }
+  .rect.basking { border-color: #ffb340; background: rgba(255,179,64,.18); }
+  .rect.basking span { background: #ffb340; }
+  .rect.hide    { border-color: #6db3f2; background: rgba(109,179,242,.18); }
+  .rect.hide span { background: #6db3f2; }
+  .rect.feed    { border-color: #7ee787; background: rgba(126,231,135,.18); }
+  .rect.feed span { background: #7ee787; }
+  #readout { font-variant-numeric: tabular-nums; color: #c9ccd4;
+             min-height: 1.4em; }
+  textarea {
+    width: 100%; max-width: 640px; min-height: 88px; box-sizing: border-box;
+    background: #101114; color: #e8e9eb; border: 1px solid #3a3f4a;
+    border-radius: 8px; padding: 10px; font-family: ui-monospace, monospace;
+    font-size: 13px;
+  }
+  .hint { color: #a7abb5; font-size: 13px; margin-top: 6px; }
+  #empty { border: 1px dashed #3a3f4a; border-radius: 8px; padding: 26px;
+           color: #a7abb5; max-width: 640px; }
+</style>
+</head>
+<body>
+<h1>Animal Detector — Zone Calibrator</h1>
+<p class="sub">
+  Load a snapshot from your enclosure camera, drag a rectangle for each
+  zone, and copy the exact <code>basking_zone</code> / <code>hide_zone</code> /
+  <code>feed_zone</code> lines into your add-on configuration. Coordinates
+  are fractions of the frame (0–1), with y measured from the <em>top</em>.
+  Everything happens on this page — the image never leaves your computer.
+</p>
+
+<div class="row">
+  <label>Snapshot: <input type="file" id="file" accept="image/*"></label>
+</div>
+<div class="row" role="group" aria-label="Zone to draw">
+  <button type="button" class="zone-btn active" data-zone="basking">Basking</button>
+  <button type="button" class="zone-btn" data-zone="hide">Hide</button>
+  <button type="button" class="zone-btn" data-zone="feed">Feeding</button>
+  <button type="button" id="clear">Clear zones</button>
+</div>
+<div id="readout">No image loaded yet.</div>
+<div id="empty">Choose a snapshot image above to begin. A frame saved by the
+  add-on (in <code>/share/animal_detector/snapshots/</code>) or any camera
+  still works — it must show the same view the add-on sees.</div>
+<div id="stage" hidden>
+  <img id="img" alt="Enclosure snapshot">
+  <div id="overlay"></div>
+</div>
+
+<h2 style="font-size:16px; margin:18px 0 6px;">Configuration lines</h2>
+<textarea id="output" readonly placeholder="Draw at least one zone and the config lines appear here."></textarea>
+<div class="row">
+  <button type="button" id="copy">Copy config lines</button>
+  <span id="copied" class="hint"></span>
+</div>
+<p class="hint" id="missing"></p>
+
+<script>
+"use strict";
+
+var ZONES = ["basking", "hide", "feed"];
+var LABELS = { basking: "Basking", hide: "Hide", feed: "Feeding" };
+var zones = { basking: null, hide: null, feed: null };
+var current = "basking";
+var dragStart = null;
+
+var img = document.getElementById("img");
+var stage = document.getElementById("stage");
+var overlay = document.getElementById("overlay");
+var readout = document.getElementById("readout");
+var output = document.getElementById("output");
+var missing = document.getElementById("missing");
+var copied = document.getElementById("copied");
+
+function fmt(v) { return Math.round(v * 1000) / 1000; }
+function fmt3(v) { return fmt(v).toFixed(3); }
+function clamp01(v) { return Math.min(1, Math.max(0, v)); }
+
+function fractionPos(evt) {
+  var r = overlay.getBoundingClientRect();
+  return {
+    x: clamp01((evt.clientX - r.left) / r.width),
+    y: clamp01((evt.clientY - r.top) / r.height)
+  };
+}
+
+function normalize(a, b) {
+  return {
+    x1: Math.min(a.x, b.x), y1: Math.min(a.y, b.y),
+    x2: Math.max(a.x, b.x), y2: Math.max(a.y, b.y)
+  };
+}
+
+function render() {
+  overlay.querySelectorAll(".rect").forEach(function (el) { el.remove(); });
+  ZONES.forEach(function (name) {
+    var z = zones[name];
+    if (!z) return;
+    var el = document.createElement("div");
+    el.className = "rect " + name;
+    el.style.left = (z.x1 * 100) + "%";
+    el.style.top = (z.y1 * 100) + "%";
+    el.style.width = ((z.x2 - z.x1) * 100) + "%";
+    el.style.height = ((z.y2 - z.y1) * 100) + "%";
+    var label = document.createElement("span");
+    label.textContent = LABELS[name];
+    el.appendChild(label);
+    overlay.appendChild(el);
+  });
+  var lines = [];
+  ZONES.forEach(function (name) {
+    var z = zones[name];
+    if (z) {
+      lines.push(name + "_zone: [" + fmt3(z.x1) + ", " + fmt3(z.y1) +
+                 ", " + fmt3(z.x2) + ", " + fmt3(z.y2) + "]");
+    }
+  });
+  output.value = lines.join("\n");
+  var undrawn = ZONES.filter(function (n) { return !zones[n]; });
+  missing.textContent = undrawn.length
+    ? "Not drawn yet (left out of the output): " +
+      undrawn.map(function (n) { return LABELS[n]; }).join(", ") + "."
+    : "";
+  var z = zones[current];
+  readout.textContent = z
+    ? LABELS[current] + " zone: [" + fmt3(z.x1) + ", " + fmt3(z.y1) +
+      ", " + fmt3(z.x2) + ", " + fmt3(z.y2) + "]"
+    : "Drag on the image to draw the " + LABELS[current] + " zone.";
+}
+
+document.querySelectorAll(".zone-btn").forEach(function (btn) {
+  btn.addEventListener("click", function () {
+    document.querySelectorAll(".zone-btn").forEach(function (b) {
+      b.classList.remove("active");
+    });
+    btn.classList.add("active");
+    current = btn.getAttribute("data-zone");
+    copied.textContent = "";
+    render();
+  });
+});
+
+document.getElementById("clear").addEventListener("click", function () {
+  zones = { basking: null, hide: null, feed: null };
+  copied.textContent = "";
+  render();
+});
+
+document.getElementById("file").addEventListener("change", function (evt) {
+  var file = evt.target.files && evt.target.files[0];
+  if (!file) return;
+  var url = URL.createObjectURL(file);
+  img.onload = function () {
+    document.getElementById("empty").hidden = true;
+    stage.hidden = false;
+    render();
+  };
+  img.src = url;
+});
+
+overlay.addEventListener("pointerdown", function (evt) {
+  evt.preventDefault();
+  overlay.setPointerCapture(evt.pointerId);
+  dragStart = fractionPos(evt);
+  zones[current] = normalize(dragStart, dragStart);
+  render();
+});
+
+overlay.addEventListener("pointermove", function (evt) {
+  if (!dragStart) return;
+  zones[current] = normalize(dragStart, fractionPos(evt));
+  render();
+});
+
+function endDrag(evt) {
+  if (!dragStart) return;
+  var z = zones[current];
+  dragStart = null;
+  // A plain click (near-zero area) is not a zone — discard it.
+  if (z && (z.x2 - z.x1) < 0.005 && (z.y2 - z.y1) < 0.005) {
+    zones[current] = null;
+  }
+  render();
+}
+overlay.addEventListener("pointerup", endDrag);
+overlay.addEventListener("pointercancel", endDrag);
+
+document.getElementById("copy").addEventListener("click", function () {
+  if (!output.value) {
+    copied.textContent = "Nothing to copy yet — draw a zone first.";
+    return;
+  }
+  output.select();
+  var done = function () { copied.textContent = "Copied."; };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(output.value).then(done, function () {
+      document.execCommand("copy");
+      done();
+    });
+  } else {
+    document.execCommand("copy");
+    done();
+  }
+});
+
+render();
+</script>
+</body>
+</html>

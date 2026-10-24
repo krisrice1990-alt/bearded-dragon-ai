@@ -1,8 +1,8 @@
 """Zone / session activity tracking for the Animal Detector add-on.
 
 This module turns the detector's per-scan results into *zone-time
-estimates*: how long the animal spent in a configured basking zone or
-hide zone, how much it moved, and how that compares with its recent
+estimates*: how long the animal spent in a configured basking, feed,
+or hide zone, how much it moved, and how that compares with its recent
 routine. It is deliberately honest about what it is:
 
 - A zone visit is a bounding-box centre inside a rectangle the user
@@ -44,13 +44,18 @@ closed session) and a ``daily_summaries`` table (one row per class per
 day, upserted as counters change, carrying optional temperature /
 humidity aggregates sampled from Home Assistant sensors). Retention:
 sessions are pruned after ``retention_days_observations``, summaries
-after ``retention_days_summaries``.
+after ``retention_days_summaries``. :meth:`ActivityTracker.export_all`
+writes both tables to CSV and :meth:`ActivityTracker.backup_db`
+keeps a small rolling set of database copies.
 """
 from __future__ import annotations
 
+import csv
+import glob
 import logging
 import math
 import os
+import shutil
 import sqlite3
 import statistics
 from datetime import datetime, time as dtime, timedelta
@@ -59,14 +64,19 @@ log = logging.getLogger(__name__)
 
 ZONE_BASKING = "basking"
 ZONE_HIDE = "hide"
+ZONE_FEED = "feed"
 ZONE_ELSEWHERE = "elsewhere"
 ZONE_UNKNOWN = "unknown"
 
 DEFAULT_DB_PATH = "/share/animal_detector/activity.db"
+DEFAULT_EXPORT_DIR = "/share/animal_detector/exports"
+DEFAULT_BACKUP_DIR = "/share/animal_detector/backups"
+MAX_BACKUPS = 7
 
 _COUNTER_COLS = (
     "basking_s",
     "hide_s",
+    "feed_s",
     "elsewhere_s",
     "unknown_s",
     "active_s",
@@ -116,6 +126,15 @@ class ActivityTracker:
                                         [0.55, 0.05, 0.95, 0.45])
         self.hide_zone = self._zone(self.config.get("hide_zone"),
                                     [0.02, 0.55, 0.30, 0.95])
+        # The feed zone is active only when the config actually
+        # provides one. load_config() always fills it from DEFAULTS
+        # (production default [0.40, 0.60, 0.60, 0.95]); a hand-built
+        # config without feed_zone simply has no feed zone.
+        feed_value = self.config.get("feed_zone")
+        self.feed_zone = (
+            self._zone(feed_value, [0.40, 0.60, 0.60, 0.95])
+            if feed_value is not None else None
+        )
         self.settle_s = float(self.config.get("basking_settle_seconds", 120))
         self.hide_timeout_s = float(
             self.config.get("hide_timeout_minutes", 30)) * 60.0
@@ -131,6 +150,12 @@ class ActivityTracker:
             or self.config.get("activity_db_path")
             or DEFAULT_DB_PATH
         )
+        self.export_dir = self.config.get("export_dir") or DEFAULT_EXPORT_DIR
+        self.backup_dir = self.config.get("backup_dir") or DEFAULT_BACKUP_DIR
+        # Local date (isoformat) of the most recent day finalized by
+        # _rollover(); the Worker watches this to trigger CSV export +
+        # database backup once per finished day.
+        self.last_rollover_date: str | None = None
         directory = os.path.dirname(os.path.abspath(self.db_path))
         os.makedirs(directory, exist_ok=True)
         self._db = sqlite3.connect(self.db_path)
@@ -154,6 +179,7 @@ class ActivityTracker:
                 class TEXT,
                 basking_s REAL DEFAULT 0,
                 hide_s REAL DEFAULT 0,
+                feed_s REAL DEFAULT 0,
                 elsewhere_s REAL DEFAULT 0,
                 unknown_s REAL DEFAULT 0,
                 active_s REAL DEFAULT 0,
@@ -171,6 +197,16 @@ class ActivityTracker:
             )
             """
         )
+        # Migrate databases created before the feed zone existed:
+        # daily_summaries gains a feed_s column (existing rows get 0).
+        summary_cols = [
+            row[1] for row in
+            self._db.execute("PRAGMA table_info(daily_summaries)")
+        ]
+        if summary_cols and "feed_s" not in summary_cols:
+            self._db.execute(
+                "ALTER TABLE daily_summaries"
+                " ADD COLUMN feed_s REAL DEFAULT 0")
         self._db.commit()
         self._states: dict[str, _ClassState] = {}
         # Enclosure environment aggregates for one local date.
@@ -209,10 +245,15 @@ class ActivityTracker:
 
     # -- zone lookup ------------------------------------------------------
     def zone_of(self, center: tuple[float, float]) -> str:
+        # Overlap priority: basking > feed > hide > elsewhere.
         x, y = float(center[0]), float(center[1])
         bx1, by1, bx2, by2 = self.basking_zone
         if bx1 <= x <= bx2 and by1 <= y <= by2:
             return ZONE_BASKING
+        if self.feed_zone is not None:
+            fx1, fy1, fx2, fy2 = self.feed_zone
+            if fx1 <= x <= fx2 and fy1 <= y <= fy2:
+                return ZONE_FEED
         hx1, hy1, hx2, hy2 = self.hide_zone
         if hx1 <= x <= hx2 and hy1 <= y <= hy2:
             return ZONE_HIDE
@@ -278,14 +319,15 @@ class ActivityTracker:
         self._db.execute(
             """
             INSERT INTO daily_summaries (
-                date, class, basking_s, hide_s, elsewhere_s, unknown_s,
-                active_s, rest_s, basking_visits, first_seen, last_seen,
-                temp_min, temp_max, temp_avg, humidity_avg,
+                date, class, basking_s, hide_s, feed_s, elsewhere_s,
+                unknown_s, active_s, rest_s, basking_visits, first_seen,
+                last_seen, temp_min, temp_max, temp_avg, humidity_avg,
                 temp_count, humidity_count
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(date, class) DO UPDATE SET
                 basking_s = excluded.basking_s,
                 hide_s = excluded.hide_s,
+                feed_s = excluded.feed_s,
                 elsewhere_s = excluded.elsewhere_s,
                 unknown_s = excluded.unknown_s,
                 active_s = excluded.active_s,
@@ -296,8 +338,9 @@ class ActivityTracker:
             """,
             (
                 st.date, class_name,
-                c["basking_s"], c["hide_s"], c["elsewhere_s"],
-                c["unknown_s"], c["active_s"], c["rest_s"],
+                c["basking_s"], c["hide_s"], c["feed_s"],
+                c["elsewhere_s"], c["unknown_s"], c["active_s"],
+                c["rest_s"],
                 st.basking_visits, st.first_seen, st.last_seen,
                 self._env["temp_min"] if env_match else None,
                 self._env["temp_max"] if env_match else None,
@@ -342,6 +385,7 @@ class ActivityTracker:
     def _rollover(self, st: _ClassState, class_name: str,
                   now: datetime) -> None:
         """Finalize st.date (an earlier day) and start now's day."""
+        self.last_rollover_date = st.date
         old_date = datetime.fromisoformat(st.date).date()
         old_midnight = datetime.combine(
             old_date + timedelta(days=1), dtime(0, 0), tzinfo=now.tzinfo)
@@ -657,6 +701,74 @@ class ActivityTracker:
             env["hum_count"] += 1
         self._write_env_columns(date_str)
 
+    # -- export + backup -------------------------------------------------
+    def export_all(self) -> tuple[str, str]:
+        """Write the full activity history to CSV in export_dir.
+
+        daily_summaries.csv: one row per daily_summaries row (all
+        columns, oldest first). sessions.csv: the sessions still
+        within the observation retention window. Returns the two
+        file paths. Raises on failure — callers treat export as
+        best-effort.
+        """
+        os.makedirs(self.export_dir, exist_ok=True)
+        summaries_path = os.path.join(self.export_dir,
+                                      "daily_summaries.csv")
+        cursor = self._db.execute(
+            "SELECT * FROM daily_summaries ORDER BY date, class")
+        columns = [d[0] for d in cursor.description]
+        with open(summaries_path, "w", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(columns)
+            writer.writerows(cursor.fetchall())
+
+        sessions_path = os.path.join(self.export_dir, "sessions.csv")
+        cutoff = (
+            datetime.now().astimezone()
+            - timedelta(days=self.retention_observations)
+        ).timestamp()
+        cursor = self._db.execute(
+            "SELECT * FROM sessions WHERE start_ts >= ?"
+            " ORDER BY start_ts", (cutoff,))
+        columns = [d[0] for d in cursor.description]
+        with open(sessions_path, "w", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(columns)
+            writer.writerows(cursor.fetchall())
+        log.info("activity history exported to %s", self.export_dir)
+        return summaries_path, sessions_path
+
+    def backup_db(self) -> str | None:
+        """Copy the activity database into backup_dir.
+
+        Files are named activity-YYYYMMDD-HHMMSS.db (a numeric
+        suffix is added if that name already exists); only the
+        newest MAX_BACKUPS copies are kept. Returns the new file's
+        path, or None when there is no database file to copy.
+        """
+        if not os.path.isfile(self.db_path):
+            return None
+        os.makedirs(self.backup_dir, exist_ok=True)
+        self._db.commit()
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        dest = os.path.join(self.backup_dir, f"activity-{stamp}.db")
+        suffix = 2
+        while os.path.exists(dest):
+            dest = os.path.join(
+                self.backup_dir, f"activity-{stamp}-{suffix}.db")
+            suffix += 1
+        shutil.copyfile(self.db_path, dest)
+        backups = sorted(
+            glob.glob(os.path.join(self.backup_dir, "activity-*.db")),
+            key=os.path.getmtime)
+        for old in backups[: max(0, len(backups) - MAX_BACKUPS)]:
+            try:
+                os.unlink(old)
+            except OSError:
+                pass
+        log.info("activity database backed up to %s", dest)
+        return dest
+
     # -- reporting -----------------------------------------------------------
     def baseline(self, class_name: str, days: int = 14) -> dict | None:
         """Median routine over prior days (excluding today).
@@ -667,14 +779,15 @@ class ActivityTracker:
         before = st.date if st is not None else datetime.now() \
             .astimezone().date().isoformat()
         rows = self._db.execute(
-            "SELECT basking_s, hide_s, elsewhere_s, active_s, rest_s"
-            " FROM daily_summaries WHERE class = ? AND date < ?"
+            "SELECT basking_s, hide_s, feed_s, elsewhere_s, active_s,"
+            " rest_s FROM daily_summaries WHERE class = ? AND date < ?"
             " ORDER BY date DESC LIMIT ?",
             (class_name, before, days),
         ).fetchall()
         if len(rows) < 7:
             return None
-        cols = ("basking_s", "hide_s", "elsewhere_s", "active_s", "rest_s")
+        cols = ("basking_s", "hide_s", "feed_s", "elsewhere_s",
+                "active_s", "rest_s")
         result = {col: float(statistics.median(r[i] for r in rows))
                   for i, col in enumerate(cols)}
         result["days"] = len(rows)
@@ -704,6 +817,7 @@ class ActivityTracker:
             "current_zone": st.zone or ZONE_UNKNOWN,
             "basking_minutes": c["basking_s"] / 60.0,
             "hide_minutes": c["hide_s"] / 60.0,
+            "feed_minutes": c["feed_s"] / 60.0,
             "elsewhere_minutes": c["elsewhere_s"] / 60.0,
             "unknown_minutes": c["unknown_s"] / 60.0,
             "active_minutes": c["active_s"] / 60.0,
