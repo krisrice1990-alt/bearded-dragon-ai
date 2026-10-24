@@ -9,7 +9,12 @@
 # armv7l builds) running the NCNN conversion of the model. Same
 # add-on, same behaviour — the engine is chosen by architecture, never
 # by the user.
+# NOTE: the fully-qualified docker.io/library/ names are REQUIRED.
+# Supervisor validates build_from values against a docker-image pattern
+# that demands a namespace/name pair; the short forms (python:...) fail
+# it, Supervisor then discards build.yaml entirely and builds on its
+# Alpine default base, where this Dockerfile cannot run (no pip).
 build_from:
-  aarch64: python:3.12-slim-bookworm
-  amd64: python:3.12-slim-bookworm
-  armv7: debian:bookworm-slim
+  aarch64: docker.io/library/python:3.12-slim-bookworm
+  amd64: docker.io/library/python:3.12-slim-bookworm
+  armv7: docker.io/library/debian:bookworm-slim
