@@ -1,5 +1,55 @@
 # Changelog
 
+## 1.9.9 (2026-10-24)
+
+- Added: Frigate auto-detect — the add-on now finds Frigate
+  itself instead of needing the camera's name typed in. At
+  startup (and again, at most every 30 minutes, while nothing
+  is adopted — so a Frigate installed later is picked up
+  without a restart) it asks Frigate's /api/config on the
+  known Frigate add-on addresses in order — standard, old-CPU
+  (the variant the owner's host needs, no AVX), full-access,
+  beta, full-access beta — and adopts the camera automatically
+  when Frigate has exactly one. Several cameras: the list is
+  recorded in the panel and the full report, and no camera is
+  guessed — set frigate_camera to pick one. No Frigate
+  answering: nothing changes, detection carries on through
+  the held-open stream and snapshots exactly as before. An
+  explicitly configured frigate_camera always wins and is
+  never probed. A frigate_url with no camera is now valid
+  (it is probed first); blank + blank probes the candidates.
+- Changed: when Frigate is adopted, the panel live view comes
+  from Frigate's latest.jpg (FrigateLive, polling about every
+  2 seconds, viewer-gated like the Home Assistant stream)
+  instead of the Home Assistant stream that keeps going in
+  and out as the Tapo C200's stream slots are taken — so the
+  video stops dropping. A camera adopted mid-run swaps the
+  live view in safely (a viewer already streaming keeps the
+  source it acquired; the RTSP override, when set, still
+  wins). Adoption also frees the worker's held stream acquire,
+  so a Tapo stream slot is given back. The panel and the full
+  report say plainly what auto-detect found: the adopted
+  camera, the several cameras needing a pick (names listed),
+  or that no Frigate answered.
+- Tests: 469 tests OK (skipped=4), config check ALL PASS
+  (version 1.9.9, options==schema 36, every option in
+  DEFAULTS, validate_config passes).
+
+## 1.9.8 (2026-10-24)
+
+- Fixed: the "Download learning report" button in the
+  Learning progress section overlapped the readout text on
+  a phone — the button is an <a> styled with .savebtn, and
+  an anchor is display:inline, so its padding painted over
+  the lines above it instead of pushing them apart (it
+  covered "frames waiting for your answer: 14"). The
+  button is now inline-block, and its row is a flex row so
+  button and hint sit side by side and wrap cleanly on
+  narrow screens.
+- Tests: 435 tests OK (skipped=4), config check ALL PASS
+  (version 1.9.8, options==schema 36, every option in
+  DEFAULTS, validate_config passes).
+
 ## 1.9.7 (2026-10-24)
 
 - Added: a "Learning progress" section in the panel, and a

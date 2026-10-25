@@ -56,14 +56,21 @@ module exists, in the narrowest shape that delivers it:
   stream URL (now an optional advanced override, for a smoother
   picture), the frame grabber (app/liveview.py) attaches instead
   and /live.mjpg serves its newest frames exactly as before —
-  the RTSP source takes precedence whenever it is set. Still
-  view-only: detection never uses either stream. status()
-  carries live_source ("ha" / "rtsp" / None) and live_mode
-  ("live" / "snapshots" / "none") so the page can label which
-  picture it is showing; the v1.7.1 detection overlay (solid /
-  dashed-maybe / nothing, frame-paired, with the "from the
-  <time> check" caption on stream surfaces) rides both sources
-  unchanged.
+  the RTSP source takes precedence whenever it is set. v1.9.9:
+  when the worker auto-detects a Frigate camera, the viewer-
+  gated FrigateLive poller (app/frigate.py, latest.jpg about
+  every 2 seconds) attaches instead, so the live view comes
+  from Frigate — which already holds the stream open — rather
+  than the Home Assistant stream that keeps dying as the
+  camera's stream slots are taken; a mid-run adoption swaps
+  it in safely (a request already streaming keeps the source
+  it acquired). Still view-only: detection never uses either
+  stream. status() carries live_source ("ha" / "rtsp" /
+  "frigate" / None) and live_mode ("live" / "snapshots" /
+  "none") so the page can label which picture it is showing;
+  the v1.7.1 detection overlay (solid / dashed-maybe /
+  nothing, frame-paired, with the "from the <time> check"
+  caption on stream surfaces) rides both sources unchanged.
 - PC health + settings (v1.5.2). status() also carries best-effort
   host stats from app/sysstats.py (CPU, temperature, memory, load,
   GPU where the host exposes it — None renders as "not available",
@@ -590,9 +597,23 @@ _PAGE_HTML = r"""
   .menu.open .chev { color: var(--amber); }
   .menu-body { padding: 2px 16px 14px; }
   .menu-body[hidden] { display: none; }
-  .savebtn { margin-top: 14px; padding: 11px 22px; border-radius: 999px;
+  .savebtn { display: inline-block; margin-top: 14px; padding: 11px 22px; border-radius: 999px;
         border: none; background: #f0b95c; color: #1a1408;
-        font-weight: 700; font-size: 14px; cursor: pointer; }
+        font-weight: 700; font-size: 14px; cursor: pointer;
+        text-decoration: none; }
+  /* Rows holding a button plus its hint (Copy full report,
+     Download learning report): flex, so the button and the
+     hint never crowd or paint over each other on a narrow
+     phone. The download link is an <a>, and without the
+     inline-block above its padding painted over the
+     readout lines instead of pushing them apart (owner's
+     phone, 2026-10-24: it covered "frames waiting for
+     your answer: 14"). The row carries the gap above it;
+     the button inside carries none, so button and hint
+     line up. */
+  .reportrow { display: flex; flex-wrap: wrap; gap: 8px 12px;
+        align-items: center; margin-top: 14px; }
+  .reportrow .savebtn { margin-top: 0; }
   #savemsg { margin-top: 10px; font-size: 13.5px; }
   #savemsg.ok { color: var(--mint); } #savemsg.err { color: #f0a3a3; }
   #teachmsg, #askmsg, #dlmsg { margin-top: 10px; font-size: 13.5px; }
@@ -820,7 +841,9 @@ function setHero(s){
   let img = hero.querySelector("img");
   if (s.live){
     $("chipmode").textContent = s.live_source === "ha"
-      ? "● LIVE · Home Assistant" : "● LIVE";
+      ? "● LIVE · Home Assistant"
+      : s.live_source === "frigate"
+      ? "● LIVE · Frigate" : "● LIVE";
     if (!img || img.dataset.kind !== "live"){
       hero.querySelectorAll("img").forEach(i => i.remove());
       img = document.createElement("img");
@@ -994,7 +1017,8 @@ function render(s){
   $("modetext").textContent = (s.mode === "model" ? "AI model" : "Motion only") +
     " · " + s.camera_entity;
   $("frameat").textContent = s.live
-    ? (s.live_source === "ha" ? "Live through Home Assistant" : "")
+    ? (s.live_source === "ha" ? "Live through Home Assistant"
+      : s.live_source === "frigate" ? "Live through Frigate" : "")
     : s.live_mode === "snapshots"
       ? "Snapshots — the camera's stream didn't answer, showing " +
         "the newest pictures instead"
@@ -1171,9 +1195,9 @@ function fieldHtmlFor(f, st){
       '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
       esc(v === null || v === undefined ? "" : v) + '">' +
       (k === "frigate_url"
-        ? '<div class="hint">Optional &mdash; Frigate&rsquo;s address, only when Frigate should be the first frame source. Leave blank to use the Home Assistant add-on address.</div>'
+        ? '<div class="hint">Optional &mdash; Frigate&rsquo;s address. Leave blank to check the usual Frigate add-on addresses automatically. Set it to check that address first.</div>'
         : k === "frigate_camera"
-        ? '<div class="hint">Optional &mdash; the camera&rsquo;s name in Frigate. Set it and Frigate becomes the first frame source; blank means Frigate is not used.</div>'
+        ? '<div class="hint">Optional &mdash; the camera&rsquo;s name in Frigate. Set it and Frigate becomes the first frame source; leave it blank and the add-on looks for Frigate itself &mdash; it uses the camera automatically when Frigate has exactly one, and asks you to pick when there are several.</div>'
         : "") + '</div>';
   }
 }
@@ -1560,6 +1584,8 @@ function renderTeachLive(s){
         '<div class="hint">' +
         (s.live_source === "ha"
           ? 'Live through Home Assistant'
+          : s.live_source === "frigate"
+          ? 'Live through Frigate'
           : 'Live view') +
         ' — when the AI spots your ' +
         'animal, the box is drawn on the picture: solid when ' +
@@ -2515,6 +2541,20 @@ class PanelState:
         # carrying the picture. None until the first good frame.
         self._frame_source: str | None = None
         self._frame_entity: str | None = None
+        # Frigate auto-detect outcome (v1.9.9), handed in by
+        # the worker with every update(): whether the camera
+        # was auto-detected (vs explicitly configured), the
+        # cameras a probe found (several = a pick is needed,
+        # never a guess), the effective camera/URL, and
+        # whether a probe has happened at all (so the panel
+        # can tell "looked, nothing there" from "never
+        # looked"). Defaults are the "not checked yet" state
+        # a panel without a worker reports.
+        self._frigate_auto = False
+        self._frigate_discovered: list[str] = []
+        self._frigate_camera = ""
+        self._frigate_url = ""
+        self._frigate_probed = False
         self._stale = False
         self._failures_today = 0
         self._meta: dict = {}
@@ -2578,6 +2618,28 @@ class PanelState:
         only — the handler uses it for the viewer gate below."""
         with self._lock:
             return self._live
+
+    def acquire_live_source(self):
+        """Acquire the attached live source and return it.
+
+        Like live_acquire() but hands the caller the source
+        object it acquired, so a streaming request can keep
+        reading (and finally release) THAT source even if the
+        panel swaps in a different one mid-request (v1.9.9:
+        Frigate adoption swaps the live view while a viewer
+        watches — the in-flight request keeps its old source
+        and releases that same one, never the new one).
+        Returns None when no source is attached, or when a
+        gated source refuses inside its failure cooldown.
+        """
+        with self._lock:
+            source = self._live
+        if source is None:
+            return None
+        acquire = getattr(source, "acquire", None)
+        if acquire is None:
+            return source
+        return source if acquire() else None
 
     def live_acquire(self) -> bool:
         """Register one stream viewer with the attached source.
@@ -2778,6 +2840,12 @@ class PanelState:
     # while an explicit value (a good frame) must set it.
     _FRAME_SOURCE_UNSET = object()
     _FRAME_ENTITY_UNSET = object()
+    # Same sentinel discipline for the Frigate auto-detect
+    # outcome (v1.9.9): "not passed" keeps the last reported
+    # outcome, while an explicit value (every worker cycle
+    # passes one) sets it — including an empty discovered
+    # list, which means "probed, nothing found".
+    _FRIGATE_UNSET = object()
 
     @staticmethod
     def _norm_detection(item) -> dict:
@@ -2794,7 +2862,12 @@ class PanelState:
                candidate=_CANDIDATE_UNSET,
                detections=_DETECTIONS_UNSET,
                frame_source=_FRAME_SOURCE_UNSET,
-               frame_entity=_FRAME_ENTITY_UNSET) -> None:
+               frame_entity=_FRAME_ENTITY_UNSET,
+               frigate_auto=_FRIGATE_UNSET,
+               frigate_discovered=_FRIGATE_UNSET,
+               frigate_camera=_FRIGATE_UNSET,
+               frigate_url=_FRIGATE_UNSET,
+               frigate_probed=_FRIGATE_UNSET) -> None:
         with self._lock:
             if frame is not None:
                 self._frame = frame
@@ -2817,6 +2890,17 @@ class PanelState:
                 self._frame_source = frame_source
             if frame_entity is not PanelState._FRAME_ENTITY_UNSET:
                 self._frame_entity = frame_entity
+            if frigate_auto is not PanelState._FRIGATE_UNSET:
+                self._frigate_auto = bool(frigate_auto)
+            if frigate_discovered is not PanelState._FRIGATE_UNSET:
+                self._frigate_discovered = list(
+                    frigate_discovered or [])
+            if frigate_camera is not PanelState._FRIGATE_UNSET:
+                self._frigate_camera = str(frigate_camera or "")
+            if frigate_url is not PanelState._FRIGATE_UNSET:
+                self._frigate_url = str(frigate_url or "")
+            if frigate_probed is not PanelState._FRIGATE_UNSET:
+                self._frigate_probed = bool(frigate_probed)
             det_passed = detections is not PanelState._DETECTIONS_UNSET
             cand_passed = candidate is not PanelState._CANDIDATE_UNSET
             if det_passed:
@@ -2991,6 +3075,16 @@ class PanelState:
                 "cpu_percent": None, "cpu_temp_c": None,
                 "mem_percent": None, "load1": None, "gpu_percent": None,
             }
+        # Frigate auto-detect outcome (v1.9.9): whether the
+        # camera was auto-detected, which cameras a probe
+        # found, the effective camera/URL, and whether a probe
+        # has happened at all. The URL is a plain setting,
+        # never a secret.
+        base["frigate_auto"] = self._frigate_auto
+        base["frigate_discovered"] = list(self._frigate_discovered)
+        base["frigate_camera"] = self._frigate_camera
+        base["frigate_url"] = self._frigate_url
+        base["frigate_probed"] = self._frigate_probed
         # Live source labelling (v1.8.0): which source the page
         # should show, and in which mode. "live" is the EFFECTIVE
         # flag the page's stream surfaces key off: for an RTSP
@@ -3001,6 +3095,9 @@ class PanelState:
         # source itself decides), so a failed stream flips the
         # page to its stills surfaces, which label themselves
         # through live_mode/live_source instead of faking a feed.
+        # v1.9.9: the Frigate source behaves like the
+        # through-Home-Assistant one (available() decides),
+        # because its poller can fail and recover too.
         if live_source is None:
             base["live"] = False
             base["live_ok"] = False
@@ -3010,7 +3107,7 @@ class PanelState:
             base["live_source"] = getattr(
                 live_source, "source_kind", "rtsp")
             base["live_ok"] = bool(live_source.ok())
-            if base["live_source"] == "ha":
+            if base["live_source"] in ("ha", "frigate"):
                 available = getattr(live_source, "available", None)
                 base["live"] = bool(available()) \
                     if available is not None else True
@@ -3052,6 +3149,51 @@ class PanelState:
         else:
             base["zones_canvas"] = {"source": None, "snapshot": None}
         return base
+
+    @staticmethod
+    def _frigate_report_line(st: dict, settings: dict) -> str:
+        """One plain line on the Frigate auto-detect outcome.
+
+        Shared by the full report and the learning report
+        (v1.9.9): found or not, which camera was adopted, or
+        that several were found and a pick is needed (their
+        names listed). The URL is a plain setting, never a
+        secret. A configured camera name means the outcome
+        was the owner's choice, not auto-detect — except when
+        the worker reports it as auto-detected.
+        """
+        _fauto = bool(st.get("frigate_auto"))
+        _fdiscovered = list(st.get("frigate_discovered") or [])
+        _fcam = str(st.get("frigate_camera") or "").strip()
+        _furl = str(st.get("frigate_url") or "").strip()
+        _fprobed = bool(st.get("frigate_probed"))
+        _configured_cam = str(
+            settings.get("frigate_camera") or "").strip()
+        if _fauto and _fcam:
+            return ("Frigate: auto-detected camera " + _fcam
+                    + (f" at {_furl}" if _furl else "")
+                    + " — Frigate is the first frame source")
+        if _configured_cam:
+            return ("Frigate: using configured camera "
+                    + _configured_cam
+                    + (f" at {_furl}" if _furl else ""))
+        if _fprobed and _fdiscovered:
+            return ("Frigate: found "
+                    + (f"at {_furl} " if _furl else "")
+                    + f"with {len(_fdiscovered)} cameras "
+                    + "(" + ", ".join(_fdiscovered) + ") — set "
+                    "frigate_camera to pick one; no camera was "
+                    "adopted automatically")
+        if _fprobed and _furl:
+            return ("Frigate: found "
+                    + f"at {_furl} but it lists no cameras — "
+                    "add the camera to Frigate's config")
+        if _fprobed:
+            return ("Frigate: not found — auto-detect checked "
+                    "the Frigate add-on addresses and nothing "
+                    "answered; install Frigate or set "
+                    "frigate_camera")
+        return "Frigate: not checked yet"
 
     def full_report(self) -> str:
         """Plain-text whole-app report (v1.9.0).
@@ -3138,6 +3280,7 @@ class PanelState:
         _fs = st.get("frame_source")
         _fe = st.get("frame_entity")
         line("Frame source: " + (f"{_fs} ({_fe})" if _fs else "none yet"))
+        line(self._frigate_report_line(st, settings))
 
         section("Presence")
         tracked = st.get("classes") or []
@@ -3369,6 +3512,7 @@ class PanelState:
         _fs = st.get("frame_source")
         _fe = st.get("frame_entity")
         line("Frame source: " + (f"{_fs} ({_fe})" if _fs else "none yet"))
+        line(self._frigate_report_line(st, st.get("settings") or {}))
 
         section("Learning")
         ask = self.ask_status()
@@ -3723,27 +3867,36 @@ def _make_handler(state: PanelState):
             the page falls back to its labelled stills instead of
             staring at a dead feed. Always-on sources (the RTSP
             grabber) have no gate: behaviour is exactly as before.
+            v1.9.9: the Frigate source is gated the same way
+            (its poller can fail and recover). The request
+            captures the source it acquired and releases THAT
+            same object in the finally — the panel may swap in
+            a different live source mid-request (Frigate
+            adoption), and the in-flight request must keep its
+            old source and never release the new one.
             """
-            if not state.has_live():
-                self._send(404, b"live view not configured", "text/plain")
-                return
-            if not state.live_acquire():
-                self._send(503, b"camera stream unavailable",
-                           "text/plain")
+            source = state.acquire_live_source()
+            if source is None:
+                if not state.has_live():
+                    self._send(404, b"live view not configured",
+                               "text/plain")
+                else:
+                    self._send(503, b"camera stream unavailable",
+                               "text/plain")
                 return
             try:
-                gated = getattr(
-                    state.live_source(), "source_kind", "rtsp") == "ha"
+                gated = getattr(source, "source_kind", "rtsp") in (
+                    "ha", "frigate")
                 if gated:
                     # Wait briefly for the first frame or the
                     # failure, so a camera that cannot stream gets
                     # an honest error answer, not an empty stream.
                     deadline = time.monotonic() + 5.0
                     while time.monotonic() < deadline:
-                        data, _seq = state.live_latest()
+                        data, _seq = source.latest()
                         if data is not None:
                             break
-                        if state.live_failed():
+                        if source.failed():
                             self._send(
                                 503, b"camera stream unavailable",
                                 "text/plain")
@@ -3759,9 +3912,9 @@ def _make_handler(state: PanelState):
                 try:
                     while not getattr(
                             self.server, "_panel_stopping", False):
-                        if gated and state.live_failed():
+                        if gated and source.failed():
                             break  # the page falls back to stills
-                        data, seq = state.live_latest()
+                        data, seq = source.latest()
                         if data is not None and seq != last_seq:
                             last_seq = seq
                             self.wfile.write(
@@ -3777,7 +3930,9 @@ def _make_handler(state: PanelState):
                         ConnectionAbortedError):
                     pass  # the viewer closed the page; nothing to do
             finally:
-                state.live_release()
+                release = getattr(source, "release", None)
+                if release is not None:
+                    release()
 
         def _reject(self):
             self._send(405, b"read-only panel", "text/plain")

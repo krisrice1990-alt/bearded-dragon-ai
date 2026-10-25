@@ -72,16 +72,20 @@ DEFAULTS = {
     # Masked in the add-on form (schema: password) and never
     # logged or exposed by the panel.
     "live_stream_url": "",
-    # Frigate snapshot fallback (v1.9.5, app/frigate.py): when
-    # the held-open stream AND the camera_proxy snapshot both
-    # fail, the worker fetches Frigate's latest.jpg for this
-    # camera — Frigate already holds a stream, so the frame
-    # costs the camera no new session. Both blank (the
-    # default) = the fallback is off. A camera name with a
-    # blank URL means the Home Assistant add-on default
-    # (http://ccab4aaf-frigate:5000, filled in by
-    # validate_config); a URL without a camera name is an
-    # error. The URL is a plain setting, never a secret.
+    # Frigate snapshot fallback (v1.9.5, app/frigate.py; auto-
+    # detect v1.9.9): when the held-open stream AND the
+    # camera_proxy snapshot both fail, the worker fetches
+    # Frigate's latest.jpg for this camera — Frigate already
+    # holds a stream, so the frame costs the camera no new
+    # session. Both blank (the default) = auto-detect probes
+    # the known Frigate add-on addresses and adopts the
+    # camera when Frigate has exactly one. A camera name
+    # with a blank URL means the Home Assistant add-on
+    # default (http://ccab4aaf-frigate:5000, filled in by
+    # validate_config); a URL without a camera name is valid
+    # too — it is probed first, and the camera is filled in
+    # by auto-detect. The URL is a plain setting, never a
+    # secret.
     "frigate_url": "",
     "frigate_camera": "",
     "max_snapshots": 200,
@@ -398,21 +402,19 @@ def validate_config(cfg: dict) -> dict:
     cfg["panel_enabled"] = bool(cfg["panel_enabled"])
     cfg["live_stream_url"] = str(cfg["live_stream_url"]).strip()
 
-    # Frigate snapshot fallback (v1.9.5): a camera name with a
-    # blank URL means the Home Assistant add-on default; a URL
-    # without a camera name cannot work and is an error; the URL
-    # must be plain http(s), and the camera name a plain Frigate
+    # Frigate snapshot fallback (v1.9.5; auto-detect v1.9.9):
+    # a camera name with a blank URL means the Home
+    # Assistant add-on default; a URL without a camera name
+    # is valid — auto-detect probes that URL first and fills
+    # the camera in when Frigate has exactly one; blank +
+    # blank probes the known add-on addresses. The URL must
+    # be plain http(s), and the camera name a plain Frigate
     # camera name (no path characters, no whitespace).
     frigate_url = str(cfg.get("frigate_url") or "").strip()
     frigate_camera = str(cfg.get("frigate_camera") or "").strip()
     if frigate_camera and not frigate_url:
         from frigate import DEFAULT_BASE_URL
         frigate_url = DEFAULT_BASE_URL
-    if frigate_url and not frigate_camera:
-        raise ConfigError(
-            "frigate_url is set but frigate_camera is empty — "
-            "the fallback needs the camera's name in Frigate"
-        )
     if frigate_url and not (
             frigate_url.startswith("http://")
             or frigate_url.startswith("https://")):

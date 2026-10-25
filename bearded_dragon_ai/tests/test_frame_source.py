@@ -363,11 +363,16 @@ class TestFrigateConfig(unittest.TestCase):
         self.assertEqual(out["frigate_url"],
                          "http://ccab4aaf-frigate:5000")
 
-    def test_url_without_camera_rejected(self):
+    def test_url_without_camera_accepted_for_auto_detect(self):
+        # v1.9.9: a URL without a camera is valid — auto-detect
+        # probes that URL first and fills the camera in when
+        # Frigate has exactly one. The URL is kept as given.
         cfg = dict(DEFAULTS)
-        cfg["frigate_url"] = "http://ccab4aaf-frigate:5000"
-        with self.assertRaises(ConfigError):
-            validate_config(cfg)
+        cfg["frigate_url"] = "http://ccab4aaf-frigate-oldcpu:5000"
+        out = validate_config(cfg)
+        self.assertEqual(out["frigate_url"],
+                         "http://ccab4aaf-frigate-oldcpu:5000")
+        self.assertEqual(out["frigate_camera"], "")
 
     def test_url_bad_scheme_rejected(self):
         cfg = dict(DEFAULTS)
