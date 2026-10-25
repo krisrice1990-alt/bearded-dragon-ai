@@ -217,7 +217,7 @@ class Worker:
         # injectable for the same reason.
         self._frigate_auto_detect = frigate_auto_detect or auto_detect
         self._frigate_reprobe_seconds = float(frigate_reprobe_seconds)
-        # Frigate-only detection (v1.9.9): the worker NEVER
+        # Frigate-only detection (v1.9.10): the worker NEVER
         # reads frames from the held-open MJPEG stream or a
         # camera_proxy snapshot. The `stream` argument is kept
         # only so existing callers keep constructing the same
@@ -253,7 +253,7 @@ class Worker:
         self._frigate_probed = False
         self._frigate_found_url: str | None = None
         self._frigate_last_probe_at = 0.0
-        # Frigate health (v1.9.9): consecutive failed frame
+        # Frigate health (v1.9.10): consecutive failed frame
         # fetches, the last failure (message + kind, from
         # FrigateError), whether a frame ever arrived, and
         # when the last good frame arrived. The panel status
@@ -264,7 +264,7 @@ class Worker:
         self._frigate_last_error_kind: str | None = None
         self._frigate_had_frame = False
         self._frigate_last_frame_at: str | None = None
-        self._camera_labels: list[tuple[str, str | None]] | None = None
+        self._camera_labels_cache: list[tuple[str, str | None]] | None = None
         if not self._frigate_explicit:
             self._probe_frigate()
         self._panel_conf: dict = {}
@@ -325,8 +325,8 @@ class Worker:
         camera. The entity id is never assumed to equal a
         Frigate camera name; it is only a comparison label.
         """
-        if self._camera_labels is not None:
-            return self._camera_labels
+        if self._camera_labels_cache is not None:
+            return self._camera_labels_cache
         labels: list[tuple[str, str | None]] = []
         list_cameras = getattr(self.ha, "list_camera_entities", None)
         cameras: list[str] = []
@@ -348,7 +348,7 @@ class Worker:
                 except Exception:
                     friendly = None
             labels.append((entity_id, friendly))
-        self._camera_labels = labels
+        self._camera_labels_cache = labels
         return labels
 
     def _probe_frigate(self) -> bool:
@@ -586,14 +586,15 @@ class Worker:
         """Seconds to wait between scan cycles.
 
         The base scan_interval while the camera answers; while
-        it keeps failing, the wait grows by 10s per 3
-        consecutive failures, capped at 60s, so a camera that
-        is refusing connections is not hammered every 10
-        seconds. A good frame resets it (via _consec_failures).
+        it keeps failing, the wait doubles every 3 consecutive
+        failures (10s -> 20s -> 40s), capped at 60s — bounded
+        exponential backoff, so a Frigate that is refusing
+        connections is not hammered every 10 seconds. A good
+        frame resets it (via _consec_failures).
         """
         base = int(self.config.get("scan_interval", 10))
         step = self._consec_failures // 3
-        return float(min(60, base + 10 * step))
+        return float(min(60, base * (2 ** step)))
 
     def run_once(self) -> dict:
         """One frame -> detect -> publish cycle. Returns a summary dict."""

@@ -14,9 +14,12 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
 import main as worker_main
+from unittest import mock
+
 from activity import ActivityTracker
 from config import ConfigError, load_config
 from detector import Detection
+from frigate import FrigateError
 from ha_api import HAError
 from mqtt_pub import MqttPublisher
 from uncertain import UncertainFrameCollector
@@ -264,6 +267,22 @@ class TestWorkerActivity(unittest.TestCase):
         det = MutableDetector(detections)
         ha = FakeHA()
         cfg = worker_config(tmp, **cfg_over)
+        # Frigate-only detection (v1.9.10): frames come from
+        # Frigate's latest.jpg. The fetch consults ha.fail so
+        # the camera-failure test still drives a failure the
+        # same way snapshots used to.
+        cfg["frigate_url"] = "http://frigate.test:5000"
+        cfg["frigate_camera"] = "terrarium"
+
+        def _fetch(url, camera):
+            if ha.fail:
+                raise FrigateError("camera offline (fake)")
+            return synthetic_jpeg()
+
+        patcher = mock.patch.object(
+            worker_main, "fetch_latest_jpeg", side_effect=_fetch)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         tracker = None
         if activity:
             tracker = ActivityTracker(

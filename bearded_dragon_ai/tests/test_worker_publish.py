@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
@@ -111,7 +112,18 @@ class TestPublishOnChange(unittest.TestCase):
         pub._on_connect(client, None, None, 0)
         collector = UncertainFrameCollector(os.path.join(tmp, "uncertain"), 10)
         det = MutableDetector()
-        cfg = dict(CFG, snapshot_dir=os.path.join(tmp, "snapshots"))
+        cfg = dict(CFG, snapshot_dir=os.path.join(tmp, "snapshots"),
+                   frigate_url="http://frigate.test:5000",
+                   frigate_camera="terrarium")
+        # Frigate-only detection (v1.9.10): frames come from
+        # Frigate's latest.jpg, never a snapshot — the tests
+        # feed the worker Frigate frames through the same
+        # patch point the spec tests use.
+        patcher = mock.patch.object(
+            worker_main, "fetch_latest_jpeg",
+            return_value=synthetic_jpeg())
+        patcher.start()
+        self.addCleanup(patcher.stop)
         worker = worker_main.Worker(cfg, FakeHA(), det, pub, collector)
         client.published.clear()  # ignore discovery/availability traffic
         return worker, client, det

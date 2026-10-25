@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
@@ -119,7 +120,7 @@ class StubDetector:
         return list(self._dets)
 
 
-def make_worker(detector, ha, tmp):
+def make_worker(detector, ha, tmp, **cfg_over):
     client = FakeClient()
     pub = MqttPublisher(
         SETTINGS,
@@ -130,8 +131,19 @@ def make_worker(detector, ha, tmp):
     pub.connect()
     pub._on_connect(client, None, None, 0)  # broker accepted
     collector = UncertainFrameCollector(os.path.join(tmp, "uncertain"), 10)
-    worker = worker_main.Worker(CFG, ha, detector, pub, collector)
+    cfg = dict(CFG, **cfg_over)
+    worker = worker_main.Worker(cfg, ha, detector, pub, collector)
     return worker, client, collector
+
+
+# Frigate source for the tests that need frames (v1.9.10):
+# detection is Frigate-only, so the worker gets an explicit
+# Frigate camera and the fetch is patched to return the fake
+# snapshot bytes.
+FRIGATE_CFG = {
+    "frigate_url": "http://frigate.test:5000",
+    "frigate_camera": "terrarium",
+}
 
 
 class TestPipeline(unittest.TestCase):
@@ -140,7 +152,13 @@ class TestPipeline(unittest.TestCase):
             det = StubDetector(
                 [Detection("bearded_dragon", 0.90, 0.6, 0.3, 0.85, 0.6)]
             )
-            worker, client, _ = make_worker(det, FakeHA(), tmp)
+            with mock.patch.object(
+                    worker_main, "fetch_latest_jpeg",
+                    return_value=synthetic_jpeg()):
+                worker, client, _ = make_worker(
+                    det, FakeHA(), tmp, **FRIGATE_CFG)
+                summary = worker.run_once()
+            # (summary asserted below, outside the patch scope)
             # discovery configs published, retained, for BOTH classes
             config_topics = {
                 t for t, _, r in client.published if t.endswith("/config") and r
@@ -160,7 +178,6 @@ class TestPipeline(unittest.TestCase):
             self.assertEqual(client.will[1], "offline")  # Last-Will set
             self.assertTrue(client.will[2])  # ... and retained
 
-            summary = worker.run_once()
             self.assertTrue(summary["camera_ok"])
             self.assertTrue(summary["present"]["bearded_dragon"])
             self.assertFalse(summary["present"]["heating_lamp"])
@@ -189,8 +206,12 @@ class TestPipeline(unittest.TestCase):
             det = StubDetector(
                 [Detection("bearded_dragon", 0.30, 0.6, 0.3, 0.85, 0.6)]
             )
-            worker, client, collector = make_worker(det, FakeHA(), tmp)
-            summary = worker.run_once()
+            with mock.patch.object(
+                    worker_main, "fetch_latest_jpeg",
+                    return_value=synthetic_jpeg()):
+                worker, client, collector = make_worker(
+                    det, FakeHA(), tmp, **FRIGATE_CFG)
+                summary = worker.run_once()
             self.assertFalse(summary["present"]["bearded_dragon"])
             self.assertIsNotNone(summary["uncertain_saved"])
             saved = glob.glob(os.path.join(collector.directory, "uncertain_*.jpg"))

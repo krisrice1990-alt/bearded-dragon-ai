@@ -191,6 +191,26 @@ class TestLearningSectionHtml(unittest.TestCase):
         self.assertIn("api/learning-report", _PAGE_HTML)
         self.assertIn("learningreport", _PAGE_HTML)
 
+    def test_download_button_cannot_overlap_the_readout(self):
+        # The download is an <a>, not a <button>: an anchor
+        # is display:inline by default, so the .savebtn
+        # vertical padding painted over the readout lines
+        # above it instead of pushing them apart — on the
+        # owner's phone 2026-10-24 it covered "frames
+        # waiting for your answer: 14". The button must be
+        # inline-block so its padding takes up layout space,
+        # and its row must lay button and hint out as flex
+        # items so the hint cannot crowd under the button
+        # on a narrow phone.
+        style = _PAGE_HTML.split("<style>", 1)[1].split("</style>", 1)[0]
+
+        def _rule(selector):
+            start = style.index(selector)
+            return style[start:style.index("}", start)]
+
+        self.assertIn("display: inline-block", _rule(".savebtn {"))
+        self.assertIn("display: flex", _rule(".reportrow {"))
+
 
 if __name__ == "__main__":
     unittest.main()

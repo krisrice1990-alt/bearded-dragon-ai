@@ -392,45 +392,56 @@ class TestWorkerAutoDetect(unittest.TestCase):
                 self.assertEqual(ha.snapshot_calls, [])
 
     def test_multiple_cameras_not_adopted(self):
+        # Frigate-only (v1.9.10): several cameras, no unique
+        # match — run_once FAILS (no stream/snapshot
+        # fallback) and the status says a pick is required.
         with FakeFrigateServer(["cam_a", "cam_b"]) as srv:
             with tempfile.TemporaryDirectory() as tmp:
-                stream = FakeStream(frame=JPEG_A)
                 worker, _client, ha = make_worker(
-                    tmp, stream=stream, frigate_url=srv.base_url)
+                    tmp, frigate_url=srv.base_url)
                 self.assertFalse(worker._frigate_auto)
                 self.assertEqual(worker._frigate_camera, "")
                 self.assertEqual(
                     worker._frigate_discovered, ["cam_a", "cam_b"])
+                self.assertEqual(
+                    worker.frigate_status(),
+                    "Multiple possible cameras — selection required")
                 panel = RecordingPanel()
                 worker.panel = panel
                 summary = worker.run_once()
-                self.assertTrue(summary["camera_ok"])
-                # Falls through to the stream — Frigate was
-                # found but no camera was guessed.
-                self.assertEqual(
-                    panel.updates[-1]["frame_source"], "stream")
+                self.assertFalse(summary["camera_ok"])
+                self.assertEqual(ha.snapshot_calls, [])
                 self.assertFalse(panel.updates[-1]["frigate_auto"])
                 self.assertEqual(
                     panel.updates[-1]["frigate_discovered"],
                     ["cam_a", "cam_b"])
+                self.assertEqual(
+                    panel.updates[-1]["frigate_status"],
+                    "Multiple possible cameras — selection required")
 
     def test_none_answering_changes_nothing(self):
+        # Frigate-only (v1.9.10): nothing answering — run_once
+        # FAILS (no snapshot fallback) and the worker keeps
+        # discovering instead of using another source.
         with tempfile.TemporaryDirectory() as tmp:
             worker, _client, ha = make_worker(
                 tmp, frigate_auto_detect=no_frigate)
             self.assertFalse(worker._frigate_auto)
             self.assertTrue(worker._frigate_probed)
+            self.assertEqual(
+                worker.frigate_status(), "Discovering Frigate")
             panel = RecordingPanel()
             worker.panel = panel
             summary = worker.run_once()
-            self.assertTrue(summary["camera_ok"])
-            self.assertEqual(
-                panel.updates[-1]["frame_source"], "snapshot")
-            self.assertEqual(ha.snapshot_calls, ["camera.terrarium"])
+            self.assertFalse(summary["camera_ok"])
+            self.assertEqual(ha.snapshot_calls, [])
             self.assertTrue(panel.updates[-1]["frigate_probed"])
             self.assertFalse(panel.updates[-1]["frigate_auto"])
             self.assertEqual(
                 panel.updates[-1]["frigate_discovered"], [])
+            self.assertEqual(
+                panel.updates[-1]["frigate_status"],
+                "Discovering Frigate")
 
     def test_explicit_camera_wins_and_is_never_probed(self):
         def exploding_probe(*args, **kwargs):
@@ -500,7 +511,14 @@ class TestWorkerAutoDetect(unittest.TestCase):
             self.assertEqual(
                 panel.updates[-1]["frame_source"], "frigate")
 
-    def test_adoption_releases_the_held_stream(self):
+    def test_worker_never_acquires_the_stream(self):
+        # Frigate-only (v1.9.10): the worker never acquires
+        # the held stream — not before adoption, not after.
+        # The stream belongs to the panel's live view only;
+        # detection ignores it entirely, even when it holds
+        # a fresh frame. (Replaces the old
+        # test_adoption_releases_the_held_stream: there is
+        # nothing to release, because nothing is acquired.)
         state = {"cameras": []}
 
         def probe(url=None, timeout=3):
@@ -514,13 +532,18 @@ class TestWorkerAutoDetect(unittest.TestCase):
             worker, _client, ha = make_worker(
                 tmp, stream=stream, frigate_auto_detect=probe,
                 frigate_reprobe_seconds=60.0)
+            self.assertIs(worker.stream, stream)
             panel = RecordingPanel()
             worker.panel = panel
-            worker.run_once()
-            self.assertEqual(stream.acquires, 1)
+            # No Frigate yet: the cycle fails, and the stream
+            # is still not touched.
+            summary = worker.run_once()
+            self.assertFalse(summary["camera_ok"])
+            self.assertEqual(stream.acquires, 0)
             self.assertEqual(stream.releases, 0)
+            self.assertEqual(ha.snapshot_calls, [])
             # Frigate appears; the next cycle past the window
-            # adopts it and frees the Tapo stream slot.
+            # adopts it — still without touching the stream.
             state["cameras"] = ["spikesroom"]
             worker._frigate_last_probe_at = time.monotonic() - 61.0
             with mock.patch.object(
@@ -528,7 +551,9 @@ class TestWorkerAutoDetect(unittest.TestCase):
                     return_value=JPEG_B):
                 summary = worker.run_once()
             self.assertTrue(summary["camera_ok"])
-            self.assertEqual(stream.releases, 1)
+            self.assertEqual(stream.acquires, 0)
+            self.assertEqual(stream.releases, 0)
+            self.assertEqual(ha.snapshot_calls, [])
             self.assertEqual(
                 panel.updates[-1]["frame_source"], "frigate")
 
@@ -720,6 +745,7 @@ class TestPanelFrigate(unittest.TestCase):
         self.assertIn(
             "Frigate: auto-detected camera spikesroom at "
             "http://ccab4aaf-frigate-oldcpu:5000", report)
+        self.assertIn("Detection source: Frigate only", report)
 
     def test_report_multiple_cameras_line_lists_names(self):
         panel = self._panel(
@@ -727,12 +753,16 @@ class TestPanelFrigate(unittest.TestCase):
             frigate_discovered=["cam_a", "cam_b"],
             frigate_camera="",
             frigate_url="http://ccab4aaf-frigate:5000",
-            frigate_probed=True)
+            frigate_probed=True,
+            frigate_status="Multiple possible cameras — selection required")
         report = panel.full_report()
         self.assertIn(
             "Frigate: found at http://ccab4aaf-frigate:5000 with "
             "2 cameras (cam_a, cam_b)", report)
         self.assertIn("set frigate_camera to pick one", report)
+        self.assertIn(
+            "Frigate status: Multiple possible cameras — selection "
+            "required", report)
 
     def test_report_not_found_line(self):
         panel = self._panel(
@@ -743,6 +773,8 @@ class TestPanelFrigate(unittest.TestCase):
             frigate_probed=True)
         report = panel.full_report()
         self.assertIn("Frigate: not found", report)
+        self.assertIn("Detection source: Frigate only", report)
+        self.assertIn("Frigate status: Discovering Frigate", report)
 
     def test_report_not_checked_yet_before_any_probe(self):
         panel = PanelState(
@@ -760,6 +792,7 @@ class TestPanelFrigate(unittest.TestCase):
         report = panel.full_report()
         self.assertIn(
             "Frigate: using configured camera spikesroom", report)
+        self.assertIn("Detection source: Frigate only", report)
 
     def test_status_live_mode_for_frigate_source(self):
         panel = PanelState(

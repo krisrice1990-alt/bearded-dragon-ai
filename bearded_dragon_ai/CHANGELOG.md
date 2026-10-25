@@ -8,8 +8,9 @@
   the detection path entirely: when Frigate cannot serve a
   valid frame, the cycle counts as a camera failure, presence
   is not published from a missing frame, and detection waits
-  and retries with bounded backoff (10s -> 20s -> 30s ...
-  capped at 60s, reset on the next good frame) instead of
+  and retries with bounded exponential backoff (10s, doubling
+  every 3 consecutive failures to 20s, 40s, capped at 60s,
+  reset on the next good frame) instead of
   silently switching to another camera. This replaces the
   1.9.9 behaviour, which fell back to the Home Assistant
   stream when Frigate was not found — so the panel just
@@ -40,7 +41,7 @@
   invalid frame / auth / not found) so the status names the
   problem, and identical repeated fetch failures log once
   per error instead of every scan.
-- Tests: TODO tests OK (skipped=4), config check ALL PASS
+- Tests: 503 tests OK (skipped=4), config check ALL PASS
   (version 1.9.10, options==schema 36, every option in
   DEFAULTS, validate_config passes).
 

@@ -15,6 +15,7 @@ import socket
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -2879,8 +2880,16 @@ class TestWorkerDetectionWiring(PanelStateCase):
             "uncertainty_low": 0.20,
             "analysis_width": 640,
             "snapshot_dir": self.snaps,
+            # Frigate-only detection (v1.9.10): frames come from
+            # Frigate's latest.jpg, never a snapshot.
+            "frigate_url": "http://frigate.test:5000",
+            "frigate_camera": "terrarium",
         }
         collector = UncertainFrameCollector(self.uncertain, 10)
+        patcher = mock.patch.object(
+            worker_main, "fetch_latest_jpeg", return_value=jpeg)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         return worker_main.Worker(
             cfg, FakeHA(), det, FakePublisher(), collector, panel=panel)
 
