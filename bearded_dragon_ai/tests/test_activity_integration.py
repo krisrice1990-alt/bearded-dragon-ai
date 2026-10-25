@@ -19,7 +19,6 @@ from unittest import mock
 from activity import ActivityTracker
 from config import ConfigError, load_config
 from detector import Detection
-from frigate import FrigateError
 from ha_api import HAError
 from mqtt_pub import MqttPublisher
 from uncertain import UncertainFrameCollector
@@ -99,8 +98,8 @@ class TestActivityConfig(unittest.TestCase):
             self.assertNotIn(key, data["options"])
             self.assertNotIn(key, data["schema"])
             self.assertNotIn(key, OPTION_KINDS)
-        self.assertEqual(len(data["options"]), 41)
-        self.assertEqual(len(OPTION_KINDS), 41)
+        self.assertEqual(len(data["options"]), 38)
+        self.assertEqual(len(OPTION_KINDS), 38)
 
     def test_old_options_file_with_env_keys_still_loads(self):
         # An options.json saved by 1.5.2 still contains the two
@@ -267,22 +266,10 @@ class TestWorkerActivity(unittest.TestCase):
         det = MutableDetector(detections)
         ha = FakeHA()
         cfg = worker_config(tmp, **cfg_over)
-        # Frigate-only detection (v1.9.10): frames come from
-        # Frigate's latest.jpg. The fetch consults ha.fail so
-        # the camera-failure test still drives a failure the
-        # same way snapshots used to.
-        cfg["frigate_url"] = "http://frigate.test:5000"
-        cfg["frigate_camera"] = "terrarium"
-
-        def _fetch(url, camera):
-            if ha.fail:
-                raise FrigateError("camera offline (fake)")
-            return synthetic_jpeg()
-
-        patcher = mock.patch.object(
-            worker_main, "fetch_latest_jpeg", side_effect=_fetch)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # Home Assistant camera only (v1.10.4): frames come
+        # from the held-open stream, then camera_proxy
+        # snapshots (FakeHA.fetch_snapshot). ha.fail drives
+        # the camera-failure test the same way.
         tracker = None
         if activity:
             tracker = ActivityTracker(

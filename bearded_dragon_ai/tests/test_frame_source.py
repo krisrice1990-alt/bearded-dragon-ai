@@ -1,14 +1,14 @@
-"""Frame sources (v1.9.10): Frigate is the ONLY detection source.
+"""Frame sources (v1.10.4): the Home Assistant camera is the ONLY
+detection source.
 
 The owner's Tapo C200 allows only 2 concurrent streams, and every
 Home Assistant snapshot opens another stream session — so the
-camera_proxy 500s once the slots are taken. Frigate already holds
-a stream open, so its latest.jpg costs the camera no new session
-at all. Since v1.9.9 detection reads from Frigate ONLY: no held-open
-MJPEG stream, no camera_proxy snapshot, no other camera as a
-fallback. When Frigate fails, the cycle counts as a camera failure
-and the panel says so — it never silently shows another camera's
-picture as Spike, and never pretends a frame was processed.
+camera_proxy 500s once the slots are taken. Detection therefore
+reads from ONE held-open MJPEG stream first, then camera_proxy
+snapshots — and nothing else. When the Home Assistant camera
+fails, the cycle counts as a camera failure and the panel says
+so — it never silently shows another camera's picture as Spike,
+and never pretends a frame was processed.
 
 While the camera keeps failing, the cycle backs off with
 bounded exponential backoff (10s -> 20s -> 40s, capped at
@@ -22,14 +22,11 @@ import os
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
 import main as worker_main
-from config import DEFAULTS, ConfigError, validate_config
 from detector import Detection
-from frigate import FrigateError
 from ha_api import HAError
 from mqtt_pub import MqttPublisher
 from uncertain import UncertainFrameCollector
@@ -114,8 +111,8 @@ class FakeHA:
 class FakeStream:
     """HaCameraStream stand-in: controllable frame + failure.
 
-    In Frigate-only mode detection never acquires it — the
-    stream belongs to the panel's live view only.
+    Detection holds ONE acquire on it while it delivers
+    frames; snapshots are only used when it is not held.
     """
 
     def __init__(self, frame=None):
@@ -164,7 +161,7 @@ class RecordingPanel:
 
 
 def make_worker(tmp, stream=None, cameras=None, fail_entities=None,
-                frigate_auto_detect=None, **cfg_over):
+                **cfg_over):
     client = FakeClient()
     pub = MqttPublisher(
         SETTINGS, "camera.terrarium", ["bearded_dragon"],
@@ -189,248 +186,100 @@ def make_worker(tmp, stream=None, cameras=None, fail_entities=None,
     }
     cfg.update(cfg_over)
     worker = worker_main.Worker(
-        cfg, ha, FixedDetector(), pub, collector, stream=stream,
-        frigate_auto_detect=frigate_auto_detect)
+        cfg, ha, FixedDetector(), pub, collector, stream=stream)
     client.published.clear()
     return worker, client, ha
 
 
-def no_frigate(*args, **kwargs):
-    """Injected discovery: nothing answers."""
-    return None, []
+class TestHaOnly(unittest.TestCase):
+    """One stream, then snapshots — no other source, ever."""
 
-
-class TestFrigateOnlyNoFallback(unittest.TestCase):
-    """No stream, no snapshot, no other camera — ever."""
-
-    def test_frigate_timeout_never_triggers_snapshot_or_stream(self):
+    def test_stream_frame_used_first_no_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             stream = FakeStream(frame=JPEG_A)
-            worker, _client, ha = make_worker(
-                tmp, stream=stream,
-                frigate_url="http://ccab4aaf-frigate:5000",
-                frigate_camera="spikesroom",
-                frigate_auto_detect=no_frigate)
+            worker, _client, ha = make_worker(tmp, stream=stream)
             panel = RecordingPanel()
             worker.panel = panel
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    side_effect=FrigateError("timed out")):
-                summary = worker.run_once()
-            self.assertFalse(summary["camera_ok"])
+            summary = worker.run_once()
+            self.assertTrue(summary["camera_ok"])
+            self.assertEqual(stream.acquires, 1)
             self.assertEqual(ha.snapshot_calls, [])
-            self.assertEqual(stream.acquires, 0)
+            self.assertEqual(panel.updates[-1]["frame_source"], "stream")
             self.assertEqual(
-                panel.updates[-1]["frigate_status"],
-                "Frigate unavailable — retrying")
-            self.assertEqual(
-                panel.updates[-1]["frigate_failures"], 1)
+                panel.updates[-1]["camera_status"],
+                "Connected — receiving frames")
 
-    def test_unconfigured_with_no_frigate_is_disconnected(self):
-        # No Frigate configured and none answering: the
-        # worker is disconnected — it does not fall back to
-        # a snapshot of the Home Assistant camera.
+    def test_snapshot_used_when_no_stream(self):
         with tempfile.TemporaryDirectory() as tmp:
-            stream = FakeStream(frame=JPEG_A)
+            worker, _client, ha = make_worker(tmp, stream=None)
+            panel = RecordingPanel()
+            worker.panel = panel
+            summary = worker.run_once()
+            self.assertTrue(summary["camera_ok"])
+            self.assertEqual(ha.snapshot_calls, ["camera.terrarium"])
+            self.assertEqual(panel.updates[-1]["frame_source"], "snapshot")
+            self.assertEqual(panel.updates[-1]["frame_entity"],
+                             "camera.terrarium")
+
+    def test_both_down_is_a_failure_not_a_fake_frame(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stream = FakeStream(frame=None)
             worker, _client, ha = make_worker(
-                tmp, stream=stream, frigate_auto_detect=no_frigate)
+                tmp, stream=stream,
+                fail_entities={"camera.terrarium"})
             panel = RecordingPanel()
             worker.panel = panel
             summary = worker.run_once()
             self.assertFalse(summary["camera_ok"])
-            self.assertEqual(ha.snapshot_calls, [])
-            self.assertEqual(stream.acquires, 0)
+            self.assertEqual(summary["present"], {})
+            self.assertIn("Home Assistant",
+                          panel.updates[-1]["camera_error"])
+            self.assertNotIn("Frigate",
+                             panel.updates[-1]["camera_error"])
             self.assertEqual(
-                panel.updates[-1]["frigate_status"],
-                "Discovering Frigate")
+                panel.updates[-1]["camera_status"],
+                "Home Assistant camera unavailable — retrying")
 
-    def test_bad_jpeg_counts_as_failure(self):
+    def test_no_camera_configured_is_still_ha_only(self):
+        # A blank camera_entity still resolves through Home
+        # Assistant (camera_resolve) — there is no other
+        # source to fall back to, and no discovery of one.
         with tempfile.TemporaryDirectory() as tmp:
-            stream = FakeStream(frame=JPEG_A)
             worker, _client, ha = make_worker(
-                tmp, stream=stream,
-                frigate_url="http://ccab4aaf-frigate:5000",
-                frigate_camera="spikesroom",
-                frigate_auto_detect=no_frigate)
+                tmp, stream=None,
+                fail_entities={"camera.terrarium"})
             panel = RecordingPanel()
             worker.panel = panel
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    side_effect=FrigateError(
-                        "did not return a JPEG image",
-                        kind="invalid_frame")):
-                summary = worker.run_once()
+            summary = worker.run_once()
             self.assertFalse(summary["camera_ok"])
-            self.assertEqual(ha.snapshot_calls, [])
-            self.assertEqual(stream.acquires, 0)
-            self.assertEqual(
-                panel.updates[-1]["frigate_status"],
-                "Invalid frame received")
-            self.assertEqual(
-                panel.updates[-1]["frigate_failures"], 1)
-
-
-class TestFrigateFirst(unittest.TestCase):
-    def test_frigate_frame_used_first_when_configured(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            # Frigate configured AND a fresh stream available:
-            # Frigate still wins — it is the first source, and
-            # neither the stream nor a snapshot is touched.
-            stream = FakeStream(frame=JPEG_A)
-            worker, _client, ha = make_worker(
-                tmp,
-                stream=stream,
-                frigate_url="http://ccab4aaf-frigate:5000",
-                frigate_camera="spikesroom",
-                frigate_auto_detect=no_frigate)
-            ha.fail_entities = {"camera.terrarium"}
-            panel = RecordingPanel()
-            worker.panel = panel
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    return_value=JPEG_B) as fetch:
-                summary = worker.run_once()
-            self.assertTrue(summary["camera_ok"])
-            fetch.assert_called_once_with(
-                "http://ccab4aaf-frigate:5000", "spikesroom")
-            self.assertEqual(stream.acquires, 0)
-            self.assertEqual(ha.snapshot_calls, [])
-            self.assertEqual(panel.updates[-1]["frame_source"], "frigate")
-
-    def test_no_stream_fallback_when_frigate_fails(self):
-        # Frigate configured, a fresh stream held, Frigate
-        # down: the cycle fails — the stream is NOT used as
-        # a detection source, even though it has a frame.
-        with tempfile.TemporaryDirectory() as tmp:
-            stream = FakeStream(frame=JPEG_A)
-            worker, _client, ha = make_worker(
-                tmp,
-                stream=stream,
-                frigate_url="http://ccab4aaf-frigate:5000",
-                frigate_camera="spikesroom",
-                frigate_auto_detect=no_frigate)
-            panel = RecordingPanel()
-            worker.panel = panel
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    side_effect=FrigateError("frigate is down")):
-                summary = worker.run_once()
-            self.assertFalse(summary["camera_ok"])
-            self.assertEqual(stream.acquires, 0)
-            self.assertEqual(ha.snapshot_calls, [])
-            self.assertEqual(
-                panel.updates[-1]["frigate_status"],
-                "Frigate unavailable — retrying")
-
-    def test_unconfigured_worker_never_calls_frigate_fetch(self):
-        # No Frigate configured and none answering: Frigate
-        # is not even tried for a frame, and no snapshot
-        # fills the gap — the worker waits for Frigate.
-        with tempfile.TemporaryDirectory() as tmp:
-            worker, _client, ha = make_worker(
-                tmp, frigate_auto_detect=no_frigate)
-            ha.fail_entities = {"camera.terrarium"}
-            panel = RecordingPanel()
-            worker.panel = panel
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    side_effect=AssertionError(
-                        "Frigate must not be tried unconfigured")):
-                summary = worker.run_once()
-            self.assertFalse(summary["camera_ok"])
-            self.assertEqual(ha.snapshot_calls, [])
-            self.assertEqual(
-                panel.updates[-1]["frigate_status"],
-                "Discovering Frigate")
-
-    def test_frigate_bad_jpeg_counts_as_failure(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            worker, _client, ha = make_worker(
-                tmp,
-                frigate_url="http://ccab4aaf-frigate:5000",
-                frigate_camera="spikesroom",
-                frigate_auto_detect=no_frigate)
-            ha.fail_entities = {"camera.terrarium"}
-            panel = RecordingPanel()
-            worker.panel = panel
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    side_effect=FrigateError(
-                        "did not return a JPEG image",
-                        kind="invalid_frame")):
-                summary = worker.run_once()
-            self.assertFalse(summary["camera_ok"])
-            self.assertEqual(ha.snapshot_calls, [])
-            self.assertEqual(
-                panel.updates[-1]["frigate_status"],
-                "Invalid frame received")
+            self.assertEqual(ha.snapshot_calls, ["camera.terrarium"])
 
 
 class TestBackoff(unittest.TestCase):
     def test_cycle_interval_grows_while_failing_and_resets(self):
         # Bounded exponential backoff: 10s, then doubling
         # every 3 consecutive failures (20s, 40s), capped
-        # at 60s. Failures are Frigate fetch failures now — a
-        # snapshot failing can no longer drive the worker.
+        # at 60s. Failures are Home Assistant fetch failures
+        # now — a snapshot failing drives the worker.
         with tempfile.TemporaryDirectory() as tmp:
             worker, _client, ha = make_worker(
-                tmp,
-                frigate_url="http://ccab4aaf-frigate:5000",
-                frigate_camera="spikesroom",
-                frigate_auto_detect=no_frigate)
+                tmp, stream=None,
+                fail_entities={"camera.terrarium"})
             self.assertEqual(worker.cycle_interval(), 10)
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    side_effect=FrigateError("down")):
-                worker.run_once()
-                worker.run_once()
-                self.assertEqual(worker.cycle_interval(), 10)
-                worker.run_once()  # 3rd failure: back off
-                self.assertEqual(worker.cycle_interval(), 20)
-                for _ in range(3):
-                    worker.run_once()  # 6 failures
-                self.assertEqual(worker.cycle_interval(), 40)
-                for _ in range(9):
-                    worker.run_once()  # 15 failures: capped
-                self.assertEqual(worker.cycle_interval(), 60)
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    return_value=JPEG_B):
-                worker.run_once()  # recovery resets the interval
+            worker.run_once()
+            worker.run_once()
             self.assertEqual(worker.cycle_interval(), 10)
-
-
-class TestFrigateConfig(unittest.TestCase):
-    def test_camera_without_url_uses_addon_default(self):
-        cfg = dict(DEFAULTS)
-        cfg["frigate_camera"] = "spikesroom"
-        out = validate_config(cfg)
-        self.assertEqual(out["frigate_url"],
-                         "http://ccab4aaf-frigate:5000")
-
-    def test_url_without_camera_accepted_for_auto_detect(self):
-        # v1.9.9: a URL without a camera is valid — auto-detect
-        # probes that URL first and fills the camera in when
-        # Frigate has exactly one. The URL is kept as given.
-        cfg = dict(DEFAULTS)
-        cfg["frigate_url"] = "http://ccab4aaf-frigate-oldcpu:5000"
-        out = validate_config(cfg)
-        self.assertEqual(out["frigate_url"],
-                         "http://ccab4aaf-frigate-oldcpu:5000")
-        self.assertEqual(out["frigate_camera"], "")
-
-    def test_url_bad_scheme_rejected(self):
-        cfg = dict(DEFAULTS)
-        cfg["frigate_url"] = "ftp://frigate:5000"
-        cfg["frigate_camera"] = "spikesroom"
-        with self.assertRaises(ConfigError):
-            validate_config(cfg)
-
-    def test_camera_bad_name_rejected(self):
-        cfg = dict(DEFAULTS)
-        cfg["frigate_camera"] = "spike/room"
-        with self.assertRaises(ConfigError):
-            validate_config(cfg)
+            worker.run_once()  # 3rd failure: back off
+            self.assertEqual(worker.cycle_interval(), 20)
+            for _ in range(3):
+                worker.run_once()  # 6 failures
+            self.assertEqual(worker.cycle_interval(), 40)
+            for _ in range(9):
+                worker.run_once()  # 15 failures: capped
+            self.assertEqual(worker.cycle_interval(), 60)
+            ha.fail_entities = set()
+            worker.run_once()  # recovery resets the interval
+            self.assertEqual(worker.cycle_interval(), 10)
 
 
 class TestFrameSourceReporting(unittest.TestCase):
@@ -444,14 +293,19 @@ class TestFrameSourceReporting(unittest.TestCase):
                 present={"bearded_dragon": False},
                 confidence={"bearded_dragon": None},
                 last_seen={}, camera_ok=True,
-                frame_source="frigate",
+                frame_source="stream",
                 frame_entity="camera.terrarium")
             status = panel.status()
-            self.assertEqual(status["frame_source"], "frigate")
+            self.assertEqual(status["frame_source"], "stream")
             self.assertEqual(status["frame_entity"], "camera.terrarium")
+            self.assertEqual(status["detection_source"],
+                             "Home Assistant camera")
             report = panel.full_report()
             self.assertIn(
-                "Frame source: frigate (camera.terrarium)", report)
+                "Frame source: stream (camera.terrarium)", report)
+            self.assertIn(
+                "Detection source: Home Assistant camera", report)
+            self.assertNotIn("Frigate", report)
 
 
 if __name__ == "__main__":

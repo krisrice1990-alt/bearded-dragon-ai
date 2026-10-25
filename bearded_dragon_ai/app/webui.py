@@ -1,7 +1,7 @@
 """Read-only sidebar panel, served through Home Assistant Ingress.
 
 Owner decision (2026-10-24): this add-on originally shipped with no
-web surface at all. The owner explicitly chose a Frigate-style
+web surface at all. The owner explicitly chose a Home Assistant
 sidebar page — live view, events, snapshots, system health — so this
 module exists, in the narrowest shape that delivers it:
 
@@ -56,23 +56,15 @@ module exists, in the narrowest shape that delivers it:
   stream URL (now an optional advanced override, for a smoother
   picture), the frame grabber (app/liveview.py) attaches instead
   and /live.mjpg serves its newest frames exactly as before —
-  the RTSP source takes precedence whenever it is set. v1.9.9:
-  when the worker auto-detects a Frigate camera, the viewer-
-  gated FrigateLive poller (app/frigate.py, latest.jpg about
-  every 2 seconds) attaches instead, so the live view comes
-  from Frigate — which already holds the stream open — rather
-  than the Home Assistant stream that keeps dying as the
-  camera's stream slots are taken; a mid-run adoption swaps
-  it in safely (a request already streaming keeps the source
-  it acquired). Still view-only: the live view never feeds
-  detection on its own — detection takes its frames from
-  Frigate first (Frigate-only by default since v1.9.10; in
-  "frigate_or_ha" mode, v1.10.2, it falls back to the Home
-  Assistant camera when Frigate cannot serve a frame, holding
-  its own acquire on the same shared stream) and never reads
+  the RTSP source takes precedence whenever it is set.
+  v1.10.4: the Home Assistant camera is the only detection
+  source and the only live-view source (besides the optional
+  RTSP override) — detection takes its frames from the
+  Home Assistant camera, holding its own acquire on the
+  same shared stream the live view uses, and never reads
   the live view's frames as a view, whichever source the
   panel is showing. status() carries live_source ("ha" /
-  "rtsp" / "frigate" / None) and live_mode ("live" /
+  "rtsp" / None) and live_mode ("live" /
   "snapshots" / "none") so the page can label which picture
   it is showing; the v1.7.1 detection overlay (solid /
   dashed-maybe / nothing, frame-paired, with the "from the
@@ -91,10 +83,12 @@ module exists, in the narrowest shape that delivers it:
   the real Update button lives. An add-on cannot update itself —
   the Supervisor blocks it — so the panel never tries; the banner
   is a signpost, not an installer.
-- Grouped settings menus (v1.5.3; eight menus since v1.9.4 —
-  the "Live view & panel" menu went away then, the owner's
-  call: the live view works without a URL and the panel is
-  the app itself).
+- Grouped settings menus (v1.5.3; five menus since v1.10.4 —
+  the "Detection", "Zones & behaviour" and "AI model" menus
+  went away then, the owner's call: their options stay in the
+  add-on's options and keep working, just not editable in the
+  panel — same fence as the "Live view & panel" menu that
+  went away in v1.9.4).
   The settings form's fields are grouped into collapsible
   menus purely for presentation: one form, one Save button,
   pure client-side show/hide, and the save flow, token,
@@ -578,20 +572,20 @@ _PAGE_HTML = r"""
   @keyframes pulse { 0% { opacity: 1; } 50% { opacity: .35; } 100% { opacity: 1; } }
   .hero-meta { display: flex; justify-content: space-between; gap: 8px;
                margin-top: 8px; color: var(--secondary-text-color); font-size: 12.5px; }
-  /* Frigate status row (v1.10.1): a proper status row under
+  /* Camera status row (v1.10.1): a proper status row under
      the live view — dot + words + Retry button — not a small
      grey line. The dot's colour always agrees with the words:
      green = connected/OK, amber = discovering/connecting
      (unsure), red = unreachable/failed. */
-  .frigaterow { display: flex; flex-wrap: wrap; gap: 8px 12px;
+  .camerarow { display: flex; flex-wrap: wrap; gap: 8px 12px;
         align-items: center; margin-top: 10px; padding: 10px 12px;
         background: var(--card-background-color);
         border: 1px solid var(--divider-color); border-radius: 12px; }
-  .frigaterow .dot { width: 10px; height: 10px; border-radius: 50%;
+  .camerarow .dot { width: 10px; height: 10px; border-radius: 50%;
         background: var(--warning-color); flex: none; }
-  .frigaterow .dot.ok { background: var(--success-color); }
-  .frigaterow .dot.bad { background: var(--error-color); }
-  .frigaterow #frigatesource { font-size: 14px; font-weight: 600;
+  .camerarow .dot.ok { background: var(--success-color); }
+  .camerarow .dot.bad { background: var(--error-color); }
+  .camerarow #camerasource { font-size: 14px; font-weight: 600;
         color: var(--primary-text-color); }
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
            gap: 12px; }
@@ -680,7 +674,7 @@ _PAGE_HTML = r"""
         text-decoration: none; }
   .savebtn.outline { background: transparent;
         border-color: var(--divider-color); color: var(--primary-color); }
-  .frigaterow .savebtn { margin-top: 0; }
+  .camerarow .savebtn { margin-top: 0; }
   /* Rows holding a button plus its hint (Copy full report,
      Download learning report): flex, so the button and the
      hint never crowd or paint over each other on a narrow
@@ -696,9 +690,9 @@ _PAGE_HTML = r"""
   .reportrow .savebtn { margin-top: 0; }
   #savemsg { margin-top: 10px; font-size: 13.5px; }
   #savemsg.ok { color: var(--success-color); } #savemsg.err { color: var(--error-color); }
-  #teachmsg, #askmsg, #dlmsg, #frigatemsg { margin-top: 10px; font-size: 13.5px; }
-  #teachmsg.ok, #askmsg.ok, #dlmsg.ok, #frigatemsg.ok { color: var(--success-color); }
-  #teachmsg.err, #askmsg.err, #dlmsg.err, #frigatemsg.err { color: var(--error-color); }
+  #teachmsg, #askmsg, #dlmsg { margin-top: 10px; font-size: 13.5px; }
+  #teachmsg.ok, #askmsg.ok, #dlmsg.ok { color: var(--success-color); }
+  #teachmsg.err, #askmsg.err, #dlmsg.err { color: var(--error-color); }
   .askspot { border-top: 1px solid var(--divider-color); margin-top: 14px;
         padding-top: 12px; }
   .asktitle { font-size: 17px; font-weight: 700; margin: 2px 0 8px; }
@@ -858,7 +852,7 @@ _PAGE_HTML = r"""
     <div class="herochips" id="herochips"></div>
   </div>
   <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
-  <div class="frigaterow"><span class="dot" id="frigatedot"></span><span id="frigatesource">Camera source: Frigate only — Discovering Frigate</span><button id="frigaterediscover" type="button" class="savebtn">Retry Frigate discovery</button><span class="sub" id="frigatemsg"></span></div>
+  <div class="camerarow"><span class="dot" id="cameradot"></span><span id="camerasource">Camera: Home Assistant — Connecting to Home Assistant camera</span></div>
 
   <h2>Today at a glance</h2>
   <div class="tiles" id="today"><span class="sub">…</span></div>
@@ -879,8 +873,8 @@ _PAGE_HTML = r"""
   <h2>Diagnostics</h2>
   <div class="panelbox">
     <div id="diagnostics"><span class="sub">Not run yet.</span></div>
-    <div class="reportrow"><button id="rundiag" type="button" class="savebtn">Run all checks</button><button id="testconn" type="button" class="savebtn">Test Frigate connection</button><span class="sub" id="diagmsg"></span></div>
-    <div class="reportrow"><a id="diagreport" class="savebtn outline" href="api/diagnostics-report" download="animal-detector-diagnostics.txt">Download diagnostics report</a><span class="sub">Plain-words checks: Frigate, frames, model, detection, MQTT, storage.</span></div>
+    <div class="reportrow"><button id="rundiag" type="button" class="savebtn">Run all checks</button><button id="testconn" type="button" class="savebtn">Test camera connection</button><span class="sub" id="diagmsg"></span></div>
+    <div class="reportrow"><a id="diagreport" class="savebtn outline" href="api/diagnostics-report" download="animal-detector-diagnostics.txt">Download diagnostics report</a><span class="sub">Plain-words checks: camera, frames, model, detection, MQTT, storage.</span></div>
   </div>
 
   <h2>Behaviour history</h2>
@@ -965,9 +959,7 @@ function setHero(s){
   let img = hero.querySelector("img");
   if (s.live){
     $("chipmode").textContent = s.live_source === "ha"
-      ? "● LIVE · Home Assistant"
-      : s.live_source === "frigate"
-      ? "● LIVE · Frigate" : "● LIVE";
+      ? "● LIVE · Home Assistant" : "● LIVE";
     if (!img || img.dataset.kind !== "live"){
       hero.querySelectorAll("img").forEach(i => i.remove());
       img = document.createElement("img");
@@ -1141,70 +1133,45 @@ function render(s){
   $("modetext").textContent = (s.mode === "model" ? "AI model" : "Motion only") +
     " · " + s.camera_entity;
   $("frameat").textContent = s.live
-    ? (s.live_source === "ha" ? "Live through Home Assistant"
-      : s.live_source === "frigate" ? "Live through Frigate" : "")
+    ? (s.live_source === "ha" ? "Live through Home Assistant" : "")
     : s.live_mode === "snapshots"
       ? "Snapshots — the camera's stream didn't answer, showing " +
         "the newest pictures instead"
       : (s.frame_at ? "Frame " + ageText(s.frame_at) + " · " + new Date(s.frame_at).toLocaleTimeString() : "");
-  // Camera source (v1.9.10): the status row that says what
-  // detection is actually using, so the owner can see what
-  // auto-detect found without digging out the full report.
-  // Frigate only by default; in "frigate_or_ha" mode
-  // (v1.10.2) it says "Frigate + Home Assistant" and names
-  // the path the last frame actually came from. The live
-  // view above is a separate picture (its source is the
-  // "Live through …" line) and never feeds detection.
-  const fs = $("frigatesource");
+  // Camera (v1.10.4): the status row that says what detection
+  // is actually using — always the Home Assistant camera — so
+  // the owner can see the camera's state without digging out
+  // the full report. The live view above is a separate picture
+  // (its source is the "Live through …" line) and never feeds
+  // detection.
+  const fs = $("camerasource");
   if (fs){
-    const ftext = {
-      discovering: "Discovering Frigate",
-      connecting: "Connecting to Frigate",
-      connected: "Connected — receiving frames",
-      unavailable: "Frigate unavailable — retrying",
-      "camera-not-found": "Camera not found",
-      "multiple-cameras":
-        "Multiple possible cameras — selection required",
-      "invalid-frame": "Invalid frame received",
-      "auth-error": "Authentication or permission error",
-    };
-    // Camera source (v1.10.2): Frigate only by default; in
-    // "frigate_or_ha" mode the line says so, and when the
-    // last frame actually came from Home Assistant it says
-    // which path — never pretending Frigate delivered a
-    // frame the Home Assistant camera delivered.
-    const _haMode = (s.camera_source || "frigate") ===
-      "frigate_or_ha";
-    let t = "Camera source: " + (_haMode ?
-      "Frigate + Home Assistant" : "Frigate only") + " — " +
-      (ftext[s.frigate_status] || s.frigate_status ||
-       "Discovering Frigate");
-    if (s.frigate_camera) t += " · " + s.frigate_camera;
-    if (s.frame_source && s.frame_source !== "frigate" &&
-        s.frame_source !== "none"){
+    // Plain words end to end (v1.9.10): the worker sends
+    // "Connected — receiving frames" etc., not machine
+    // values — match both, so the dot always agrees with
+    // the words beside it. Connected = green, connecting =
+    // amber (unsure), every failure = red.
+    const _cs = String(s.camera_status ||
+      "Connecting to Home Assistant camera");
+    let t = "Camera: Home Assistant — " + _cs;
+    if (s.frame_source && s.frame_source !== "none"){
       t += " · frame from Home Assistant (" + s.frame_source + ")";
     }
-    if (s.frigate_last_frame_at){
+    if (s.camera_last_frame_at){
       t += " · last frame " +
-        new Date(s.frigate_last_frame_at).toLocaleTimeString();
+        new Date(s.camera_last_frame_at).toLocaleTimeString();
     }
-    if (s.frigate_failures){
-      t += " · " + s.frigate_failures + " failed frame" +
-        (s.frigate_failures === 1 ? "" : "s") + " in a row";
+    if (s.frame_failures){
+      t += " · " + s.frame_failures + " failed frame" +
+        (s.frame_failures === 1 ? "" : "s") + " in a row";
     }
     fs.textContent = t;
-    const fd = $("frigatedot");
-    if (fd){
-      // Plain words end to end (v1.9.10): the worker sends
-      // "Connected — receiving frames" etc., not machine
-      // values — match both, so the dot always agrees with
-      // the words beside it. Connected = green, discovering /
-      // connecting = amber (unsure), every failure = red.
-      const _fs = String(s.frigate_status || "");
-      fd.className = "dot " + ((_fs === "connected" ||
-        _fs === "Connected — receiving frames") ? "ok" :
-        (_fs === "discovering" || _fs === "Discovering Frigate" ||
-         _fs === "connecting" || _fs === "Connecting to Frigate") ? "warn" : "bad");
+    const cd = $("cameradot");
+    if (cd){
+      cd.className = "dot " + ((_cs === "connected" ||
+        _cs === "Connected — receiving frames") ? "ok" :
+        (_cs === "connecting" ||
+         _cs === "Connecting to Home Assistant camera") ? "warn" : "bad");
     }
   }
   setHero(s);
@@ -1295,11 +1262,7 @@ function renderDiagnostics(s){
   const el = $("diagnostics");
   if (!el) return;
   const d = s.diagnostics;
-  let html = '<div>Frigate status: <b>' + esc(s.frigate_status || "unknown") + '</b>' +
-    (s.frigate_camera ? ' — camera ' + esc(s.frigate_camera) : '') +
-    (s.frigate_url ? ' at ' + esc(s.frigate_url) : '') +
-    (s.frigate_discovered && s.frigate_discovered.length > 1 ? ' — found cameras: ' + esc(s.frigate_discovered.join(", ")) + ' — set frigate_camera to pick one' : '') +
-    '</div>';
+  let html = '<div>Camera status: <b>' + esc(s.camera_status || "unknown") + '</b></div>';
   html += '<div class="sub">Frame source now: ' + esc(s.frame_source || "none yet") +
     (s.frame_at ? ' (last frame ' + esc(s.frame_at) + ')' : '') +
     (s.stale ? ' — frame is stale' : '') + '.</div>';
@@ -1394,7 +1357,7 @@ async function runDiagnostics(){
 }
 async function testConnection(){
   const msg = $("diagmsg");
-  if (msg) msg.textContent = "Testing Frigate…";
+  if (msg) msg.textContent = "Testing camera…";
   try {
     const out = await postForm("test-connection", {});
     if (msg) msg.textContent = out.ok ? out.detail : out.detail;
@@ -1443,10 +1406,7 @@ async function copyReport(){
   }
 }
 const SETTINGS_GROUPS = [
-  {title: "Camera & scanning", keys: ["camera_entity", "scan_interval", "analysis_width", "camera_source", "frigate_url", "frigate_camera"]},
-  {title: "Detection", keys: ["motion_threshold", "min_blob_area", "confidence_threshold", "moving_motion_threshold"]},
-  {title: "Zones & behaviour", keys: ["basking_settle_seconds", "hide_timeout_minutes", "activity_enabled", "activity_gap_seconds", "track_grace_seconds", "feeding_settle_seconds"]},
-  {title: "AI model", keys: ["model_sha256", "labelmap_path"]},
+  {title: "Camera & scanning", keys: ["camera_entity", "scan_interval", "analysis_width"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
   {title: "Notifications", keys: ["notify_service", "notify_events", "quiet_hours_start", "quiet_hours_end"]},
@@ -1478,24 +1438,6 @@ function fieldHtmlFor(f, st){
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
       '</label><select id="f_' + k + '" name="' + k + '">' + opts +
       '</select></div>';
-  } else if (f.kind === "camera_source"){
-    // Camera source (v1.10.2): "frigate" (default — Frigate
-    // only, exactly as before) or "frigate_or_ha" (Frigate
-    // first, Home Assistant camera as fallback). A select,
-    // like log_level — never a free text box, so a typo can
-    // never land in the settings.
-    const opts = (f.choices || []).map(c =>
-      '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") +
-      '>' + esc(c) + '</option>').join("");
-    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
-      '</label><select id="f_' + k + '" name="' + k + '">' + opts +
-      '</select><div class="hint">Frigate is tried first either way. ' +
-      '&ldquo;frigate&rdquo; means Frigate only &mdash; no fallback. ' +
-      '&ldquo;frigate_or_ha&rdquo; falls back to the Home Assistant camera ' +
-      '(one held-open stream, then snapshots) when Frigate cannot serve ' +
-      'a frame. The Home Assistant path was flaky before &mdash; the Tapo ' +
-      'camera only allows a few streams at once, so snapshots can fail ' +
-      'while other apps are watching it.</div></div>';
   } else if (f.kind === "int" || f.kind === "float" || f.kind === "port"){
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
       '</label><input type="number" step="' + (f.kind === "float" ? "any" : "1") +
@@ -1530,15 +1472,7 @@ function fieldHtmlFor(f, st){
   } else {
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
       '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
-      esc(v === null || v === undefined ? "" : v) + '">' +
-      (k === "frigate_url"
-        ? '<div class="hint">Advanced override &mdash; Frigate&rsquo;s address. Leave blank for automatic discovery (the add-on checks the usual Frigate add-on addresses). Set it to check that address first. ' +
-          (st["camera_source"] === "frigate_or_ha"
-            ? 'Frigate is tried first; when it cannot serve a frame, detection falls back to the Home Assistant camera (see Camera source above).'
-            : 'Frigate is the only detection source &mdash; these two settings never switch detection to anything else.') + '</div>'
-        : k === "frigate_camera"
-        ? '<div class="hint">Advanced override &mdash; the camera&rsquo;s name in Frigate. Leave it blank and the add-on discovers Frigate itself &mdash; it uses the camera automatically when Frigate has exactly one, or when exactly one name matches the enclosure camera, and asks you to pick when there are several. Set it to use that camera and skip discovery.</div>'
-        : "") + '</div>';
+      esc(v === null || v === undefined ? "" : v) + '"></div>';
   }
 }
 // "What to look for" chooser (v1.5.3; in the bottom "Teach the
@@ -1716,6 +1650,22 @@ function renderSettings(s){
   // and switch the panel off — see _save_settings).
   for (const lk of ["panel_enabled", "live_stream_url"])
     if (byKey[lk]) rendered.add(lk);
+  // The Detection / Zones & behaviour / AI model menus are
+  // gone (v1.10.4, the owner's call) — their 12 options are
+  // NOT settings-menu fields any more, but they stay in the
+  // add-on's options and the detector keeps using them.
+  // Marking them rendered keeps them out of the leftover
+  // "Other" menu; the save handler skips them when absent,
+  // so a settings save can never clear them (an absent bool
+  // would parse as False, an absent number would fail the
+  // save — see _save_settings).
+  for (const fk of ["motion_threshold", "min_blob_area",
+    "confidence_threshold", "moving_motion_threshold",
+    "basking_settle_seconds", "hide_timeout_minutes",
+    "activity_enabled", "activity_gap_seconds",
+    "track_grace_seconds", "feeding_settle_seconds",
+    "model_sha256", "labelmap_path"])
+    if (byKey[fk]) rendered.add(fk);
   const parts = ['<form id="settingsform">',
     '<input type="hidden" name="_form" value="settings">'];
   SETTINGS_GROUPS.forEach((group, gi) => {
@@ -1730,22 +1680,7 @@ function renderSettings(s){
       '<span class="chev" aria-hidden="true">' + (open ? "▾" : "▸") + '</span></button>');
     parts.push('<div class="menu-body" data-menu-body="' + esc(group.title) + '"' +
       (open ? "" : " hidden") + '>');
-    if (group.title === "AI model"){
-      // Advanced fields only: model_sha256 / labelmap_path.
-      // model_path itself lives in the "Teach the AI" spot at
-      // the bottom of the page, so it still renders exactly
-      // once across the page.
-      let advancedShown = false;
-      for (const f of groupFields){
-        if (!advancedShown){
-          advancedShown = true;
-          parts.push('<div class="hint">Advanced — file paths</div>');
-        }
-        rendered.add(f.key); parts.push(fieldHtml(f));
-      }
-    } else {
-      for (const f of groupFields){ rendered.add(f.key); parts.push(fieldHtml(f)); }
-    }
+    for (const f of groupFields){ rendered.add(f.key); parts.push(fieldHtml(f)); }
     parts.push('</div></div>');
   });
   const leftover = form.fields.filter(f => !rendered.has(f.key));
@@ -1925,8 +1860,6 @@ function renderTeachLive(s){
         '<div class="hint">' +
         (s.live_source === "ha"
           ? 'Live through Home Assistant'
-          : s.live_source === "frigate"
-          ? 'Live through Frigate'
           : 'Live view') +
         ' — when the AI spots your ' +
         'animal, the box is drawn on the picture: solid when ' +
@@ -2796,33 +2729,6 @@ async function tick(){
 tick();
 const copyBtn = $("copyreport");
 if (copyBtn) copyBtn.addEventListener("click", copyReport);
-// Retry Frigate discovery (v1.9.10): one tap re-runs the
-// worker's discovery probe now instead of waiting for the
-// next automatic retry, and says what it found. Same
-// token-guarded POST shape as the model download button.
-const frigBtn = $("frigaterediscover");
-if (frigBtn) frigBtn.addEventListener("click", async () => {
-  const msg = $("frigatemsg");
-  frigBtn.disabled = true;
-  if (msg){ msg.className = ""; msg.textContent = "Looking for Frigate…"; }
-  try {
-    const r = await fetch("frigate/rediscover", {method: "POST",
-      body: new URLSearchParams({token: FORM_TOKEN})});
-    const out = await r.json();
-    if (msg){
-      msg.className = out.ok ? "ok" : "err";
-      msg.textContent = out.message || "";
-    }
-    tick();
-  } catch (e) {
-    if (msg){
-      msg.className = "err";
-      msg.textContent = "Could not reach the panel — try again.";
-    }
-  } finally {
-    frigBtn.disabled = false;
-  }
-});
 const diagBtn = $("rundiag");
 if (diagBtn) diagBtn.addEventListener("click", runDiagnostics);
 const connBtn = $("testconn");
@@ -2875,22 +2781,19 @@ class PanelState:
         self._activity_summary = activity_summary
         # v1.10.0: the activity tracker (for hourly/trend/timeline/
         # feeding), the diagnostics provider (Worker.run_diagnostics)
-        # and the Frigate test-connection callable (Worker).
+        # and the camera test-connection callable (Worker).
         # All optional — a panel without a worker reports "not
         # available" for those sections instead of inventing data.
         self._tracker = tracker
         self._diagnostics_provider = diagnostics_provider
         self._test_connection = test_connection
         self._diagnostics_last: dict | None = None
-        # Frigate-state history (v1.10.0, rebased): every
-        # frigate_status() change the worker records, newest
-        # last, capped at 20 — Frigate states in "frigate"
-        # mode; in "frigate_or_ha" mode (v1.10.2) the worker
-        # records frame-source switches instead ("frigate" /
-        # "stream" / "snapshot" / "no frame"), because that
-        # is what changes there. The full report labels the
-        # history by the mode, so the heading never lies
-        # about what the entries are.
+        # Frame-source history (v1.10.0, rebased v1.10.4):
+        # every frame-source change the worker records,
+        # newest last, capped at 20 — "stream" / "snapshot" /
+        # "no frame" — because that is what changes. The full
+        # report labels the history as frame-source changes,
+        # so the heading never lies about what the entries are.
         self._source_history: list[dict] = []
         self._inference_reused: int = 0
         self._inference_runs: int = 0
@@ -2932,63 +2835,25 @@ class PanelState:
         # is down, not just that it is. None while fetching.
         self._camera_error: str | None = None
         # Frame source (v1.9.5): where the last good frame came
-        # from — "stream", "snapshot" or "frigate" — and which
-        # camera entity it came from. Shown in status() and the
-        # full report so the owner can see which workaround is
-        # carrying the picture. None until the first good frame.
+        # from — "stream" or "snapshot" — and which camera
+        # entity it came from. Shown in status() and the full
+        # report so the owner can see which path is carrying
+        # the picture. None until the first good frame.
         self._frame_source: str | None = None
         self._frame_entity: str | None = None
-        # Camera source mode (v1.10.2): "frigate" (default,
-        # Frigate-only) or "frigate_or_ha" (Frigate first,
-        # Home Assistant camera as fallback), handed in by the
-        # worker with every update(). Shown in status() and
-        # the full report so the mode is never guessed about.
-        self._camera_source = "frigate"
-        # Frigate auto-detect outcome (v1.9.9), handed in by
-        # the worker with every update(): whether the camera
-        # was auto-detected (vs explicitly configured), the
-        # cameras a probe found (several = a pick is needed,
-        # never a guess), the effective camera/URL, and
-        # whether a probe has happened at all (so the panel
-        # can tell "looked, nothing there" from "never
-        # looked"). Defaults are the "not checked yet" state
-        # a panel without a worker reports.
-        self._frigate_auto = False
-        self._frigate_discovered: list[str] = []
-        self._frigate_camera = ""
-        self._frigate_url = ""
-        self._frigate_probed = False
-        # Frigate-only status (v1.9.10): the worker's
-        # plain-words connection state ("Discovering
-        # Frigate", "Connecting to Frigate", "Connected —
-        # receiving frames", "Frigate unavailable —
-        # retrying", "Camera not found", "Multiple possible
-        # cameras — selection required", "Invalid frame
-        # received", "Authentication or permission error"),
-        # when the last good frame arrived, how many frame
-        # fetches failed in a row, and the last failure —
-        # the panel home's "Camera source: Frigate only"
-        # line and the full report show it as-is, so the
-        # owner can see what auto-detect found without
-        # digging out a report. A machine value handed in
-        # via update() is translated to plain words there.
-        self._frigate_status = "Discovering Frigate"
-        self._frigate_last_frame_at: str | None = None
-        self._frigate_failures = 0
-        self._frigate_last_error: str | None = None
-        # Frigate selection (v1.9.10): the cameras needing a
-        # human pick when several could match the enclosure
-        # (empty when the choice is settled or nothing was
-        # found). The report lists them.
-        self._frigate_selection: list[str] = []
-        # Retry Frigate discovery (v1.9.10): main() wires the
-        # worker's retry_frigate_discovery() in as a plain
-        # attribute after the worker is built (the panel is
-        # constructed first, so the callback cannot arrive in
-        # the constructor). None means the panel offers no
-        # retry — the button then says so instead of
-        # pretending to work.
-        self.on_frigate_retry = None
+        # Camera status (v1.10.4): the worker's plain-words
+        # connection state ("Connecting to Home Assistant
+        # camera", "Connected — receiving frames", "Home
+        # Assistant camera unavailable — retrying"), when the
+        # last good frame arrived, how many frame fetches
+        # failed in a row, and the last failure — the panel
+        # home's "Camera: Home Assistant" line and the full
+        # report show it as-is. A machine value handed in via
+        # update() is translated to plain words there.
+        self._camera_status = "Connecting to Home Assistant camera"
+        self._camera_last_frame_at: str | None = None
+        self._camera_failures = 0
+        self._camera_last_error: str | None = None
         self._stale = False
         self._failures_today = 0
         self._meta: dict = {}
@@ -3059,10 +2924,9 @@ class PanelState:
         Like live_acquire() but hands the caller the source
         object it acquired, so a streaming request can keep
         reading (and finally release) THAT source even if the
-        panel swaps in a different one mid-request (v1.9.9:
-        Frigate adoption swaps the live view while a viewer
-        watches — the in-flight request keeps its old source
-        and releases that same one, never the new one).
+        panel swaps in a different one mid-request — the
+        in-flight request keeps its old source and releases
+        that same one, never the new one.
         Returns None when no source is attached, or when a
         gated source refuses inside its failure cooldown.
         """
@@ -3274,57 +3138,12 @@ class PanelState:
     # while an explicit value (a good frame) must set it.
     _FRAME_SOURCE_UNSET = object()
     _FRAME_ENTITY_UNSET = object()
-    # Same sentinel discipline for the Frigate auto-detect
-    # outcome (v1.9.9): "not passed" keeps the last reported
-    # outcome, while an explicit value (every worker cycle
-    # passes one) sets it — including an empty discovered
-    # list, which means "probed, nothing found", and a zero
-    # failure count, which means "receiving frames".
-    _FRIGATE_UNSET = object()
-    # Same sentinel discipline for update(camera_source=...)
-    # (v1.10.2): "not passed" keeps the last reported mode,
-    # while an explicit value (every worker cycle passes
-    # one) sets it.
-    _CAMERA_SOURCE_UNSET = object()
-
-    def set_frigate_rediscover(self, callback) -> None:
-        """Wire the worker's rediscover_frigate() (v1.9.10).
-
-        main() calls this after the worker is built — the
-        panel is constructed first, so the callback cannot
-        arrive in the constructor.
-        """
-        with self._lock:
-            self.on_frigate_retry = callback
-
-    def rediscover_frigate(self) -> tuple[bool, str]:
-        """Re-run Frigate discovery now (POST /frigate/rediscover).
-
-        One tap in the panel: the worker probes again
-        immediately instead of waiting for the next automatic
-        retry. The callback is the worker's
-        rediscover_frigate(), which returns (ok, message); a
-        callback that returns nothing counts as ran-ok. No
-        worker wired (a panel without one) means no discovery
-        to run — the button then says so.
-        """
-        callback = self.on_frigate_retry
-        if callback is None:
-            return (False,
-                    "Frigate discovery is not available on this "
-                    "panel — restart the add-on and try again.")
-        try:
-            result = callback()
-        except Exception as exc:
-            return (False, f"Frigate discovery failed: {exc}")
-        if isinstance(result, tuple) and len(result) == 2:
-            return bool(result[0]), str(result[1])
-        return (True, "Frigate discovery re-run — check the "
-                      "status line for what it found.")
-
-    def retry_frigate(self) -> tuple[bool, str]:
-        """Alias for rediscover_frigate() (old /frigate/retry route)."""
-        return self.rediscover_frigate()
+    # Same sentinel discipline for the camera status
+    # (v1.10.4): "not passed" keeps the last reported
+    # state, while an explicit value (every worker cycle
+    # passes one) sets it — including a zero failure
+    # count, which means "receiving frames".
+    _CAMERA_UNSET = object()
 
     def attach_tracker(self, tracker) -> None:
         """v1.10.0: the activity tracker for history/feeding."""
@@ -3337,7 +3156,7 @@ class PanelState:
             self._diagnostics_provider = provider
 
     def set_test_connection(self, fn) -> None:
-        """v1.10.0: callable returning frigate.test_connection()."""
+        """v1.10.0: callable returning Worker.test_camera_connection()."""
         with self._lock:
             self._test_connection = fn
 
@@ -3360,7 +3179,7 @@ class PanelState:
                 "at": None}
 
     def test_connection(self) -> dict:
-        """Test the Frigate connection via the worker callable."""
+        """Test the Home Assistant camera via the worker callable."""
         fn = self._test_connection
         if fn is None:
             return {"ok": False,
@@ -3436,7 +3255,7 @@ class PanelState:
             out.append(f"- {check.get('label')}: {check.get('status')} — "
                        f"{check.get('detail')}")
         out.append("")
-        out.append("Frigate status history:")
+        out.append("Frame source history:")
         hist = list(self._source_history)
         if not hist:
             out.append("No frame source change has been recorded yet.")
@@ -3464,17 +3283,10 @@ class PanelState:
                detections=_DETECTIONS_UNSET,
                frame_source=_FRAME_SOURCE_UNSET,
                frame_entity=_FRAME_ENTITY_UNSET,
-               camera_source=_CAMERA_SOURCE_UNSET,
-               frigate_auto=_FRIGATE_UNSET,
-               frigate_discovered=_FRIGATE_UNSET,
-               frigate_camera=_FRIGATE_UNSET,
-               frigate_url=_FRIGATE_UNSET,
-               frigate_probed=_FRIGATE_UNSET,
-               frigate_status=_FRIGATE_UNSET,
-               frigate_last_frame_at=_FRIGATE_UNSET,
-               frigate_failures=_FRIGATE_UNSET,
-               frigate_last_error=_FRIGATE_UNSET,
-               frigate_selection=_FRIGATE_UNSET,
+               camera_status=_CAMERA_UNSET,
+               last_frame_at=_CAMERA_UNSET,
+               frame_failures=_CAMERA_UNSET,
+               last_error=_CAMERA_UNSET,
                source_history=None,
                inference_reused=None,
                inference_runs=None) -> None:
@@ -3506,45 +3318,23 @@ class PanelState:
                 self._frame_source = frame_source
             if frame_entity is not PanelState._FRAME_ENTITY_UNSET:
                 self._frame_entity = frame_entity
-            if camera_source is not PanelState._CAMERA_SOURCE_UNSET:
-                # Only the two real modes are ever stored; a
-                # value from anywhere else keeps the last one
-                # instead of inventing a third mode.
-                _cs = str(camera_source or "").strip().lower()
-                if _cs in ("frigate", "frigate_or_ha"):
-                    self._camera_source = _cs
-            if frigate_auto is not PanelState._FRIGATE_UNSET:
-                self._frigate_auto = bool(frigate_auto)
-            if frigate_discovered is not PanelState._FRIGATE_UNSET:
-                self._frigate_discovered = list(
-                    frigate_discovered or [])
-            if frigate_camera is not PanelState._FRIGATE_UNSET:
-                self._frigate_camera = str(frigate_camera or "")
-            if frigate_url is not PanelState._FRIGATE_UNSET:
-                self._frigate_url = str(frigate_url or "")
-            if frigate_probed is not PanelState._FRIGATE_UNSET:
-                self._frigate_probed = bool(frigate_probed)
-            if frigate_status is not PanelState._FRIGATE_UNSET:
+            if camera_status is not PanelState._CAMERA_UNSET:
                 # Plain words end to end (v1.9.10 worker +
                 # spec tests hand in plain words; a machine
                 # value is translated, anything else falls
-                # back to "Discovering Frigate").
-                _fs = str(frigate_status or "discovering")
-                if _fs in PanelState._FRIGATE_STATUS_TEXT:
-                    _fs = PanelState._FRIGATE_STATUS_TEXT[_fs]
-                elif _fs not in PanelState._FRIGATE_STATUS_TEXT.values():
-                    _fs = "Discovering Frigate"
-                self._frigate_status = _fs
-            if frigate_last_frame_at is not PanelState._FRIGATE_UNSET:
-                self._frigate_last_frame_at = (
-                    frigate_last_frame_at or None)
-            if frigate_failures is not PanelState._FRIGATE_UNSET:
-                self._frigate_failures = int(frigate_failures or 0)
-            if frigate_last_error is not PanelState._FRIGATE_UNSET:
-                self._frigate_last_error = frigate_last_error or None
-            if frigate_selection is not PanelState._FRIGATE_UNSET:
-                self._frigate_selection = list(
-                    frigate_selection or [])
+                # back to "Connecting to Home Assistant camera").
+                _cs = str(camera_status or "connecting")
+                if _cs in PanelState._CAMERA_STATUS_TEXT:
+                    _cs = PanelState._CAMERA_STATUS_TEXT[_cs]
+                elif _cs not in PanelState._CAMERA_STATUS_TEXT.values():
+                    _cs = "Connecting to Home Assistant camera"
+                self._camera_status = _cs
+            if last_frame_at is not PanelState._CAMERA_UNSET:
+                self._camera_last_frame_at = last_frame_at or None
+            if frame_failures is not PanelState._CAMERA_UNSET:
+                self._camera_failures = int(frame_failures or 0)
+            if last_error is not PanelState._CAMERA_UNSET:
+                self._camera_last_error = last_error or None
             det_passed = detections is not PanelState._DETECTIONS_UNSET
             cand_passed = candidate is not PanelState._CANDIDATE_UNSET
             if det_passed:
@@ -3638,7 +3428,6 @@ class PanelState:
                 "mode": self.mode,
                 "camera_ok": self._camera_ok,
                 "camera_error": self._camera_error,
-                "camera_source": self._camera_source,
                 "frame_source": self._frame_source,
                 "frame_entity": self._frame_entity,
                 "stale": self._stale,
@@ -3720,36 +3509,17 @@ class PanelState:
                 "cpu_percent": None, "cpu_temp_c": None,
                 "mem_percent": None, "load1": None, "gpu_percent": None,
             }
-        # Frigate auto-detect outcome (v1.9.9): whether the
-        # camera was auto-detected, which cameras a probe
-        # found, the effective camera/URL, and whether a probe
-        # has happened at all. The URL is a plain setting,
-        # never a secret. Frigate status (v1.9.10):
-        # detection_source names the mode (v1.10.2 — "Frigate
-        # only" by default, "Frigate first, Home Assistant
-        # camera as fallback" in frigate_or_ha mode) and
-        # frigate_status is the worker's plain-words
-        # connection state, with the last frame time,
-        # consecutive failures, and last error alongside it.
-        # The live view is a separate picture (live_source
-        # below) and never feeds detection.
-        base["detection_source"] = (
-            "Frigate first, Home Assistant camera as fallback"
-            if self._camera_source == "frigate_or_ha"
-            else "Frigate only")
-        base["frigate_auto"] = self._frigate_auto
-        base["frigate_discovered"] = list(self._frigate_discovered)
-        base["frigate_camera"] = self._frigate_camera
-        base["frigate_url"] = self._frigate_url
-        base["frigate_probed"] = self._frigate_probed
-        base["frigate_status"] = self._frigate_status
-        base["frigate_last_frame_at"] = self._frigate_last_frame_at
-        base["frigate_failures"] = self._frigate_failures
-        base["frigate_last_error"] = self._frigate_last_error
-        base["frigate_selection"] = (
-            list(self._frigate_selection)
-            or (list(self._frigate_discovered)
-                if "Multiple" in str(self._frigate_status) else []))
+        # Camera status (v1.10.4): detection_source is always
+        # the Home Assistant camera, and camera_status is the
+        # worker's plain-words connection state, with the last
+        # frame time, consecutive failures, and last error
+        # alongside it. The live view is a separate picture
+        # (live_source below) and never feeds detection.
+        base["detection_source"] = "Home Assistant camera"
+        base["camera_status"] = self._camera_status
+        base["camera_last_frame_at"] = self._camera_last_frame_at
+        base["frame_failures"] = self._camera_failures
+        base["camera_last_error"] = self._camera_last_error
         base["source_history"] = list(self._source_history)
         base["diagnostics"] = self._diagnostics_last
         base["inference_reused"] = self._inference_reused
@@ -3775,9 +3545,6 @@ class PanelState:
         # source itself decides), so a failed stream flips the
         # page to its stills surfaces, which label themselves
         # through live_mode/live_source instead of faking a feed.
-        # v1.9.9: the Frigate source behaves like the
-        # through-Home-Assistant one (available() decides),
-        # because its poller can fail and recover too.
         if live_source is None:
             base["live"] = False
             base["live_ok"] = False
@@ -3787,7 +3554,7 @@ class PanelState:
             base["live_source"] = getattr(
                 live_source, "source_kind", "rtsp")
             base["live_ok"] = bool(live_source.ok())
-            if base["live_source"] in ("ha", "frigate"):
+            if base["live_source"] in ("ha",):
                 available = getattr(live_source, "available", None)
                 base["live"] = bool(available()) \
                     if available is not None else True
@@ -3830,148 +3597,81 @@ class PanelState:
             base["zones_canvas"] = {"source": None, "snapshot": None}
         return base
 
-    #: Machine Frigate status -> the report's plain words
-    #: (v1.9.10). status() carries the machine value; the
-    #: reports and the panel home translate through here, so
-    #: the same state never reads two different ways.
-    _FRIGATE_STATUS_TEXT = {
-        "discovering": "Discovering Frigate",
-        "connecting": "Connecting to Frigate",
+    #: Machine camera status -> the report's plain words
+    #: (v1.9.10, rebased v1.10.4). status() carries the
+    #: machine value; the reports and the panel home
+    #: translate through here, so the same state never reads
+    #: two different ways.
+    _CAMERA_STATUS_TEXT = {
+        "discovering": "Connecting to Home Assistant camera",
+        "connecting": "Connecting to Home Assistant camera",
         "connected": "Connected — receiving frames",
-        "unavailable": "Frigate unavailable — retrying",
-        "camera-not-found": "Camera not found",
-        "multiple-cameras":
-            "Multiple possible cameras — selection required",
-        "invalid-frame": "Invalid frame received",
-        "auth-error": "Authentication or permission error",
+        "unavailable": "Home Assistant camera unavailable — retrying",
     }
+
 
     @staticmethod
     def _detection_source_text(settings: dict) -> str:
-        """The detection-source line for reports (v1.10.2).
+        """The detection-source line for reports (v1.10.4).
 
-        "Frigate only" in the default mode; "Frigate first,
-        Home Assistant camera as fallback" when camera_source
-        is frigate_or_ha. Reads the resolved settings (the
-        panel's startup snapshot), never a guess.
+        Always the Home Assistant camera. The settings
+        argument stays so callers need not change.
         """
-        if str((settings or {}).get("camera_source") or ""
-               ).strip().lower() == "frigate_or_ha":
-            return ("Frigate first, Home Assistant camera "
-                    "as fallback")
-        return "Frigate only"
-
+        return "Home Assistant camera"
     @staticmethod
-    def _frigate_status_lines(st: dict) -> list[str]:
-        """The Frigate status block, for both reports.
+    def _camera_status_lines(st: dict) -> list[str]:
+        """The camera status block, for both reports.
 
-        Detection source (Frigate only by default, Frigate
-        first with a Home Assistant fallback in
-        "frigate_or_ha" mode), the worker's plain-words
-        connection status, the selected camera, the last good
-        frame time, consecutive failed frames, and the last
-        failure — so a report handed to Muse shows exactly
-        what auto-detect found and why detection is or is not
-        running, with no digging.
+        Detection source (always the Home Assistant
+        camera), the worker's plain-words connection
+        status, the last good frame time, consecutive
+        failed frames, and the last failure — so a report
+        handed to Muse shows exactly what the camera is
+        doing and why detection is or is not running,
+        with no digging.
         """
-        _raw = str(st.get("frigate_status") or "discovering")
-        status_text = PanelState._FRIGATE_STATUS_TEXT.get(_raw)
+        _raw = str(st.get("camera_status") or "connecting")
+        status_text = PanelState._CAMERA_STATUS_TEXT.get(_raw)
         if status_text is None:
             # Already plain words (worker + tests hand them in
             # as such), or unknown — never invent a status.
-            if _raw in PanelState._FRIGATE_STATUS_TEXT.values():
+            if _raw in PanelState._CAMERA_STATUS_TEXT.values():
                 status_text = _raw
             else:
-                status_text = "Discovering Frigate"
+                status_text = "Connecting to Home Assistant camera"
         lines = [
             "Detection source: "
             + PanelState._detection_source_text(
                 st.get("settings") or {}),
-            "Frigate status: " + status_text,
+            "Camera status: " + status_text,
         ]
-        if st.get("frigate_camera"):
-            lines.append("Frigate camera: " + str(st["frigate_camera"]))
-        if st.get("frigate_url"):
-            lines.append("Frigate URL: " + str(st["frigate_url"]))
-        selection = list(st.get("frigate_selection") or [])
-        if not selection and "Multiple" in status_text:
-            selection = list(st.get("frigate_discovered") or [])
-        if selection:
-            lines.append("Cameras needing a pick: "
-                         + ", ".join(selection)
-                         + " — set frigate_camera to pick one")
-        if st.get("frigate_last_frame_at"):
-            lines.append("Last Frigate frame: "
-                         + str(st["frigate_last_frame_at"]))
-        if st.get("frigate_failures"):
-            lines.append("Consecutive failed Frigate frames: "
-                         + str(st["frigate_failures"]))
-        if st.get("frigate_last_error"):
-            lines.append("Frigate last error: "
-                         + str(st["frigate_last_error"]))
+        if st.get("camera_last_frame_at"):
+            lines.append("Last frame: "
+                         + str(st["camera_last_frame_at"]))
+        if st.get("frame_failures"):
+            lines.append("Consecutive failed frames: "
+                         + str(st["frame_failures"]))
+        if st.get("camera_last_error"):
+            lines.append("Camera last error: "
+                         + str(st["camera_last_error"]))
         return lines
-
     @staticmethod
-    def _frigate_report_line(st: dict, settings: dict) -> str:
-        """One plain line on the Frigate auto-detect outcome.
+    def _camera_report_line(st: dict, settings: dict) -> str:
+        """One plain line on the camera, for both reports.
 
         Shared by the full report and the learning report
-        (v1.9.9): found or not, which camera was adopted, or
-        that several were found and a pick is needed (their
-        names listed). The URL is a plain setting, never a
-        secret. A configured camera name means the outcome
-        was the owner's choice, not auto-detect — except when
-        the worker reports it as auto-detected.
+        (v1.10.4): the Home Assistant camera's plain-words
+        status, so the line never claims anything other
+        than the one camera detection uses.
         """
-        _fauto = bool(st.get("frigate_auto"))
-        _fdiscovered = list(st.get("frigate_discovered") or [])
-        _fcam = str(st.get("frigate_camera") or "").strip()
-        _furl = str(st.get("frigate_url") or "").strip()
-        _fprobed = bool(st.get("frigate_probed"))
-        _configured_cam = str(
-            settings.get("frigate_camera") or "").strip()
-        _ha_mode = str((settings or {}).get("camera_source") or ""
-                       ).strip().lower() == "frigate_or_ha"
-        # The trailing clause names the detection source: in
-        # "frigate_or_ha" mode Frigate is first, not only —
-        # and the not-found branches say plainly that the
-        # Home Assistant camera is carrying detection, so
-        # the line never claims Frigate is the only source
-        # while the fallback is in use.
-        if _ha_mode:
-            _source_clause = ("Frigate first, Home Assistant "
-                              "camera as fallback")
-            _ha_suffix = ("; detection is using the Home "
-                          "Assistant camera")
-        else:
-            _source_clause = "Frigate is the only detection source"
-            _ha_suffix = ""
-        if _fauto and _fcam:
-            return ("Frigate: auto-detected camera " + _fcam
-                    + (f" at {_furl}" if _furl else "")
-                    + " — " + _source_clause)
-        if _configured_cam:
-            return ("Frigate: using configured camera "
-                    + _configured_cam
-                    + (f" at {_furl}" if _furl else "")
-                    + " — " + _source_clause)
-        if _fprobed and _fdiscovered:
-            return ("Frigate: found "
-                    + (f"at {_furl} " if _furl else "")
-                    + f"with {len(_fdiscovered)} cameras "
-                    + "(" + ", ".join(_fdiscovered) + ") — set "
-                    "frigate_camera to pick one; no camera was "
-                    "adopted automatically" + _ha_suffix)
-        if _fprobed and _furl:
-            return ("Frigate: found "
-                    + f"at {_furl} but it lists no cameras — "
-                    "add the camera to Frigate's config" + _ha_suffix)
-        if _fprobed:
-            return ("Frigate: not found — auto-detect checked "
-                    "the Frigate add-on addresses and nothing "
-                    "answered; install Frigate or set "
-                    "frigate_camera" + _ha_suffix)
-        return "Frigate: not checked yet"
+        _raw = str(st.get("camera_status") or "connecting")
+        status_text = PanelState._CAMERA_STATUS_TEXT.get(_raw)
+        if status_text is None:
+            if _raw in PanelState._CAMERA_STATUS_TEXT.values():
+                status_text = _raw
+            else:
+                status_text = "Connecting to Home Assistant camera"
+        return "Camera: " + status_text
 
     def full_report(self) -> str:
         """Plain-text whole-app report (v1.9.0).
@@ -4058,8 +3758,8 @@ class PanelState:
         _fs = st.get("frame_source")
         _fe = st.get("frame_entity")
         line("Frame source: " + (f"{_fs} ({_fe})" if _fs else "none yet"))
-        line(self._frigate_report_line(st, settings))
-        for _fl in self._frigate_status_lines(st):
+        line(self._camera_report_line(st, settings))
+        for _fl in self._camera_status_lines(st):
             line(_fl)
 
         section("Presence")
@@ -4121,16 +3821,10 @@ class PanelState:
         else:
             line("Diagnostics have not been run yet — tap \"Run all "
                  "checks\" in the panel, or GET /api/diagnostics.")
-        line("Frigate status: " + str(st.get("frigate_status") or "unknown"))
+        line("Camera status: " + str(st.get("camera_status") or "unknown"))
         hist = st.get("source_history") or []
-        _ha_mode = str(
-            (st.get("settings") or {}).get("camera_source") or ""
-            ).strip().lower() == "frigate_or_ha"
         if hist:
-            if _ha_mode:
-                line("Frame source changes (every change is logged):")
-            else:
-                line("Frigate status changes (every change is logged):")
+            line("Frame source changes (every change is logged):")
             for entry in hist:
                 line(f"  {entry.get('at')}: {entry.get('from')} -> "
                      f"{entry.get('to')} ({entry.get('reason')})")
@@ -4376,8 +4070,8 @@ class PanelState:
         _fs = st.get("frame_source")
         _fe = st.get("frame_entity")
         line("Frame source: " + (f"{_fs} ({_fe})" if _fs else "none yet"))
-        line(self._frigate_report_line(st, st.get("settings") or {}))
-        for _fl in self._frigate_status_lines(st):
+        line(self._camera_report_line(st, st.get("settings") or {}))
+        for _fl in self._camera_status_lines(st):
             line(_fl)
 
         section("Learning")
@@ -4748,13 +4442,11 @@ def _make_handler(state: PanelState):
             the page falls back to its labelled stills instead of
             staring at a dead feed. Always-on sources (the RTSP
             grabber) have no gate: behaviour is exactly as before.
-            v1.9.9: the Frigate source is gated the same way
-            (its poller can fail and recover). The request
-            captures the source it acquired and releases THAT
-            same object in the finally — the panel may swap in
-            a different live source mid-request (Frigate
-            adoption), and the in-flight request must keep its
-            old source and never release the new one.
+            The request captures the source it acquired and
+            releases THAT same object in the finally — the
+            panel may swap in a different live source
+            mid-request, and the in-flight request must keep
+            its old source and never release the new one.
             """
             source = state.acquire_live_source()
             if source is None:
@@ -4767,7 +4459,7 @@ def _make_handler(state: PanelState):
                 return
             try:
                 gated = getattr(source, "source_kind", "rtsp") in (
-                    "ha", "frigate")
+                    "ha",)
                 if gated:
                     # Wait briefly for the first frame or the
                     # failure, so a camera that cannot stream gets
@@ -4822,9 +4514,7 @@ def _make_handler(state: PanelState):
             # The writes the panel accepts (owner rule
             # changes, v1.5.2 + v1.5.4 + v1.9.10 + v1.10.0):
             # the settings form, one verdict on one uncertain
-            # frame, the pinned model download, the Frigate
-            # rediscover (which only re-runs the worker's
-            # discovery probe — it writes nothing), and the
+            # frame, the pinned model download,
             # v1.10.0 diagnostics run / test connection /
             # feeding log / feeding confirm (all token-guarded,
             # all panel-owned data only).
@@ -4837,10 +4527,6 @@ def _make_handler(state: PanelState):
                 self._answer()
             elif path == "/model/download":
                 self._download_model()
-            elif path == "/frigate/rediscover":
-                self._rediscover_frigate()
-            elif path == "/frigate/retry":
-                self._retry_frigate()
             elif path == "/diagnostics/run":
                 # v1.10.0: Run all checks. Token-guarded like
                 # /settings; no user input beyond the token.
@@ -4850,9 +4536,9 @@ def _make_handler(state: PanelState):
                 result = state.run_diagnostics()
                 self._send_json(200, {"ok": True, "diagnostics": result})
             elif path == "/test-connection":
-                # v1.10.0: Test Frigate connection. Token-guarded;
+                # v1.10.0: Test camera connection. Token-guarded;
                 # no user input beyond the token — it tests the
-                # configured URL/camera only, adopts nothing.
+                # the configured camera only, adopts nothing.
                 form = self._read_form()
                 if form is None or not self._token_ok(form):
                     return
@@ -4958,55 +4644,35 @@ def _make_handler(state: PanelState):
                 # nor panel_enabled / live_stream_url (v1.9.4:
                 # no "Live view & panel" menu — the live view
                 # works without a URL and the panel is the app
-                # itself), so all are skipped when absent rather
+                # itself), nor the 12 fenced Detection / Zones &
+                # behaviour / AI model options (v1.10.4: their
+                # menus are gone but the detector keeps using
+                # them), so all are skipped when absent rather
                 # than fabricated. The bool matters most: an
                 # absent panel_enabled would parse as False and
-                # a plain save would switch the panel off.
+                # a plain save would switch the panel off; an
+                # absent activity_enabled would do the same to
+                # activity tracking, and an absent number would
+                # fail the save.
                 submitted, error = state.parse_settings_form(
                     form, skip_absent={
                         "model_path", "basking_zone", "hide_zone",
                         "feed_zone", "zones_json", "panel_enabled",
-                        "live_stream_url"})
+                        "live_stream_url",
+                        "motion_threshold", "min_blob_area",
+                        "confidence_threshold",
+                        "moving_motion_threshold",
+                        "basking_settle_seconds",
+                        "hide_timeout_minutes", "activity_enabled",
+                        "activity_gap_seconds", "track_grace_seconds",
+                        "feeding_settle_seconds", "model_sha256",
+                        "labelmap_path"})
             if error is not None:
                 self._send_json(400, {"ok": False, "message": error})
                 return
             ok, message = state.save_settings(submitted)
             self._send_json(
                 200 if ok else 400, {"ok": ok, "message": message})
-
-        def _rediscover_frigate(self):
-            """POST /frigate/rediscover (v1.9.10): re-run discovery.
-
-            Token-guarded exactly like /settings. There is NO
-            user input to validate beyond the token — the call
-            only re-runs the worker's Frigate discovery probe
-            now, and reports what it found. The worker owns
-            the outcome; the panel only relays the (ok,
-            message) pair. A panel with no worker wired
-            answers honestly that discovery is unavailable.
-            """
-            form = self._read_form()
-            if form is None or not self._token_ok(form):
-                return
-            ok, message = state.rediscover_frigate()
-            self._send_json(200, {"ok": ok, "message": message})
-
-        def _retry_frigate(self):
-            """POST /frigate/retry (v1.9.10): the old route, kept as an alias.
-
-            Token-guarded exactly like /settings. There is NO
-            user input to validate beyond the token — the call
-            only re-runs the worker's Frigate discovery probe
-            now, and reports what it found. The worker owns
-            the outcome; the panel only relays the (ok,
-            message) pair. A panel with no worker wired
-            answers honestly that discovery is unavailable.
-            """
-            form = self._read_form()
-            if form is None or not self._token_ok(form):
-                return
-            ok, message = state.retry_frigate()
-            self._send_json(200, {"ok": ok, "message": message})
 
         def _download_model(self):
             """POST /model/download (v1.5.4): the third write.

@@ -19,7 +19,7 @@ original read-only rule for exactly one write path, fenced in:
 - Nothing here can reach Home Assistant state or services: no
   /core/api calls, no service calls, no other add-on. Detection-
   only toward the home is untouched.
-- The option set is OPTION_KINDS below — the same 41 options the
+- The option set is OPTION_KINDS below — the same 38 options the
   Supervisor schema (config.yaml) declares. Internal app tuning
   keys are never written.
 - Credentials (mqtt_password, live_stream_url): the form's
@@ -74,7 +74,6 @@ PASSWORD_KEYS = ("mqtt_password", "live_stream_url")
 #: Kinds: bool, int, float, str, password, port, zone ([float] x4),
 #: zones_json (the Zones v2 list as one JSON string, app/config.py),
 #: strlist ([str]), log_level (dropdown of config.LOG_LEVELS),
-#: camera_source (dropdown of the two camera paths, v1.10.2).
 OPTION_KINDS = {
     "camera_entity": "str",
     "scan_interval": "int",
@@ -94,9 +93,6 @@ OPTION_KINDS = {
     "snapshot_on_event": "bool",
     "panel_enabled": "bool",
     "live_stream_url": "password",
-    "camera_source": "camera_source",
-    "frigate_url": "str",
-    "frigate_camera": "str",
     "max_snapshots": "int",
     "retention_days_observations": "int",
     "retention_days_summaries": "int",
@@ -121,11 +117,9 @@ OPTION_KINDS = {
 
 
 #: Dropdown choices for the kinds that render as a <select>
-#: in the panel (app/webui.py fieldHtmlFor): log_level and
-#: camera_source (v1.10.2).
+#: in the panel (app/webui.py fieldHtmlFor): log_level.
 FIELD_CHOICES = {
     "log_level": list(LOG_LEVELS),
-    "camera_source": ["frigate", "frigate_or_ha"],
 }
 
 

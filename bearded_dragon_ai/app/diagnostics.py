@@ -109,8 +109,6 @@ def run_checks(state: dict) -> list[dict]:
 
     ``state`` keys (all optional; a missing fact is reported as
     "unknown", never invented):
-    frigate_url, frigate_camera, frigate_reachable (bool/None),
-    frigate_error, camera_source ("frigate" or "frigate_or_ha"),
     frame_source, frame_at (ISO), stale (bool),
     camera_ok (bool/None), camera_error, model_loaded (bool),
     model_path, model_sha_matches (bool/None), last_detection_at,
@@ -119,69 +117,6 @@ def run_checks(state: dict) -> list[dict]:
     """
     checks: list[dict] = []
     state = dict(state or {})
-    # Camera source mode (v1.10.2): in "frigate_or_ha" mode a
-    # missing or unreachable Frigate is a warning, not a
-    # failure — detection keeps running on the Home Assistant
-    # camera. In "frigate" mode it is a failure, as before.
-    ha_mode = str(state.get("camera_source") or "frigate").strip().lower() \
-        == "frigate_or_ha"
-
-    # Frigate.
-    frigate_url = str(state.get("frigate_url") or "").strip()
-    frigate_camera = str(state.get("frigate_camera") or "").strip()
-    reachable = state.get("frigate_reachable")
-    if not frigate_url and not frigate_camera:
-        if ha_mode:
-            checks.append(_check(
-                "frigate", "Frigate reachable", "warn",
-                "No Frigate URL or camera is configured — "
-                "detection is using the Home Assistant camera "
-                "instead (camera_source is frigate_or_ha). "
-                "Frigate is still tried first when it appears, "
-                "so set frigate_url / frigate_camera or let "
-                "auto-detect find Frigate."))
-        else:
-            checks.append(_check(
-                "frigate", "Frigate reachable", "warn",
-                "No Frigate URL or camera is configured, so Frigate is "
-                "not in use and detection is waiting for Frigate — "
-                "Frigate is the only detection source, there is no "
-                "fallback. Set frigate_url / frigate_camera or let "
-                "auto-detect find Frigate."))
-    elif reachable is True:
-        checks.append(_check(
-            "frigate", "Frigate reachable", "ok",
-            f"Frigate answered at {frigate_url or '(auto-detected)'}"
-            + (f" for camera {frigate_camera}." if frigate_camera
-               else ".")))
-    elif reachable is False:
-        if ha_mode:
-            checks.append(_check(
-                "frigate", "Frigate reachable", "warn",
-                "Frigate did not answer at "
-                f"{frigate_url or '(auto-detected URL)'}"
-                + (f" for camera {frigate_camera}"
-                   if frigate_camera else "")
-                + ". " + str(state.get("frigate_error") or
-                             "Check that Frigate is running and the "
-                             "URL is right.")
-                + " Detection is using the Home Assistant camera "
-                "instead — Frigate is still tried first on every "
-                "cycle, so it takes over again when it answers."))
-        else:
-            checks.append(_check(
-                "frigate", "Frigate reachable", "fail",
-                "Frigate did not answer at "
-                f"{frigate_url or '(auto-detected URL)'}"
-                + (f" for camera {frigate_camera}" if frigate_camera else "")
-                + ". " + str(state.get("frigate_error") or
-                             "Check that Frigate is running and the URL is right.")
-                + " Detection is paused until Frigate answers again — "
-                "there is no other frame source."))
-    else:
-        checks.append(_check(
-            "frigate", "Frigate reachable", "warn",
-            "Frigate has not been checked yet in this run."))
 
     # Frames fresh?
     frame_at = state.get("frame_at")

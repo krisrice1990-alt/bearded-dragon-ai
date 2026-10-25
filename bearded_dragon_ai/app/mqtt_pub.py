@@ -1,6 +1,6 @@
 """Publish detection presence to Home Assistant via MQTT discovery.
 
-Pattern (same shape Frigate/DOCSIGHT use, and HA's own docs example):
+Pattern (same shape HA's own docs example uses):
 - One retained discovery config per entity; HA's MQTT integration creates
   the entities automatically. Retain it, or entities vanish on HA restart.
 - One HA *device* groups all entities for the camera.

@@ -2,7 +2,7 @@
 
 The owner's posture, as amended 2026-10-24 (four times): the
 add-on serves ONE status page (app/webui.py) through Home
-Assistant Ingress — the owner chose a Frigate-style sidebar page
+Assistant Ingress — the owner chose a Home Assistant sidebar page
 with the tradeoff stated. First amendment (v1.5.0): the page
 itself exists. Second amendment (v1.5.2, the owner's explicit
 choice): the page is no longer read-only — it may edit THIS

@@ -6,7 +6,7 @@ description: >-
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
   any switching. Local only, no cloud, no subscriptions.
-version: "1.10.3"
+version: "1.10.4"
 slug: bearded_dragon_ai
 init: false
 arch:
@@ -45,9 +45,6 @@ options:
   snapshot_on_event: true
   panel_enabled: true
   live_stream_url: ""
-  camera_source: frigate
-  frigate_url: ""
-  frigate_camera: ""
   max_snapshots: 200
   retention_days_observations: 14
   retention_days_summaries: 365
@@ -90,9 +87,6 @@ schema:
   snapshot_on_event: bool
   panel_enabled: bool
   live_stream_url: password
-  camera_source: list(frigate|frigate_or_ha)
-  frigate_url: str
-  frigate_camera: str
   max_snapshots: int(0,2000)
   retention_days_observations: int(1,365)
   retention_days_summaries: int(30,3650)

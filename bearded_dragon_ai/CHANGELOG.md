@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.10.4 (2026-10-25)
+
+- Frigate removed entirely: the Home Assistant camera is
+  now the only frame source. The add-on no longer ships
+  `app/frigate.py`, the `camera_source` / `frigate_url` /
+  `frigate_camera` options are gone (41 options -> 38), the
+  panel no longer offers Frigate discovery or a Frigate
+  connection test, and no report, status line, or log line
+  mentions Frigate. A saved 1.10.3 config still loads — the
+  three removed keys are dropped, never honoured. Detection
+  keeps the v1.10.3 Tapo rules unchanged: one held-open MJPEG
+  stream, then camera_proxy snapshots; a stale-but-held stream
+  takes no snapshot; on a 5xx only the configured entity is
+  tried; no retry into saturation. Honest caveat: the camera
+  still has its 2-stream limit, so the Home Assistant path
+  can still return 500s when other apps hold the camera's
+  stream slots.
+- Settings menus removed from the panel (owner's call): the
+  "Detection", "Zones & behaviour", and "AI model" menus are
+  gone (8 menus -> 5). Their 12 options stay in the add-on's
+  options and the detector keeps using them — they are fenced
+  the way the "Live view & panel" menu's options were fenced
+  in v1.9.4 (never rendered, never cleared by a save), so no
+  "Other" menu appears. The model chooser in "Teach the AI"
+  and the Zones drawer are untouched.
+
 ## 1.10.3 (2026-10-25)
 
 - Tapo session fix: the add-on was adding to the camera's

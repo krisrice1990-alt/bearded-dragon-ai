@@ -424,7 +424,7 @@ class TestPanelHaRedesign(PanelStateCase):
     approved Stage 2 design — HA theme variables instead of
     the hard-coded dark palette, flat 12px cards, jump row,
     Settings at the bottom, Diagnostics / Behaviour history /
-    Feeding after System, a proper Frigate status row, HA-blue
+    Feeding after System, a proper camera status row, HA-blue
     primary buttons, a small art banner, and the mobile
     stacking rules. No section, setting, button or field is
     renamed or removed here — only the presentation."""
@@ -476,22 +476,26 @@ class TestPanelHaRedesign(PanelStateCase):
         self.assertLess(text.index(">Zones</h2>"),
                         text.index(">Settings</h2>"))
 
-    def test_frigate_status_row(self):
+    def test_camera_status_row(self):
         text = self._page()
-        self.assertIn('<div class="frigaterow">', text)
-        self.assertIn('id="frigatedot"', text)
-        self.assertIn('id="frigatesource"', text)
-        self.assertIn("Camera source: Frigate only", text)
-        self.assertIn('id="frigaterediscover"', text)
-        # The dot's colour follows the words in JS: green when
-        # connected, amber while discovering/connecting, red
-        # for every failure state. Plain words end to end
-        # (v1.9.10), so the code matches the plain-words
-        # status, not just the machine value.
-        self.assertIn('fd.className = "dot "', text)
+        self.assertIn('<div class="camerarow">', text)
+        self.assertIn('id="cameradot"', text)
+        self.assertIn('id="camerasource"', text)
         self.assertIn(
-            '_fs === "Connected — receiving frames") ? "ok"', text)
-        self.assertIn('_fs === "Discovering Frigate"', text)
+            "Camera: Home Assistant — Connecting to Home "
+            "Assistant camera", text)
+        self.assertNotIn("frigaterediscover", text)
+        self.assertNotIn("frigate", text.lower())
+        # The dot's colour follows the words in JS: green when
+        # connected, amber while connecting, red for every
+        # failure state. Plain words end to end, so the code
+        # matches the plain-words status, not just the
+        # machine value.
+        self.assertIn('cd.className = "dot "', text)
+        self.assertIn(
+            '_cs === "Connected — receiving frames") ? "ok"', text)
+        self.assertIn(
+            '_cs === "Connecting to Home Assistant camera"', text)
 
     def test_ha_theme_variables_and_type(self):
         text = self._page()
@@ -685,20 +689,8 @@ def form_values(fields, **overrides):
             values[field["key"]] = "crash, camera_offline"
         elif kind == "log_level":
             values[field["key"]] = "info"
-        elif kind == "camera_source":
-            # v1.10.2: only "frigate" / "frigate_or_ha" pass
-            # validation — the plain "x" every other str field
-            # gets is rightly refused.
-            values[field["key"]] = "frigate"
         elif kind == "password":
             values[field["key"]] = ""
-        elif field["key"] == "frigate_url":
-            # A plausible Frigate address (v1.9.5): the plain
-            # "x" every other str field gets is not a URL and
-            # the settings validation rightly refuses it.
-            values[field["key"]] = "http://ccab4aaf-frigate:5000"
-        elif field["key"] == "frigate_camera":
-            values[field["key"]] = "spikesroom"
         elif field["key"] in ("quiet_hours_start", "quiet_hours_end"):
             # v1.10.0: quiet hours are "HH:MM" or blank — the
             # plain "x" every other str field gets is not a time
@@ -841,17 +833,7 @@ class TestPanelSettingsForm(PanelStateCase):
     # from, so pinning it pins the rendered form.
     EXPECTED_GROUPS = [
         ("Camera & scanning",
-         ["camera_entity", "scan_interval", "analysis_width",
-          "camera_source", "frigate_url", "frigate_camera"]),
-        ("Detection",
-         ["motion_threshold", "min_blob_area", "confidence_threshold",
-          "moving_motion_threshold"]),
-        ("Zones & behaviour",
-         ["basking_settle_seconds", "hide_timeout_minutes",
-          "activity_enabled", "activity_gap_seconds",
-          "track_grace_seconds", "feeding_settle_seconds"]),
-        ("AI model",
-         ["model_sha256", "labelmap_path"]),
+         ["camera_entity", "scan_interval", "analysis_width"]),
         ("Snapshots & storage",
          ["snapshot_on_event", "max_snapshots",
           "retention_days_observations", "retention_days_summaries",
@@ -897,20 +879,32 @@ class TestPanelSettingsForm(PanelStateCase):
         # menus — it is its own section on the page, before Zones,
         # holding the chooser and the ask spot. Since v1.10.1
         # Settings sits at the very bottom, after Zones.
-        # The settings groups are the remaining eight; "AI model"
-        # keeps only the two advanced path fields, and model_path
-        # is in no group at all.
+        # The settings groups are the remaining five (v1.10.4):
+        # the Detection, Zones & behaviour and AI model menus
+        # are gone and their 12 options are fenced — still in
+        # the add-on options, still used by the detector, just
+        # not editable in the panel. model_path is in no group
+        # at all.
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
         groups, text = self._groups_from_page(body)
         titles = [title for title, _keys in groups]
         self.assertNotIn("Teach the AI", titles)
-        self.assertEqual(len(groups), 8)
-        by_title = dict(groups)
-        self.assertEqual(
-            by_title["AI model"], ["model_sha256", "labelmap_path"])
+        self.assertEqual(len(groups), 5)
+        self.assertNotIn("AI model", titles)
+        self.assertNotIn("Detection", titles)
+        self.assertNotIn("Zones & behaviour", titles)
         flat = [key for _title, keys in groups for key in keys]
         self.assertNotIn("model_path", flat)
+        for fenced in ("motion_threshold", "min_blob_area",
+                       "confidence_threshold",
+                       "moving_motion_threshold",
+                       "basking_settle_seconds",
+                       "hide_timeout_minutes", "activity_enabled",
+                       "activity_gap_seconds", "track_grace_seconds",
+                       "feeding_settle_seconds", "model_sha256",
+                       "labelmap_path"):
+            self.assertNotIn(fenced, flat)
         # The spot itself: its own section, before Zones — and
         # Settings is at the very bottom, after Zones (v1.10.1).
         self.assertIn('<h2 id="sec-teach">Teach the AI</h2>', text)
@@ -929,11 +923,14 @@ class TestPanelSettingsForm(PanelStateCase):
         # the bottom spot's builder — and never from inside
         # renderSettings or its group loop; there is no "Teach
         # the AI" branch in the loop any more, and the "AI model"
-        # branch still renders only the advanced fields.
+        # branch is gone entirely (v1.10.4 — its two advanced
+        # fields are fenced with the other removed menus).
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
         text = body.decode("utf-8")
         self.assertNotIn('group.title === "Teach the AI"', text)
+        self.assertNotIn('group.title === "AI model"', text)
+        self.assertNotIn("Advanced — file paths", text)
         settings_src = text[text.index("function renderSettings"):
                             text.index("function renderTeach")]
         self.assertNotIn("modelChooserHtml(", settings_src)
@@ -942,10 +939,6 @@ class TestPanelSettingsForm(PanelStateCase):
         self.assertIn("modelChooserHtml(s, st, byKey)", teach_src)
         self.assertIn('<form id="teachform">', teach_src)
         self.assertIn('name="_form" value="teach"', teach_src)
-        ai_model = text.index('group.title === "AI model"')
-        ai_branch = text[ai_model:text.index("} else {", ai_model)]
-        self.assertNotIn("modelChooserHtml", ai_branch)
-        self.assertIn("Advanced — file paths", ai_branch)
 
     def test_settings_menus_group_every_field_exactly_once(self):
         code, body = self.fetch("/")
@@ -953,14 +946,12 @@ class TestPanelSettingsForm(PanelStateCase):
         groups, text = self._groups_from_page(body)
         self.assertEqual(groups, self.EXPECTED_GROUPS)
         flat = [key for _title, keys in groups for key in keys]
-        # The app has 41 options (amendment #3, v1.5.3: the
+        # The app has 38 options (amendment #3, v1.5.3: the
         # removed temperature_entity / humidity_entity exist
-        # nowhere — no Environment sensors menu; v1.7.0 added
-        # zones_json as the 34th; v1.9.5 added frigate_url /
-        # frigate_camera; v1.10.0 added the quiet-hours and
-        # feeding options; v1.10.2 added camera_source as the
-        # 41st). Since v1.5.4
-        # the settings menus group 34 of them exactly once;
+        # nowhere — no Environment sensors menu; v1.10.4
+        # removed camera_source / frigate_url /
+        # frigate_camera). Since v1.5.4
+        # the settings menus group 19 of them exactly once;
         # model_path is the one exception BY DESIGN — it renders
         # exactly once across the page in the bottom Teach the
         # AI spot's chooser, never in a settings menu.
@@ -975,16 +966,32 @@ class TestPanelSettingsForm(PanelStateCase):
         # same: the live view already works without a URL and
         # the panel is the app itself, so neither is a setting
         # to change from inside the panel — both still live in
-        # the add-on options and survive every save. The menus
-        # therefore group 34 keys.
-        self.assertEqual(len(OPTION_KINDS), 41)
-        self.assertEqual(len(flat), 34)
-        self.assertEqual(len(set(flat)), 34, "a key is rendered twice")
+        # the add-on options and survive every save. Since
+        # v1.10.4 (the owner's screenshot ruling) the Detection,
+        # Zones & behaviour and AI model menus are the same:
+        # their 12 keys still live in the add-on options and
+        # the detector keeps using them, but they are not
+        # editable in the panel — the menus are gone, the
+        # values survive every save. The menus therefore
+        # group 19 keys.
+        self.assertEqual(len(OPTION_KINDS), 38)
+        self.assertEqual(len(flat), 19)
+        self.assertEqual(len(set(flat)), 19, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
                                  "hide_zone", "feed_zone", "zones_json",
-                                 "panel_enabled", "live_stream_url"})
+                                 "panel_enabled", "live_stream_url",
+                                 "motion_threshold", "min_blob_area",
+                                 "confidence_threshold",
+                                 "moving_motion_threshold",
+                                 "basking_settle_seconds",
+                                 "hide_timeout_minutes",
+                                 "activity_enabled",
+                                 "activity_gap_seconds",
+                                 "track_grace_seconds",
+                                 "feeding_settle_seconds",
+                                 "model_sha256", "labelmap_path"})
         for zone_key in ("basking_zone", "hide_zone", "feed_zone",
                          "zones_json"):
             self.assertNotIn(zone_key, flat)
@@ -999,7 +1006,15 @@ class TestPanelSettingsForm(PanelStateCase):
         self.assertEqual(
             set(flat) | {"model_path", "basking_zone", "hide_zone",
                          "feed_zone", "zones_json", "panel_enabled",
-                         "live_stream_url"}, panel_keys)
+                         "live_stream_url",
+                         "motion_threshold", "min_blob_area",
+                         "confidence_threshold",
+                         "moving_motion_threshold",
+                         "basking_settle_seconds",
+                         "hide_timeout_minutes", "activity_enabled",
+                         "activity_gap_seconds", "track_grace_seconds",
+                         "feeding_settle_seconds", "model_sha256",
+                         "labelmap_path"}, panel_keys)
         self.assertEqual(panel_keys, set(OPTION_KINDS))
 
     def test_removed_env_fields_never_in_page_or_status(self):
@@ -1230,8 +1245,7 @@ class TestPanelModelPicker(PanelStateCase):
                 "ON — model",
                 "OFF — motion only",
                 "Looking for: ",
-                "class names unavailable",
-                "Advanced — file paths"):
+                "class names unavailable"):
             self.assertIn(marker, text)
 
     def test_save_through_picker_posts_chosen_path(self):
@@ -1259,9 +1273,9 @@ class TestPanelModelPicker(PanelStateCase):
 class TestPanelEnvOptionsRemoved(PanelStateCase):
     """Amendment #3 (v1.5.3): temperature_entity / humidity_entity
     were removed from the build entirely. The panel's field list
-    is the app's 41 options with no sign of them, and a real panel
+    is the app's 38 options with no sign of them, and a real panel
     save through the real SelfConfigWriter writes exactly those
-    35 keys — the removed ones are not written back."""
+    38 keys — the removed ones are not written back."""
 
     def setUp(self):
         super().setUp()
@@ -1302,7 +1316,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 41)
+        self.assertEqual(len(fields), 38)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -1327,10 +1341,64 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
         written = options_calls[0]["options"]
         # The change went through…
         self.assertEqual(written["scan_interval"], 25)
-        # …and the written set is exactly the app's 41 options.
+        # …and the written set is exactly the app's 38 options.
         self.assertEqual(set(written), set(OPTION_KINDS))
         self.assertNotIn("temperature_entity", written)
         self.assertNotIn("humidity_entity", written)
+
+
+class TestFencedMenusSurviveSave(TestPanelEnvOptionsRemoved):
+    """v1.10.4 (owner's screenshot ruling): the Detection,
+    Zones & behaviour and AI model menus are gone from the
+    panel — but their 12 options still live in the add-on
+    options and the detector keeps using them. A settings
+    save that does not carry them (the panel no longer
+    renders them, so a real post never does) must leave
+    every one untouched — an absent bool must not parse as
+    False and switch activity tracking off, and an absent
+    int/float must not fail the save."""
+
+    FENCED = (
+        "motion_threshold", "min_blob_area",
+        "confidence_threshold", "moving_motion_threshold",
+        "basking_settle_seconds", "hide_timeout_minutes",
+        "activity_enabled", "activity_gap_seconds",
+        "track_grace_seconds", "feeding_settle_seconds",
+        "model_sha256", "labelmap_path",
+    )
+
+    def test_save_without_fenced_keys_keeps_them(self):
+        fields = self.state.status()["settings_form"]["fields"]
+        values = form_values(
+            fields, token=self.state.form_token, scan_interval="25",
+            camera_entity="camera.terrarium", notify_service="",
+            activity_gap_seconds="300")
+        for key in self.FENCED:
+            values.pop(key, None)
+        code, body = self.fetch(
+            "/settings", method="POST",
+            data=urllib.parse.urlencode(values).encode("utf-8"))
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        options_calls = [
+            payload for _m, path, payload in self.calls
+            if path.endswith("/options")]
+        self.assertEqual(len(options_calls), 1)
+        written = options_calls[0]["options"]
+        for key in self.FENCED:
+            self.assertEqual(written[key], self.current[key], key)
+        # The posted change still went through.
+        self.assertEqual(written["scan_interval"], 25)
+
+    def test_fenced_keys_render_nowhere_in_settings_menus(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        for title in ("Detection", "Zones &amp; behaviour",
+                      "Zones & behaviour", "AI model"):
+            self.assertNotIn(f">{title}<", text)
+        for key in self.FENCED:
+            self.assertNotIn(f'name="{key}"', text)
 
 
 class TestPanelTeachSpotSaves(PanelStateCase):
@@ -2026,7 +2094,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 41)
+        self.assertEqual(len(OPTION_KINDS), 38)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",
@@ -3081,16 +3149,11 @@ class TestWorkerDetectionWiring(PanelStateCase):
             "uncertainty_low": 0.20,
             "analysis_width": 640,
             "snapshot_dir": self.snaps,
-            # Frigate-only detection (v1.9.10): frames come from
-            # Frigate's latest.jpg, never a snapshot.
-            "frigate_url": "http://frigate.test:5000",
-            "frigate_camera": "terrarium",
+            # Home Assistant camera only (v1.10.4): frames come
+            # from the held-open stream, then camera_proxy
+            # snapshots (FakeHA.fetch_snapshot).
         }
         collector = UncertainFrameCollector(self.uncertain, 10)
-        patcher = mock.patch.object(
-            worker_main, "fetch_latest_jpeg", return_value=jpeg)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         return worker_main.Worker(
             cfg, FakeHA(), det, FakePublisher(), collector, panel=panel)
 

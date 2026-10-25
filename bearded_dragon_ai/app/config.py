@@ -73,39 +73,14 @@ DEFAULTS = {
     # Masked in the add-on form (schema: password) and never
     # logged or exposed by the panel.
     "live_stream_url": "",
-    # Camera source (v1.10.2): which camera path detection may
-    # use. "frigate" (the default) is today's Frigate-only
-    # behaviour — Frigate's latest.jpg and nothing else, no
-    # stream, no snapshot, no other camera, ever.
-    # "frigate_or_ha" adds the Home Assistant camera path as a
-    # fallback, Frigate first: one held-open HA MJPEG stream,
-    # then camera_proxy snapshots (configured entity only on
-    # a 5xx — the camera is full — the other cameras only
-    # when the configured one is missing, a 404; v1.10.3
-    # never snapshots while the stream session is held).
+    # Camera (v1.10.4): the Home Assistant camera is the
+    # ONLY detection source — one held-open MJPEG stream,
+    # then camera_proxy snapshots (app/main.py). There is
+    # no camera-source option and no other frame source.
     # The Tapo C200's 2-stream limit is still real — the HA
     # path was flaky before (camera_proxy 500s when the slots
     # fill up) — so the panel, the full report and the
     # diagnostics always say which path each frame came from.
-    "camera_source": "frigate",
-    # Frigate — the default detection source (v1.9.5 first,
-    # v1.9.9 auto-detect, v1.9.10 Frigate-only, v1.10.2 adds
-    # the opt-in Home Assistant fallback above): the worker
-    # fetches Frigate's latest.jpg for this camera first, and
-    # only falls back to Home Assistant when camera_source is
-    # "frigate_or_ha". Both blank (the default) = auto-detect
-    # probes the known Frigate add-on addresses and adopts the
-    # camera when Frigate has exactly one, or exactly one
-    # credible match to the enclosure camera.
-    # These two settings are optional advanced overrides:
-    # a camera name with a blank URL means the Home Assistant
-    # add-on default (http://ccab4aaf-frigate:5000, filled in
-    # by validate_config); a URL without a camera name is
-    # valid too — it is probed first, and the camera is
-    # filled in by auto-detect. The URL is a plain setting,
-    # never a secret.
-    "frigate_url": "",
-    "frigate_camera": "",
     "max_snapshots": 200,
     "retention_days_observations": 14,
     "retention_days_summaries": 365,
@@ -378,6 +353,12 @@ def validate_config(cfg: dict) -> dict:
     save through the SAME checks before anything is written.
     Raises ConfigError on the first problem found.
     """
+    # v1.10.4: the 1.10.3 camera options (camera_source,
+    # frigate_url, frigate_camera) are gone — a saved 1.10.3
+    # config still carrying them is accepted and the stale
+    # keys are dropped here, never honoured.
+    for _stale in ("camera_source", "frigate_url", "frigate_camera"):
+        cfg.pop(_stale, None)
     entity = str(cfg["camera_entity"]).strip()
     if entity.lower() in ("", "auto"):
         cfg["camera_entity"] = ""
@@ -428,53 +409,6 @@ def validate_config(cfg: dict) -> dict:
     cfg["panel_enabled"] = bool(cfg["panel_enabled"])
     cfg["live_stream_url"] = str(cfg["live_stream_url"]).strip()
 
-    # Camera source (v1.10.2): "frigate" (default, Frigate-only
-    # as since v1.9.10) or "frigate_or_ha" (Frigate first, Home
-    # Assistant camera as fallback). Blank means the default;
-    # anything else is rejected, never guessed about.
-    camera_source = str(cfg.get("camera_source") or "").strip().lower()
-    if camera_source == "":
-        camera_source = "frigate"
-    if camera_source not in ("frigate", "frigate_or_ha"):
-        raise ConfigError(
-            "camera_source must be 'frigate' (Frigate only) or "
-            "'frigate_or_ha' (Frigate first, Home Assistant "
-            f"camera as fallback), got {cfg.get('camera_source')!r}"
-        )
-    cfg["camera_source"] = camera_source
-
-    # Frigate, the default detection source (v1.9.10 Frigate-only;
-    # v1.10.2 adds the opt-in Home Assistant fallback above): a
-    # camera name with a blank URL means the Home Assistant
-    # add-on default; a URL without a camera name is valid —
-    # auto-detect probes that URL first and fills the camera
-    # in when Frigate has exactly one (or exactly one
-    # credible match); blank + blank probes the known
-    # add-on addresses. The URL must be plain http(s), and
-    # the camera name a plain Frigate camera name (no path
-    # characters, no whitespace).
-    frigate_url = str(cfg.get("frigate_url") or "").strip()
-    frigate_camera = str(cfg.get("frigate_camera") or "").strip()
-    if frigate_camera and not frigate_url:
-        from frigate import DEFAULT_BASE_URL
-        frigate_url = DEFAULT_BASE_URL
-    if frigate_url and not (
-            frigate_url.startswith("http://")
-            or frigate_url.startswith("https://")):
-        raise ConfigError(
-            "frigate_url must start with http:// or https://, "
-            f"got {frigate_url!r}"
-        )
-    if frigate_camera and (
-            any(ch.isspace() for ch in frigate_camera)
-            or any(ch in frigate_camera for ch in "/?#@\\")
-            or ".." in frigate_camera):
-        raise ConfigError(
-            "frigate_camera must be a plain Frigate camera name "
-            f"(no slashes or spaces), got {frigate_camera!r}"
-        )
-    cfg["frigate_url"] = frigate_url
-    cfg["frigate_camera"] = frigate_camera
     if not 30 <= int(cfg["activity_gap_seconds"]) <= 3600:
         raise ConfigError(
             "activity_gap_seconds must be between 30 and 3600 seconds")

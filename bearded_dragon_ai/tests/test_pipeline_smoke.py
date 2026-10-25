@@ -136,28 +136,19 @@ def make_worker(detector, ha, tmp, **cfg_over):
     return worker, client, collector
 
 
-# Frigate source for the tests that need frames (v1.9.10):
-# detection is Frigate-only, so the worker gets an explicit
-# Frigate camera and the fetch is patched to return the fake
-# snapshot bytes.
-FRIGATE_CFG = {
-    "frigate_url": "http://frigate.test:5000",
-    "frigate_camera": "terrarium",
-}
-
-
+# Home Assistant camera source for the tests that need
+# frames (v1.10.4): detection reads the Home Assistant
+# camera only, so the worker gets its frames from
+# FakeHA.fetch_snapshot (the fake snapshot bytes) — no
+# patch point, no other source.
 class TestPipeline(unittest.TestCase):
     def test_discovery_availability_and_present(self):
         with tempfile.TemporaryDirectory() as tmp:
             det = StubDetector(
                 [Detection("bearded_dragon", 0.90, 0.6, 0.3, 0.85, 0.6)]
             )
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    return_value=synthetic_jpeg()):
-                worker, client, _ = make_worker(
-                    det, FakeHA(), tmp, **FRIGATE_CFG)
-                summary = worker.run_once()
+            worker, client, _ = make_worker(det, FakeHA(), tmp)
+            summary = worker.run_once()
             # (summary asserted below, outside the patch scope)
             # discovery configs published, retained, for BOTH classes
             config_topics = {
@@ -206,12 +197,9 @@ class TestPipeline(unittest.TestCase):
             det = StubDetector(
                 [Detection("bearded_dragon", 0.30, 0.6, 0.3, 0.85, 0.6)]
             )
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    return_value=synthetic_jpeg()):
-                worker, client, collector = make_worker(
-                    det, FakeHA(), tmp, **FRIGATE_CFG)
-                summary = worker.run_once()
+            worker, client, collector = make_worker(
+                det, FakeHA(), tmp)
+            summary = worker.run_once()
             self.assertFalse(summary["present"]["bearded_dragon"])
             self.assertIsNotNone(summary["uncertain_saved"])
             saved = glob.glob(os.path.join(collector.directory, "uncertain_*.jpg"))

@@ -1,5 +1,5 @@
 """v1.10.0 integration: hourly history, timeline, feeding
-("possible" only), manual log + confirm, Frigate test +
+("possible" only), manual log + confirm, camera test +
 source-change history, inference reuse, quiet-hours config,
 and the notify-only safety pin (again, for the new event type).
 """
@@ -242,24 +242,23 @@ class TestConfigV110(unittest.TestCase):
         self.assertIn("feeding_possible", cfg["notify_events"])
 
 
-class TestFrigateTestConnection(unittest.TestCase):
-    def test_no_url_is_a_plain_failure(self):
-        from frigate import test_connection
-        result = test_connection("", "")
-        self.assertFalse(result["ok"])
-        self.assertIn("No Frigate URL", result["detail"])
+class TestCameraTestConnection(unittest.TestCase):
+    def test_camera_connection_uses_snapshot(self):
+        worker = TestWorkerV110()._worker(_FixedDetector())
+        result = worker.test_camera_connection()
+        self.assertTrue(result["ok"])
+        self.assertIn("camera.terrarium", result["detail"])
 
-    def test_unreachable_frigate_reports_which_step_failed(self):
-        from frigate import test_connection
-        # Nothing listens on this port; the probe must fail
-        # cleanly (no exception, no adoption).
-        result = test_connection("http://127.0.0.1:59999", "spikecam")
+    def test_camera_connection_failure_is_plain(self):
+        worker = TestWorkerV110()._worker(_FixedDetector())
+        worker.ha.fail = True
+        result = worker.test_camera_connection()
         self.assertFalse(result["ok"])
-        self.assertIn("did not answer", result["detail"])
+        self.assertIn("camera.terrarium", result["detail"])
 
 
 class TestWorkerV110(unittest.TestCase):
-    """Source-change history, inference reuse, Frigate status."""
+    """Source-change history, inference reuse, camera status."""
 
     def _worker(self, detector):
         import main as worker_main
@@ -281,8 +280,6 @@ class TestWorkerV110(unittest.TestCase):
             "feed_zone": [0.40, 0.60, 0.60, 0.95],
             "basking_settle_seconds": 0,
             "activity_enabled": False,
-            "frigate_url": "http://127.0.0.1:9",
-            "frigate_camera": "spikesroom",
         }
         client = _FakeClient()
         pub = MqttPublisher(
@@ -296,33 +293,26 @@ class TestWorkerV110(unittest.TestCase):
             os.path.join(tmp, "uncertain"), max_frames=10)
         worker = worker_main.Worker(
             cfg, _FakeHA(), detector, pub, collector,
-            tracker=None, panel=_RecordingPanel(),
-            frigate_auto_detect=lambda url: (None, []))
+            tracker=None, panel=_RecordingPanel())
         worker._tmp = tmp
         return worker
 
     def test_source_change_is_recorded_with_reason(self):
-        # Rebased (Frigate-only): the history tracks Frigate
-        # connection states, not frame-source switches — there
-        # is nothing to switch to. Frames come from the mocked
-        # Frigate fetch; the first good frame records the
-        # "Connected" state, a second identical cycle adds none.
+        # Home Assistant camera only (v1.10.4): the history
+        # tracks the frame source — "stream" / "snapshot" /
+        # "no frame". Frames come from the fake's snapshot;
+        # the first good frame records "snapshot", a second
+        # identical cycle adds none.
         worker = self._worker(_FixedDetector())
         try:
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    return_value=_jpeg()):
-                worker.run_once()
+            worker.run_once()
             self.assertEqual(len(worker._source_history), 1)
             entry = worker._source_history[0]
             self.assertIsNone(entry["from"])
-            self.assertEqual(entry["to"], "Connected — receiving frames")
-            self.assertIn("Frigate", entry["reason"])
-            # Same status again: no duplicate history entry.
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    return_value=_jpeg()):
-                worker.run_once()
+            self.assertEqual(entry["to"], "snapshot")
+            self.assertIn("frame from snapshot", entry["reason"])
+            # Same source again: no duplicate history entry.
+            worker.run_once()
             self.assertEqual(len(worker._source_history), 1)
         finally:
             pass
@@ -333,11 +323,10 @@ class TestWorkerV110(unittest.TestCase):
         # this: same JPEG, changing fake detections).
         worker = self._worker(_CountingDetector())
         try:
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    return_value=_jpeg()):
-                worker.run_once()
-                worker.run_once()
+            # Frames come from the fake HA snapshot (v1.10.4:
+            # no Frigate fetch to patch any more).
+            worker.run_once()
+            worker.run_once()
             self.assertEqual(worker.detector.calls, 2)
             self.assertEqual(worker._inference_reused, 0)
         finally:
@@ -345,11 +334,8 @@ class TestWorkerV110(unittest.TestCase):
         # A detector WITH the flag (real ONNX/NCNN) reuses.
         worker = self._worker(_ReusableDetector())
         try:
-            with mock.patch.object(
-                    worker_main, "fetch_latest_jpeg",
-                    return_value=_jpeg()):
-                worker.run_once()
-                worker.run_once()
+            worker.run_once()
+            worker.run_once()
             self.assertEqual(worker.detector.calls, 1)
             self.assertEqual(worker._inference_reused, 1)
             self.assertEqual(worker._inference_runs, 1)
@@ -364,7 +350,7 @@ class TestWorkerV110(unittest.TestCase):
             self.assertIn("summary", result)
             ids = {c["id"] for c in result["checks"]}
             self.assertEqual(
-                ids, {"frigate", "frames", "model", "detection",
+                ids, {"frames", "model", "detection",
                       "mqtt", "storage", "activity"})
         finally:
             pass
@@ -400,7 +386,13 @@ class _FakeClient:
 
 
 class _FakeHA:
+    def __init__(self):
+        self.fail = False
+
     def fetch_snapshot(self, entity_id):
+        if self.fail:
+            from ha_api import HAError
+            raise HAError("camera offline (fake)")
         return _jpeg()
 
     def get_state(self, entity_id):
@@ -467,30 +459,26 @@ class TestSafetyV110(unittest.TestCase):
             with self.assertRaises(ha_api.HAError):
                 api.call_service(domain, "turn_on", {})
 
-    def test_panel_frigate_status_values(self):
-        # Rebased (Frigate-only): frigate_status is plain
-        # words end to end, set by the worker — the panel
-        # never derives it from probed/discovered. A machine
-        # value handed in is translated to plain words.
+    def test_panel_camera_status_values(self):
+        # Home Assistant camera only (v1.10.4): camera_status
+        # is plain words end to end, set by the worker — the
+        # panel never derives it. A machine value handed in
+        # is translated to plain words.
         from webui import PanelState
         state = PanelState("camera.terrarium", "model", "/tmp")
-        self.assertEqual(state.status()["frigate_status"],
-                         "Discovering Frigate")
-        state.update(frigate_status="Frigate unavailable — retrying",
-                     frigate_failures=2,
-                     frigate_last_error="connection refused")
-        self.assertEqual(state.status()["frigate_status"],
-                         "Frigate unavailable — retrying")
-        self.assertEqual(state.status()["frigate_failures"], 2)
+        self.assertEqual(state.status()["camera_status"],
+                         "Connecting to Home Assistant camera")
         state.update(
-            frigate_status="Multiple possible cameras — selection required",
-            frigate_discovered=["a", "b"])
-        self.assertEqual(state.status()["frigate_status"],
-                         "Multiple possible cameras — selection required")
-        self.assertEqual(state.status()["frigate_selection"], ["a", "b"])
-        state.update(frigate_status="connected",
-                     frigate_camera="a", frigate_url="http://x:5000")
-        self.assertEqual(state.status()["frigate_status"],
+            camera_status="Home Assistant camera unavailable — retrying",
+            frame_failures=2,
+            last_error="connection refused")
+        self.assertEqual(state.status()["camera_status"],
+                         "Home Assistant camera unavailable — retrying")
+        self.assertEqual(state.status()["frame_failures"], 2)
+        self.assertEqual(state.status()["camera_last_error"],
+                         "connection refused")
+        state.update(camera_status="connected")
+        self.assertEqual(state.status()["camera_status"],
                          "Connected — receiving frames")
 
     def test_panel_diagnostics_and_feeding_routes(self):

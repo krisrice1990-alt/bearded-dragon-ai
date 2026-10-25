@@ -69,9 +69,7 @@ class TestAlertDedup(unittest.TestCase):
 class TestRunChecks(unittest.TestCase):
     def test_all_ok(self):
         checks = run_checks({
-            "frigate_url": "http://ccab4aaf-frigate:5000",
-            "frigate_camera": "spikecam", "frigate_reachable": True,
-            "frame_source": "frigate",
+            "frame_source": "stream",
             "frame_at": "2026-10-24T12:00:00+00:00", "stale": False,
             "camera_ok": True, "model_loaded": True,
             "model_path": "/share/animal_detector/bearded_dragon.onnx",
@@ -82,7 +80,7 @@ class TestRunChecks(unittest.TestCase):
             "activity_db_ok": True,
         })
         by_id = {c["id"]: c for c in checks}
-        self.assertEqual(by_id["frigate"]["status"], "ok")
+        self.assertNotIn("frigate", by_id)
         self.assertEqual(by_id["frames"]["status"], "ok")
         self.assertEqual(by_id["model"]["status"], "ok")
         self.assertEqual(by_id["detection"]["status"], "ok")
@@ -93,17 +91,13 @@ class TestRunChecks(unittest.TestCase):
 
     def test_failures_say_why(self):
         checks = run_checks({
-            "frigate_url": "http://ccab4aaf-frigate:5000",
-            "frigate_camera": "spikecam", "frigate_reachable": False,
-            "frigate_error": "connection refused",
             "camera_ok": False, "camera_error": "HTTP 500",
             "model_loaded": True, "model_sha_matches": False,
             "mqtt_connected": False, "storage_free_mb": 50.0,
             "activity_enabled": True, "activity_db_ok": False,
         })
         by_id = {c["id"]: c for c in checks}
-        self.assertEqual(by_id["frigate"]["status"], "fail")
-        self.assertIn("connection refused", by_id["frigate"]["detail"])
+        self.assertNotIn("frigate", by_id)
         self.assertEqual(by_id["frames"]["status"], "fail")
         self.assertIn("HTTP 500", by_id["frames"]["detail"])
         self.assertEqual(by_id["model"]["status"], "fail")
@@ -116,7 +110,7 @@ class TestRunChecks(unittest.TestCase):
     def test_missing_facts_are_unknown_not_invented(self):
         checks = run_checks({})
         by_id = {c["id"]: c for c in checks}
-        self.assertEqual(by_id["frigate"]["status"], "warn")
+        self.assertNotIn("frigate", by_id)
         self.assertEqual(by_id["frames"]["status"], "warn")
         self.assertEqual(by_id["model"]["status"], "warn")
         self.assertEqual(by_id["detection"]["status"], "warn")
