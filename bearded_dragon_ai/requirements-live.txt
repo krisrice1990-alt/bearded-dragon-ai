@@ -1,8 +1,0 @@
-# Optional live view (app/liveview.py): OpenCV headless decodes the
-# user-supplied RTSP stream for the sidebar panel's MJPEG view.
-# Installed by the Dockerfile on every architecture EXCEPT armv7 —
-# PyPI publishes no armv7l wheel for OpenCV, so armv7 images skip
-# this file entirely and the panel falls back to the latest-frame
-# view there. Kept separate from requirements.txt so the detection
-# stack's pins are untouched.
-opencv-python-headless>=4.8,<5
