@@ -964,8 +964,8 @@ class TestPanelSettingsForm(PanelStateCase):
     EXPECTED_GROUPS = [
         ("Camera & scanning",
          ["source_mode", "camera_entity", "scan_interval",
-          "analysis_width", "live_stream_url", "audio_enabled",
-          "audio_threshold"]),
+          "analysis_width", "live_stream_url", "use_vaapi",
+          "audio_enabled", "audio_threshold"]),
         ("AI model", ["model_version"]),
         ("Snapshots & storage",
          ["snapshot_on_event", "max_snapshots",
@@ -1118,10 +1118,12 @@ class TestPanelSettingsForm(PanelStateCase):
         # are not editable in the panel — the menus are gone,
         # the values survive every save. v1.12.3 brings the AI
         # model menu back slim — model_version only — so the
-        # menus group 24 keys.
-        self.assertEqual(len(OPTION_KINDS), 42)
-        self.assertEqual(len(flat), 24)
-        self.assertEqual(len(set(flat)), 24, "a key is rendered twice")
+        # menus group 24 keys. v1.12.4 adds the VA-API decode
+        # toggle (use_vaapi) to Camera & scanning, so the
+        # menus group 25 keys.
+        self.assertEqual(len(OPTION_KINDS), 43)
+        self.assertEqual(len(flat), 25)
+        self.assertEqual(len(set(flat)), 25, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
@@ -1460,7 +1462,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 42)
+        self.assertEqual(len(fields), 43)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -2238,7 +2240,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 42)
+        self.assertEqual(len(OPTION_KINDS), 43)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",

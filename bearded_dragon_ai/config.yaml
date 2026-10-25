@@ -6,7 +6,7 @@ description: >-
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
   any switching. Local only, no cloud, no subscriptions.
-version: "1.12.3"
+version: "1.12.4"
 slug: bearded_dragon_ai
 init: false
 arch:
@@ -56,6 +56,7 @@ options:
   panel_enabled: true
   source_mode: direct_rtsp
   live_stream_url: ""
+  use_vaapi: false
   audio_enabled: false
   audio_threshold: 0.08
   max_snapshots: 200
@@ -103,6 +104,7 @@ schema:
   panel_enabled: bool
   source_mode: list(direct_rtsp|home_assistant_camera)
   live_stream_url: password
+  use_vaapi: bool
   audio_enabled: bool
   audio_threshold: float(0.01,0.9)
   max_snapshots: int(0,2000)

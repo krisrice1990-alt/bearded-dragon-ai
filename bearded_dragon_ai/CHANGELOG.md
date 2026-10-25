@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.12.4 (2026-10-25)
+
+- VA-API decode toggle (owner's add-on log: every restart spent
+  10–20s on a VA-API attempt that could never work — the
+  container cannot see the GPU — before falling back to CPU).
+  A new switch in Settings (Camera & scanning), "Use VA-API
+  hardware decode", OFF by default. OFF means CPU decode only:
+  the VA-API probe is skipped entirely, no device is ever
+  created, no failed attempt, no restart blackout. ON is the
+  old behaviour: probe once, VA-API first, CPU on failure —
+  for hosts whose container CAN see a GPU. The panel warns in
+  plain words next to the switch: only turn it on if your Home
+  Assistant host has a supported GPU (/dev/dri available); on
+  older hardware without one, turning it on will break the
+  camera feed (no picture) until you turn it off again.
+  Decode only — detection behaviour does not change either way.
+
 ## 1.12.3 (2026-10-25)
 
 One update, everything in it: the tab bar, the Live-view fix,

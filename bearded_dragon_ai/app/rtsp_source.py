@@ -27,15 +27,18 @@ output fails the whole command; the source then retries
 video-only (audio_status "no_audio") instead of dying — video
 is the job, audio is the bonus.
 
-Old hardware (v1.11.0): the owner's HA box is a 2-core
-Core 2 Duo with no AVX and an AMD R7 240 GPU whose VA-API
-H.264 decode works on the host. When the container can see
-the GPU (/dev/dri/renderD128, mapped in config.yaml's
-devices), ffmpeg decodes on it (-hwaccel vaapi) and the
-2 cores stay free for detection + HA; when the GPU path
-fails, the source falls back to CPU decode once and keeps
-going. Either way the decode runs on one thread
-(-threads 1): 2 fps at 640 wide needs no more.
+Old hardware (v1.11.0, toggle v1.12.4): the owner's HA
+box is a 2-core Core 2 Duo with no AVX and an AMD R7 240 GPU
+whose VA-API H.264 decode works on the host — but the
+container cannot see it (no /dev/dri), so every restart
+wasted 10–20s on a VA-API attempt that could never work
+before falling back to CPU. The ``use_vaapi`` option
+(default OFF) decides: OFF means CPU decode only, the
+probe is skipped entirely and no device is ever created;
+ON means the old behaviour (probe once, VA-API first,
+CPU on failure) for hosts whose container CAN see the GPU
+(/dev/dri/renderD128). Either way the decode runs on one
+thread (-threads 1): 2 fps at 640 wide needs no more.
 """
 from __future__ import annotations
 
@@ -209,8 +212,10 @@ class RtspSource:
         self.audio_enabled = bool(audio_enabled)
         self._sample_rate = int(sample_rate)
         self._max_width = int(max_width)
-        # VA-API decode when the GPU is reachable (probed once
-        # here); vaapi=True/False forces it for tests. A failed
+        # VA-API decode (v1.12.4 toggle): vaapi=False means
+        # CPU only — the probe is skipped entirely, no device
+        # is ever created. vaapi=None probes once here (the ON
+        # behaviour); vaapi=True forces it for tests. A failed
         # VA-API attempt falls back to CPU once in _run.
         self._use_vaapi = (vaapi if vaapi is not None
                            else vaapi_available())

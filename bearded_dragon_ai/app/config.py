@@ -105,6 +105,15 @@ DEFAULTS = {
     # (schema: password) and never logged or exposed by
     # the panel.
     "live_stream_url": "",
+    # VA-API hardware decode (v1.12.4): try the GPU for ffmpeg
+    # decode when the owner turns it on. OFF by default — on
+    # this box the container cannot see the GPU, so every
+    # restart wasted 10–20s on a VA-API attempt that could
+    # never work before falling back to CPU. OFF means CPU
+    # decode only: the VA-API probe is skipped entirely, no
+    # device is ever created, no failed attempt. ON is the old
+    # behaviour (probe once, VA-API first, CPU on failure).
+    "use_vaapi": False,
     # Audio / handling (v1.11.0): listen to the camera's
     # microphone through the SAME RTSP stream as the picture
     # (see app/rtsp_source.py) — there is no separate audio
@@ -528,6 +537,16 @@ def validate_config(cfg: dict) -> dict:
     # mode (v1.12.0) audio is also a clean rejection: HA's
     # camera_proxy carries video only, so there is no audio
     # to hear without the RTSP stream.
+    # VA-API toggle (v1.12.4): a switch, not a guess — a
+    # non-bool stored value is a config error. (The panel
+    # parses the checkbox into a real bool before the writer
+    # sees it, and the Supervisor schema enforces bool, so a
+    # real config only ever carries True/False here.)
+    _use_vaapi = cfg.get("use_vaapi", False)
+    if not isinstance(_use_vaapi, bool):
+        raise ConfigError(
+            f"use_vaapi must be true or false, got {_use_vaapi!r}")
+    cfg["use_vaapi"] = _use_vaapi
     cfg["audio_enabled"] = bool(cfg.get("audio_enabled", False))
     try:
         threshold = float(cfg.get("audio_threshold", 0.08))

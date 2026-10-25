@@ -272,10 +272,17 @@ class Worker:
             if rtsp_source is not None:
                 self.rtsp_source = rtsp_source
             elif str(config.get("live_stream_url", "")).strip():
+                # VA-API toggle (v1.12.4, use_vaapi, default
+                # OFF): OFF passes vaapi=False — CPU decode
+                # only, the probe is skipped entirely, no
+                # device is ever created. ON passes vaapi=None
+                # — the probe runs once, VA-API first with the
+                # CPU fallback on failure (the old behaviour).
                 self.rtsp_source = RtspSource(
                     str(config["live_stream_url"]).strip(),
                     threshold=float(config.get("audio_threshold", 0.08)),
-                    audio_enabled=bool(config.get("audio_enabled", False)))
+                    audio_enabled=bool(config.get("audio_enabled", False)),
+                    vaapi=None if config.get("use_vaapi") else False)
                 self.rtsp_source.start()
         # Detection's hold on the shared HA stream: True while
         # detection has acquired it. The panel's live view

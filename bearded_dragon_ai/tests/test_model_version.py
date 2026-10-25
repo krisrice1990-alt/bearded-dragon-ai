@@ -219,7 +219,7 @@ class TestModelVersionConfig(unittest.TestCase):
         fields = settings_fields()
         by_key = {f["key"]: f for f in fields}
         self.assertEqual(by_key["model_version"]["choices"], ["v1", "v3"])
-        self.assertEqual(len(OPTION_KINDS), 42)
+        self.assertEqual(len(OPTION_KINDS), 43)
 
     def test_validate_rejects_other_versions(self):
         with self.assertRaises(ConfigError):

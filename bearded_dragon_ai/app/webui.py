@@ -1618,7 +1618,7 @@ async function copyReport(){
   }
 }
 const SETTINGS_GROUPS = [
-  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "analysis_width", "live_stream_url", "audio_enabled", "audio_threshold"]},
+  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold"]},
   {title: "AI model", keys: ["model_version"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
@@ -1629,13 +1629,22 @@ function fieldHtmlFor(f, st){
   const label = k => k.replace(/_/g, " ");
   const k = f.key, v = st[k];
   if (f.kind === "bool"){
+    // v1.12.4: the VA-API toggle's label says what it does in
+    // plain words — the option name alone ("use vaapi") would
+    // not. The warning next to it is the plain-words version
+    // of the rule: only a host whose container can see a GPU
+    // may turn this on.
+    const displayLabel = k === "use_vaapi"
+      ? "Use VA-API hardware decode" : label(k);
     return '<div class="field check"><input type="checkbox" id="f_' + k +
       '" name="' + k + '"' + (v ? " checked" : "") + '><label for="f_' + k +
-      '">' + esc(label(k)) + '</label></div>' +
+      '">' + esc(displayLabel) + '</label></div>' +
       (k === "audio_enabled"
         ? '<div class="hint">Listen to the camera\'s microphone ' +
           'for handling noises. Off by default — no audio is ' +
           'recorded or stored.</div>'
+        : k === "use_vaapi"
+        ? '<div class="hint">Only turn this on if your Home Assistant host has a supported GPU (/dev/dri available). On older hardware without one, turning it on will break the camera feed (no picture) until you turn it off again.</div>'
         : "");
   } else if (f.kind === "password"){
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
