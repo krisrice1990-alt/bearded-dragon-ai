@@ -164,16 +164,26 @@ class TestNoListeningSurface(unittest.TestCase):
                 "goes through the caller's save callback (selfconfig)"
             )
 
-    def test_liveview_has_no_path_to_actions(self):
-        self.assertTrue(
-            os.path.isfile(LIVEVIEW), "the live-view module is missing")
-        with open(LIVEVIEW, encoding="utf-8") as fh:
+    def test_rtsp_source_has_no_path_to_actions(self):
+        # v1.11.0 (RTSP-only): liveview.py and hastream.py are
+        # deleted — the RTSP source (app/rtsp_source.py) is the
+        # only frame/audio reader, and like the old live view it
+        # must stay a view-only reader with no path to any action.
+        for gone in ("liveview.py", "hastream.py"):
+            self.assertFalse(
+                os.path.isfile(os.path.join(APP, gone)),
+                f"{gone} still exists: the HA camera paths are gone")
+        rtsp_path = os.path.join(APP, "rtsp_source.py")
+        self.assertTrue(os.path.isfile(rtsp_path),
+                        "the RTSP source module is missing")
+        with open(rtsp_path, encoding="utf-8") as fh:
             src = fh.read()
-        for name in PANEL_FORBIDDEN:
+        for name in PANEL_FORBIDDEN + ("/core/api", "SUPERVISOR_TOKEN",
+                                       "call_service", "mqtt"):
             self.assertNotIn(
-                name, src, f"{name!r} found in liveview.py: the live "
-                "view must stay a view-only frame decoder with no "
-                "path to any action"
+                name, src, f"{name!r} found in rtsp_source.py: the "
+                "RTSP source must stay a view-only frame/audio "
+                "reader with no path to any action"
             )
 
     def test_manifest_ingress_but_no_ports(self):
@@ -182,33 +192,28 @@ class TestNoListeningSurface(unittest.TestCase):
         self.assertIn("ingress: true", text)
         self.assertIn("ingress_port: 8099", text)
 
-    def test_ha_stream_is_one_pinned_get_through_existing_access(self):
-        # v1.8.0: the no-URL live view reads through the SAME
-        # Supervisor base + token as camera_proxy — the stream
-        # path exists only as the one pinned f-string inside
-        # open_camera_stream, it is a GET, and the entity is
-        # validated to a plain camera.* id before any request.
+    def test_ha_camera_stream_paths_are_gone(self):
+        # v1.11.0 (RTSP-only): the Home Assistant camera paths
+        # are deleted — no fetch_snapshot, no open_camera_stream,
+        # no camera_proxy anywhere in ha_api.py. Frames and audio
+        # come straight from the camera's RTSP stream
+        # (app/rtsp_source.py). Home Assistant is used only for
+        # entity state, the camera list, MQTT credentials, and
+        # notify — nothing else.
         ha_path = os.path.join(APP, "ha_api.py")
         with open(ha_path, encoding="utf-8") as fh:
             src = fh.read()
-        self.assertIn("def open_camera_stream", src)
-        self.assertIn('f"/core/api/camera_proxy_stream/{entity}"', src)
-        self.assertIn('urllib.request.Request(self.base + path, method="GET")',
-                      src)
-        self.assertIn('entity.startswith("camera.")', src)
-        # The stream module itself holds no path, no host and no
-        # path to action: it is handed an opener by the caller and
-        # only ever reads frames from it.
-        hs_path = os.path.join(APP, "hastream.py")
-        self.assertTrue(os.path.isfile(hs_path))
-        with open(hs_path, encoding="utf-8") as fh:
-            hsrc = fh.read()
-        for name in ("/core/api", "supervisor", "call_service",
-                     "mqtt", "socket", "urllib", "SUPERVISOR_TOKEN"):
+        for name in ("def open_camera_stream", "def fetch_snapshot",
+                     "camera_proxy", "camera_proxy_stream"):
             self.assertNotIn(
-                name, hsrc, f"{name!r} found in hastream.py: the "
-                "HA stream source is a view-only frame reader fed "
-                "by the caller's pinned opener")
+                name, src, f"{name!r} still in ha_api.py: the HA "
+                "camera paths are gone in the RTSP-only build")
+        # What remains is the states read + the notify-only
+        # service call.
+        self.assertIn("def get_state", src)
+        self.assertIn("def list_camera_entities", src)
+        self.assertIn("def notify", src)
+        self.assertIn('ALLOWED_SERVICE_DOMAINS = ("notify",)', src)
 
     def test_service_calls_notify_only(self):
         sys.path.insert(0, APP)

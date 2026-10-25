@@ -305,23 +305,24 @@ class TestDockerfileSinglePassInstall(unittest.TestCase):
         text = _read(DOCKERFILE).replace("\\\n", " ")
         return re.findall(r"pip install[^;]*", text)
 
-    def test_live_requirements_never_install_alone(self):
+    def test_live_requirements_are_gone(self):
+        # v1.11.0 (RTSP-only): OpenCV is gone — ffmpeg (from apt)
+        # decodes the RTSP stream, so requirements-live.txt no
+        # longer exists and no pip install may reference it.
         segments = self._pip_install_segments()
         self.assertTrue(segments, "no pip install found in Dockerfile")
-        live = [s for s in segments if "requirements-live.txt" in s]
-        self.assertEqual(
-            len(live), 2,
-            "expected the live-view set in exactly the legacy and "
-            f"standard installs, got segments: {segments}",
+        self.assertFalse(
+            any("requirements-live.txt" in s for s in segments),
+            "a pip install still references requirements-live.txt: "
+            f"{segments}",
         )
-        for segment in live:
-            self.assertGreaterEqual(
-                segment.count("-r /tmp/requirements"), 2,
-                "live-view requirements install on their own in "
-                f"{segment!r}: a separate unconstrained install "
-                "upgrades numpy past the base set's pin (the "
-                "v1.5.0 legacy-CPU crash loop)",
-            )
+        self.assertFalse(
+            os.path.isfile(os.path.join(ADDON, "requirements-live.txt")),
+            "requirements-live.txt still exists",
+        )
+        text = _read(DOCKERFILE)
+        self.assertIn("ffmpeg", text,
+                      "Dockerfile does not install ffmpeg")
 
     def test_armv7_install_has_no_live_requirements(self):
         for segment in self._pip_install_segments():

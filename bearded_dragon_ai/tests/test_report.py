@@ -87,7 +87,9 @@ class TestFullReport(ReportCase):
                         "Settings (non-secret)", "PC health", "MQTT",
                         "Problems"):
             self.assertIn(section, report)
-        self.assertIn("Animal Detector — full report", report)
+        self.assertIn("Bearded Dragon Detector — full report", report)
+        self.assertIn("Video decode: CPU", report)
+        self.assertIn("one of the camera's two stream slots", report)
         self.assertIn("Model SHA-256 on disk: " + self.model_sha, report)
         self.assertIn("bearded_dragon: seen (confidence 0.90)", report)
         self.assertIn("basking 61.5 min", report)
@@ -220,7 +222,7 @@ class TestReportHttp(ReportCase):
         self.assertEqual(code, 200)
         self.assertIn("text/plain", headers.get("Content-Type", ""))
         text = body.decode("utf-8")
-        self.assertIn("Animal Detector — full report", text)
+        self.assertIn("Bearded Dragon Detector — full report", text)
         self.assertIn("Detector", text)
         self.assertNotIn("SECRET-MQTT-PASSWORD", text)
 

@@ -159,58 +159,23 @@ class TestListCameraEntities(unittest.TestCase):
             api.list_camera_entities()
 
 
-class TestFetchSnapshotRetry(unittest.TestCase):
-    """fetch_snapshot does NOT retry on a 5xx (v1.10.3).
+class TestFetchSnapshotGone(unittest.TestCase):
+    """fetch_snapshot is GONE (v1.11.0, RTSP-only).
 
-    The v1.9.3 retry assumed a flaky proxy: one retry after a
-    short pause turns a flaky cycle into a good frame. But
-    under the saturation the owner's camera actually has, a
-    retry only opens another doomed Tapo session into a
-    camera that allows 2 concurrent streams — the retry
-    itself is part of the load that keeps the camera full.
-    So a 5xx fails at once and the cycle backoff spaces the
-    next attempt instead. A 404 stays immediate: a missing
-    entity does not appear in two seconds.
+    The camera_proxy snapshot path — and its no-retry-on-5xx
+    rule (v1.10.3) — left with the whole Home Assistant
+    camera chain. Frames come only from the RTSP stream
+    (app/rtsp_source.py); Home Assistant is used for entity
+    state, the camera list, MQTT credentials, and notify.
+    These tests pin the removal: the method must not exist,
+    so no code can quietly start snapshotting again.
     """
-    JPEG = b"\xff\xd8" + b"x" * 200
 
-    def make_api(self, script):
-        api = HomeAssistantAPI(token="<redacted>")
-        calls = []
+    def test_fetch_snapshot_method_is_gone(self):
+        self.assertFalse(hasattr(HomeAssistantAPI, "fetch_snapshot"))
 
-        def fake_request(method, path, payload=None):
-            calls.append(path)
-            return script.pop(0)
-
-        api._request = fake_request
-        return api, calls
-
-    def test_no_retry_on_500(self):
-        api, calls = self.make_api([(500, b"")])
-        sleeps = []
-        with self.assertRaises(CameraError):
-            api.fetch_snapshot(
-                "camera.terrarium", _sleep=sleeps.append)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(sleeps, [])
-
-    def test_no_retry_on_404(self):
-        api, calls = self.make_api([(404, b"")])
-        sleeps = []
-        with self.assertRaises(CameraUnavailable):
-            api.fetch_snapshot(
-                "camera.terrarium", _sleep=sleeps.append)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(sleeps, [])
-
-    def test_no_retry_or_sleep_on_success(self):
-        api, calls = self.make_api([(200, self.JPEG)])
-        sleeps = []
-        out = api.fetch_snapshot(
-            "camera.terrarium", _sleep=sleeps.append)
-        self.assertEqual(out, self.JPEG)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(sleeps, [])
+    def test_open_camera_stream_method_is_gone(self):
+        self.assertFalse(hasattr(HomeAssistantAPI, "open_camera_stream"))
 
 
 if __name__ == "__main__":
