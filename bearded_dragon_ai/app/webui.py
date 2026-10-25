@@ -1132,7 +1132,27 @@ function snapCaption(name){
 const LIVE_RETRY_MS = 5000;
 let liveImgFailed = false;
 let liveImgFailedAt = 0;
+// Hero still broken on 1.12.5 (v1.12.7): the fallback above
+// had two holes. (1) The still's src was only assigned when
+// frame_at had changed since the last fallback — so the
+// SECOND live failure inside one scan cycle (10s) created
+// an <img> with no src at all: the browser's broken-image
+// icon, while frames flowed. The owner saw exactly that on
+// 1.12.5 (Camera OK, last frame 7s old, hero broken). (2) A
+// failed live load only fell back on the NEXT 3s tick, so
+// the broken picture sat there for up to 3s on every failure,
+// and a still whose own frame.jpg load failed had no recovery
+// at all. The fixes, all tick-driven like the live retry (no
+// timers): a frame img always gets a src when it is created
+// or has none; a live failure falls back at once using the
+// last status this function saw; a failed still is re-fetched
+// with a fresh cache-buster on the next tick. The v1.12.5
+// keep-through-gap rule is untouched: a live img that has
+// not itself failed still stays through a transient gap.
+let lastHeroStatus = null;
+let frameImgFailed = false;
 function setHero(s){
+  lastHeroStatus = s;
   const hero = $("hero");
   $("chipcam").textContent = s.camera_entity;
   let img = hero.querySelector("img");
@@ -1149,6 +1169,13 @@ function setHero(s){
       img.dataset.kind = "live"; img.alt = "Live camera view";
       img.onerror = function(){
         liveImgFailed = true; liveImgFailedAt = Date.now();
+        // Fall back at once (v1.12.7): waiting for the next
+        // tick would leave the broken picture up for up to
+        // 3s on every live failure. lastHeroStatus is the
+        // status the live img was created from (or a newer
+        // tick's), so the fallback below runs with real
+        // frame state, never a guess.
+        if (lastHeroStatus) setHero(lastHeroStatus);
       };
       img.src = "live.mjpg"; hero.prepend(img);
       const nf = $("noframe"); if (nf) nf.style.display = "none";
@@ -1180,9 +1207,22 @@ function setHero(s){
   if (!img){
     img = document.createElement("img");
     img.dataset.kind = "frame"; img.alt = "Latest frame the detector saw";
+    // The still itself can fail to load (a transient drop of
+    // frame.jpg): mark it so the next tick re-fetches it with
+    // a fresh cache-buster, instead of leaving a broken icon.
+    img.onerror = function(){ frameImgFailed = true; };
     hero.prepend(img);
   }
-  if (s.frame_at !== lastFrameAt){ lastFrameAt = s.frame_at; img.src = "frame.jpg?t=" + Date.now(); }
+  // A frame img never sits without a src (v1.12.7): assign
+  // one when it has none (just created, or the second
+  // fallback inside one scan cycle), when a newer frame
+  // arrived, or when the still's own load failed. The
+  // frame_at guard still stops the still being re-fetched on
+  // every tick when nothing changed.
+  if (!img.src || s.frame_at !== lastFrameAt || frameImgFailed){
+    lastFrameAt = s.frame_at; frameImgFailed = false;
+    img.src = "frame.jpg?t=" + Date.now();
+  }
 }
 // Show the detection (v1.7.1): one shared painter for the
 // hero picture and the Teach live card. DETECTED — every

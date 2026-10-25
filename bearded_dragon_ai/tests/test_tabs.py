@@ -713,6 +713,37 @@ vm.createContext(sandbox);
         "hero retries the live stream after the delay");
   check(el("teachlive").innerHTML.indexOf("live.mjpg") !== -1,
         "teach card retries the live stream after the delay");
+  // Hero still broken on 1.12.5 (v1.12.7): the live load fails
+  // AGAIN with the same frame_at — no new scan cycle ran in
+  // between, so frame_at has not changed since the first
+  // fallback. The old code only assigned the still's src when
+  // frame_at had changed since the last fallback, so this
+  // second fallback created an img with no src at all — the
+  // browser's broken-image icon, while frames flowed. The
+  // hero must show a still with a real src, and the failure
+  // must fall back at once (not wait for the next tick).
+  heroImg().onerror();
+  check(heroImg() !== null && heroImg().dataset.kind === "frame" &&
+        heroImg().src && heroImg().src.indexOf("frame.jpg") === 0,
+        "hero falls back to a still at once when the live load fails");
+  pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
+  check(heroImg() !== null && heroImg().dataset.kind === "frame" &&
+        heroImg().src && heroImg().src.indexOf("frame.jpg") === 0,
+        "hero still shows a still (with a src) on a second live failure in the same cycle");
+  // The still itself can fail to load (a transient drop of
+  // frame.jpg): the next tick must re-fetch it with a fresh
+  // cache-buster, not leave the broken icon up. The few-ms
+  // wait models the real gap between ticks — without it the
+  // re-fetch's Date.now() cache-buster lands in the same
+  // millisecond as the first one and the URLs compare equal.
+  const stillSrc = heroImg().src;
+  heroImg().onerror();
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
+  check(heroImg() !== null && heroImg().dataset.kind === "frame" &&
+        heroImg().src && heroImg().src.indexOf("frame.jpg") === 0 &&
+        heroImg().src !== stillSrc,
+        "hero re-fetches the still when its own load fails");
   // No frame at all: the hero says so in plain words, and
   // never shows a blank that looks broken.
   heroImg().onerror();

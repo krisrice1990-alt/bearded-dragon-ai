@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.12.7
+
+- Hero picture fixed: the hero ("Latest frame the detector saw")
+  showed the browser's broken-image icon on 1.12.5 even while
+  frames flowed (Camera OK, last frame 7 seconds old). The
+  fallback only assigned the still's src when frame_at had
+  changed since the last fallback — so the second live failure
+  inside one 10-second scan cycle created an <img> with no src
+  at all. Now a frame img always gets a src when it is created
+  or has none; a live failure falls back to the still at once
+  (instead of waiting for the next 3-second tick); and a still
+  whose own frame.jpg load fails is re-fetched with a fresh
+  cache-buster on the next tick. The v1.12.5 keep-through-gap
+  rule is unchanged: a live img that has not itself failed still
+  stays through a transient gap. Panel JS only — no detection
+  change, no new option. /frame.jpg itself was sound (it serves
+  the frame whenever the worker has one); the defect was purely
+  in the hero fallback. The cause of the live.mjpg load failures
+  themselves is not established from the code (no browser network
+  log) — the hero no longer depends on the live load succeeding.
+- Version skips to 1.12.7: 1.12.6 is the other AI's in-app Learn
+  release (pushed to GitHub as head bfcbc6a1), and the held
+  sampler build is also numbered 1.12.6 and never shipped — two
+  builds must never land under one number. This fix bases on the
+  v1.12.6 Learn tree (bfcbc6a1) so it does not revert Learn.
+
 ## 1.12.6 (2026-10-25)
 
 In-app Kaggle login for "Learn on its own" (the add-on panel,
