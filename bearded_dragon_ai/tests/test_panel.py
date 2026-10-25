@@ -524,10 +524,12 @@ class TestPanelHaRedesign(PanelStateCase):
         # the panel says the connection permanently uses one
         # of the camera's two stream slots. (The hint is built
         # from concatenated JS strings, so the page holds the
-        # phrases split across lines — assert the fragments.)
+        # phrases split across lines — and the apostrophe is
+        # backslash-escaped in the served JS — assert the
+        # fragments as served.)
         text = self._page()
         self.assertIn("The ONLY source for the picture and", text)
-        self.assertIn("permanently uses one of the camera's two "
+        self.assertIn("permanently uses one of the camera\\'s two "
                       "stream", text)
 
     def test_camera_status_row(self):
@@ -2966,6 +2968,42 @@ class TestPanelTeachList(PanelStateCase):
                          "live_20261024-120024.jpg")
         self.assertEqual(status["lessons"][-1]["stored_name"],
                          "live_20261024-120005.jpg")
+
+    def test_lessons_collapsed_by_default_with_count(self):
+        # v1.11.0: "Lessons you've given" is collapsed by
+        # default — header row with the count, tap to expand.
+        # The rows render only when expanded; the collapsed
+        # state is panel-local and survives the 3s status
+        # tick because the rebuild key includes open/shut.
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        self.assertIn("let lessonsOpen = false;", text)
+        self.assertIn("Lessons you", text)
+        self.assertIn("(' + total + ')'", text)
+        self.assertIn("Collapsed — tap above to see the", text)
+        # Rows exist only in the expanded branch, after the
+        # collapsed placeholder (scoped to renderLessons —
+        # the CSS defines .lessonrow earlier in the page).
+        fn = text[text.index("function renderLessons(s)"):
+                  text.index("// Learning progress")]
+        self.assertLess(fn.index("Collapsed — tap above"),
+                        fn.index("lessonrow"))
+        # Toggle + tick-survival: the key carries open/shut,
+        # the guard skips rebuilds when nothing changed, and
+        # the tap flips the flag and forces a rebuild.
+        self.assertIn("(lessonsOpen ? \"open\" : \"shut\")", text)
+        self.assertIn("if (key === lessonsKey) return;", text)
+        self.assertIn("data-lessons-toggle", text)
+        self.assertIn("lessonsOpen = !lessonsOpen;", text)
+        # Collapsing hides the list only — the lessons data
+        # (verdicts + filed pictures) is untouched.
+        import feedback as feedback_mod
+
+        feedback_mod.record_verdict_bytes(
+            self.JPEG, "live_20261024-120000.jpg", "yes",
+            self.feedback_root)
+        self.assertEqual(self.state.status()["lessons_total"], 1)
 
     def test_lesson_thumbnail_route_and_refusals(self):
         self.frame()

@@ -64,6 +64,32 @@ class TestRtspCommand(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-threads") + 1], "1")
         self.assertNotIn("-hwaccel", cmd)
 
+    def test_cpu_command_exact_when_no_node(self):
+        # VA-API offload (v1.11.0): with no render node the
+        # CPU command must be byte-identical to the command
+        # the build shipped before VA-API — the fallback
+        # changes nothing about the decode.
+        cmd = build_rtsp_cmd("rtsp://host/stream1", audio_fd=3)
+        self.assertEqual(cmd, [
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-threads", "1",
+            "-rtsp_transport", "tcp",
+            "-i", "rtsp://host/stream1",
+            "-map", "0:v:0",
+            "-vf", "fps=2,scale=640:-1",
+            "-f", "image2pipe",
+            "-vcodec", "mjpeg",
+            "-q:v", "5",
+            "pipe:1",
+            "-map", "0:a:0",
+            "-vn",
+            "-ac", "1",
+            "-ar", "16000",
+            "-f", "f32le",
+            "-acodec", "pcm_f32le",
+            "pipe:3",
+        ])
+
     def test_vaapi_command_shape(self):
         cmd = build_rtsp_cmd("rtsp://host/stream1", audio_fd=7,
                              hwaccel=True)
