@@ -160,6 +160,23 @@ def _safe_error(text: str, url: str) -> str:
     return text.strip() or "unknown error"
 
 
+def rtsp_host(url: str) -> str:
+    """The host of an RTSP URL, for display only — never the
+    full URL, never credentials. "" when there is no URL.
+    The panel, reports and diagnostics show this host, so the
+    owner can tell which camera the stream is while the
+    credential in the URL stays out of every display."""
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    try:
+        from urllib.parse import urlparse
+
+        return urlparse(text).hostname or ""
+    except Exception:
+        return ""
+
+
 class RtspSource:
     """Shared RTSP source: latest JPEG frame + audio loudness spikes.
 
@@ -216,6 +233,12 @@ class RtspSource:
         self._audio_file = None
         self._audio_available: bool | None = None  # None = unknown yet
         self._consec_failures = 0
+        # Reconnects (v1.12.0, review's RTSP checklist): how many
+        # times the supervisor respawned ffmpeg after the first
+        # start — tracked here, surfaced in diagnostics. A
+        # reconnect is a respawn, not a failure count: the
+        # stream can reconnect and still be healthy.
+        self.reconnects = 0
 
     # -- properties ----------------------------------------------------
 
@@ -432,7 +455,13 @@ class RtspSource:
 
     def _run(self) -> None:
         try:
+            _first_spawn = True
             while not self._stop.is_set():
+                if not _first_spawn:
+                    # The supervisor is respawning ffmpeg after
+                    # a stall / exit — count it.
+                    self.reconnects += 1
+                _first_spawn = False
                 with_audio = bool(
                     self.audio_enabled and self._audio_available is not False)
                 try:

@@ -43,19 +43,23 @@ module exists, in the narrowest shape that delivers it:
   and nothing else: no API client, no publisher, no config object.
   An HTTP request cannot reach any other behaviour in the add-on.
 - Optional live view. Since v1.11.0 the live view comes from
-  the SAME RTSP stream as detection: one shared ffmpeg
-  session (app/rtsp_source.py) opens the camera's RTSP URL
+  the SAME source as detection, and since v1.12.0 that source
+  is an explicit choice (``source_mode`` in Settings): in
+  direct_rtsp mode one shared ffmpeg session
+  (app/rtsp_source.py) opens the camera's RTSP URL
   (``live_stream_url``) once and demuxes it into detection
   frames, the panel live view (served by /live.mjpg inside
   this Ingress-only server), and the audio track — the camera
-  pays one of its two stream slots. There is no Home
-  Assistant camera_proxy / MJPEG fallback any more: a silent
-  fallback would hide a broken stream, so when the stream
+  pays one of its two stream slots; in home_assistant_camera
+  mode the live view is the same held-open HA MJPEG stream
+  detection holds (app/hastream.py, viewer-gated). There is
+  no silent fallback between sources: when the chosen source
   does not answer, status() reports live_mode "snapshots"
   and the page falls back to the newest scan pictures and
-  says so. A blank URL means no source at all — the panel
-  says so and detection waits. status() carries live_source
-  ("rtsp" / None) and live_mode ("live" / "snapshots" /
+  says so. A blank URL (RTSP mode) or no camera chosen yet
+  (HA mode) means no source at all — the panel says so and
+  detection waits. status() carries live_source ("rtsp" /
+  "ha" / None) and live_mode ("live" / "snapshots" /
   "none") so the page can label which picture it is showing;
   the v1.7.1 detection overlay (solid / dashed-maybe /
   nothing, frame-paired, with the "from the <time> check"
@@ -852,6 +856,7 @@ _PAGE_HTML = r"""
   </div>
   <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
   <div class="camerarow"><span class="dot" id="cameradot"></span><span id="camerasource">Camera: RTSP stream — Connecting to RTSP stream</span></div>
+  <div id="camerachoice"></div>
 
   <h2>Today at a glance</h2>
   <div class="tiles" id="today"><span class="sub">…</span></div>
@@ -952,13 +957,59 @@ function snapCaption(name){
   const when = new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5], +m[6]);
   return when.toLocaleString() + " — " + m[7].replace(/_/g, " ");
 }
+// Camera choice (v1.12.0): when HA auto-detect found more
+// than one camera, the panel shows the candidates here and
+// the owner must pick one — the first is never chosen for
+// them. The pick posts as a scoped form (_form=camera,
+// only camera_entity) to the existing POST /settings, so
+// no new endpoint and no new write path exist; the save
+// restarts the app with the confirmed camera.
+function renderCameraChoice(s){
+  const el = $("camerachoice");
+  if (!el) return;
+  const cands = s.camera_candidates || [];
+  if (!s.camera_choice_required || !cands.length){
+    el.innerHTML = "";
+    return;
+  }
+  const opts = cands.map(c =>
+    '<option value="' + esc(c) + '">' + esc(c) + '</option>').join("");
+  el.innerHTML =
+    '<div class="hint">More than one camera was found in Home Assistant — pick the one to watch. The first one is never chosen for you. Detection is waiting until you pick.</div>' +
+    '<div class="field"><label for="camchoice">Camera to watch</label><select id="camchoice">' + opts + '</select></div>' +
+    '<button type="button" class="savebtn" id="camchoicesave">Use this camera</button><div id="camchoicemsg"></div>';
+  const btn = $("camchoicesave");
+  if (btn) btn.onclick = async () => {
+    const msg = $("camchoicemsg");
+    const sel = $("camchoice");
+    if (msg) msg.textContent = "Saving…";
+    try {
+      const r = await fetch("settings", {method: "POST",
+        body: new URLSearchParams({token: FORM_TOKEN, _form: "camera",
+          camera_entity: sel ? sel.value : ""})});
+      const out = await r.json();
+      if (msg){
+        msg.className = out.ok ? "ok" : "err";
+        msg.textContent = out.message || (out.ok ? "Saved." : "Save failed.");
+      }
+      if (out.ok) tick();
+    } catch (e) {
+      if (msg){
+        msg.className = "err";
+        msg.textContent = "Could not save — check the connection and try again.";
+      }
+    }
+  };
+}
 function setHero(s){
   const hero = $("hero");
   $("chipcam").textContent = s.camera_entity;
   let img = hero.querySelector("img");
   if (s.live){
     $("chipmode").textContent = s.live_source === "rtsp"
-      ? "● LIVE · RTSP stream" : "● LIVE";
+      ? "● LIVE · RTSP stream"
+      : s.live_source === "ha"
+      ? "● LIVE · Home Assistant camera" : "● LIVE";
     if (!img || img.dataset.kind !== "live"){
       hero.querySelectorAll("img").forEach(i => i.remove());
       img = document.createElement("img");
@@ -1170,16 +1221,20 @@ function render(s){
   $("modetext").textContent = (s.mode === "model" ? "AI model" : "Motion only") +
     " · " + s.camera_entity;
   $("frameat").textContent = s.live
-    ? (s.live_source === "rtsp" ? "Live through RTSP stream" : "")
+    ? (s.live_source === "rtsp" ? "Live through RTSP stream"
+       : s.live_source === "ha" ? "Live through Home Assistant camera"
+       : "")
     : s.live_mode === "snapshots"
       ? "Snapshots — the camera's stream didn't answer, showing " +
         "the newest pictures instead"
       : (s.frame_at ? "Frame " + ageText(s.frame_at) + " · " + new Date(s.frame_at).toLocaleTimeString() : "");
-  // Camera (v1.11.0): the status row that says what detection
-  // is actually using — always the RTSP stream — so
-  // the owner can see the stream's state without digging out
-  // the full report. The live view above is the same stream's
-  // picture (its source is the "Live through …" line).
+  // Camera (v1.11.0 RTSP, v1.12.0 choice): the status row
+  // that says what detection is actually using — the
+  // worker's source label (RTSP host only, never the full
+  // URL; HA entity id) — so the owner can see the source's
+  // state without digging out the full report. The live view
+  // above is the same source's picture (its source is the
+  // "Live through …" line).
   const fs = $("camerasource");
   if (fs){
     // Plain words end to end (v1.9.10): the worker sends
@@ -1189,9 +1244,14 @@ function render(s){
     // amber (unsure), every failure = red.
     const _cs = String(s.camera_status ||
       "Connecting to RTSP stream");
-    let t = "Camera: RTSP stream — " + _cs;
+    const _label = s.source_label ||
+      (s.source_mode === "home_assistant_camera" ||
+       s.source_mode === "home_assistant_auto"
+        ? "Home Assistant camera"
+        : "RTSP stream");
+    let t = "Camera: " + _label + " — " + _cs;
     if (s.frame_source && s.frame_source !== "none"){
-      t += " · frame from RTSP stream (" + s.frame_source + ")";
+      t += " · frame from " + _label + " (" + s.frame_source + ")";
     }
     if (s.camera_last_frame_at){
       t += " · last frame " +
@@ -1207,9 +1267,12 @@ function render(s){
       cd.className = "dot " + ((_cs === "connected" ||
         _cs === "Connected — receiving frames") ? "ok" :
         (_cs === "connecting" ||
-         _cs === "Connecting to RTSP stream") ? "warn" : "bad");
+         _cs === "Connecting to RTSP stream" ||
+         _cs === "Connecting to Home Assistant camera" ||
+         _cs === "Waiting for a camera choice") ? "warn" : "bad");
     }
   }
+  renderCameraChoice(s);
   setHero(s);
   renderHeroDetections(s);
   renderHeroChips(s);
@@ -1443,7 +1506,7 @@ async function copyReport(){
   }
 }
 const SETTINGS_GROUPS = [
-  {title: "Camera & scanning", keys: ["camera_entity", "scan_interval", "analysis_width", "live_stream_url", "audio_enabled", "audio_threshold"]},
+  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "analysis_width", "live_stream_url", "audio_enabled", "audio_threshold"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
   {title: "Notifications", keys: ["notify_service", "notify_events", "quiet_hours_start", "quiet_hours_end"]},
@@ -1476,13 +1539,19 @@ function fieldHtmlFor(f, st){
           'permanently uses one of the camera\'s two stream ' +
           'slots.</div>'
         : "") + '</div>';
-  } else if (f.kind === "log_level"){
+  } else if (f.kind === "log_level" || f.kind === "source_mode"){
     const opts = (f.choices || []).map(c =>
       '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") +
-      '>' + esc(c) + '</option>').join("");
+      '>' + esc(c === "direct_rtsp" ? "Direct RTSP stream"
+        : c === "home_assistant_camera" ? "Home Assistant camera"
+        : c === "home_assistant_auto" ? "Home Assistant camera (auto-detect)"
+        : c) + '</option>').join("");
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
       '</label><select id="f_' + k + '" name="' + k + '">' + opts +
-      '</select></div>';
+      '</select></div>' +
+      (f.kind === "source_mode"
+        ? '<div class="hint">Which feed detection reads from — pick one, there is no automatic switch. Direct RTSP stream: the camera\'s RTSP URL (the healthy go2rtc feed). Home Assistant camera: one exact camera through Home Assistant (held stream, then snapshots) — type its entity id below. Home Assistant camera (auto-detect): Home Assistant finds the camera for you; if it finds more than one, you pick one.</div>'
+        : "");
   } else if (f.kind === "int" || f.kind === "float" || f.kind === "port"){
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
       '</label><input type="number" step="' + (f.kind === "float" ? "any" : "1") +
@@ -1696,8 +1765,9 @@ function renderSettings(s){
   // when absent, so a settings save can never clear it (an
   // absent bool would parse as False and switch the panel
   // off — see _save_settings). live_stream_url IS a field
-  // again (v1.11.0, RTSP-only): it is the only source for
-  // picture and detection, so it sits in Camera & scanning.
+  // again (v1.11.0, RTSP mode in v1.12.0): in RTSP mode it
+  // is the source for picture and detection, so it sits in
+  // Camera & scanning.
   for (const lk of ["panel_enabled"])
     if (byKey[lk]) rendered.add(lk);
   // The Detection / Zones & behaviour / AI model menus are
@@ -1887,11 +1957,13 @@ function renderTeach(s){
 let teachLiveMode = "";
 let teachSnapFrameAt = "";
 function renderTeachLive(s){
-  // Live-source modes (v1.11.0, RTSP-only): "live" is the
-  // RTSP stream; "snapshots" is the honest fallback when
-  // that stream didn't answer — the newest scan pictures,
+  // Live-source modes (v1.12.0): "live" is the chosen
+  // source (RTSP stream or Home Assistant camera);
+  // "snapshots" is the honest fallback when that source
+  // didn't answer — the newest scan pictures,
   // auto-refreshed and labelled as snapshots, never dressed
-  // up as a feed; "nolive" is no source at all (no URL set).
+  // up as a feed; "nolive" is no source at all (no URL set
+  // in RTSP mode, no camera chosen in HA mode).
   // The v1.7.1 overlay paints on both picture modes:
   // stream=true on the stream, stream=false (frame-paired
   // boxes only) on snapshots.
@@ -1910,6 +1982,8 @@ function renderTeachLive(s){
         '<div class="hint">' +
         (s.live_source === "rtsp"
           ? 'Live through RTSP stream'
+          : s.live_source === "ha"
+          ? 'Live through Home Assistant camera'
           : 'Live view') +
         ' — when the AI spots your ' +
         'animal, the box is drawn on the picture: solid when ' +
@@ -2824,7 +2898,8 @@ class PanelState:
                  feedback_root: str = "", model_downloader=None,
                  crash_log_dir: str = "", activity_summary=None,
                  tracker=None, diagnostics_provider=None,
-                 test_connection=None):
+                 test_connection=None, camera_candidates=None,
+                 camera_choice_reason=None):
         # "What to look for" chooser (v1.5.3): the folder the panel
         # scans, display-only, for model files the owner can pick
         # as model_path (main.py passes /share/animal_detector).
@@ -2912,16 +2987,49 @@ class PanelState:
         # the picture. None until the first good frame.
         self._frame_source: str | None = None
         self._frame_entity: str | None = None
-        # Camera status (v1.11.0): the worker's plain-words
-        # connection state ("Connecting to RTSP stream",
+        # Camera choice (v1.12.0): when HA auto-detect found
+        # several cameras, these are the candidates the panel
+        # must show — the owner picks one (confirm_camera),
+        # which is then persisted as camera_entity. Never
+        # silently the first sorted id.
+        self._camera_candidates: list[str] = list(
+            camera_candidates or [])
+        self._camera_choice_required: bool = bool(
+            self._camera_candidates)
+        self._camera_choice_reason: str | None = (
+            camera_choice_reason or None)
+        # Inference source (v1.12.0): the chosen mode and the
+        # plain-words label of the active source (RTSP host
+        # only, never the full URL; HA entity id). The worker
+        # hands both in via update() each cycle; the settings
+        # dict seeds the mode so the panel reads right before
+        # the first update lands.
+        self._source_mode: str = str(
+            (settings or {}).get("source_mode", "direct_rtsp")
+            or "direct_rtsp")
+        self._source_label: str | None = None
+        # Model provenance (v1.12.0): the detector's recorded
+        # engine / provider / SHA / label-map facts, handed in
+        # by the worker via update(). None until then.
+        self._model_provenance: dict | None = None
+        # Camera status (v1.11.0, RTSP wording; v1.12.0: HA
+        # wording when that mode is chosen): the worker's
+        # plain-words connection state ("Connecting to RTSP
+        # stream" / "Connecting to Home Assistant camera",
         # "Connected — receiving frames", "RTSP stream
-        # unavailable — retrying"), when the last good frame
-        # arrived, how many frame fetches failed in a row,
-        # and the last failure — the panel home's "Camera:
-        # RTSP stream" line and the full report show it
-        # as-is. A machine value handed in via update() is
-        # translated to plain words there.
-        self._camera_status = "Connecting to RTSP stream"
+        # unavailable — retrying" / "Home Assistant camera
+        # unavailable — retrying", "Waiting for a camera
+        # choice"), when the last good frame arrived, how
+        # many frame fetches failed in a row, and the last
+        # failure — the panel home's "Camera: ..." line and
+        # the full report show it as-is. A machine value
+        # handed in via update() is translated to plain words
+        # there.
+        self._camera_status = (
+            "Connecting to Home Assistant camera"
+            if self._source_mode in ("home_assistant_camera",
+                                     "home_assistant_auto")
+            else "Connecting to RTSP stream")
         self._camera_last_frame_at: str | None = None
         self._camera_failures = 0
         self._camera_last_error: str | None = None
@@ -3249,6 +3357,58 @@ class PanelState:
         with self._lock:
             self._test_connection = fn
 
+    def set_camera_candidates(self, candidates, reason=None) -> None:
+        """v1.12.0: the HA cameras auto-detect found when there
+        was more than one — the panel shows them and the owner
+        must pick one (confirm_camera). Stored as plain entity
+        ids only; nothing is adopted here."""
+        with self._lock:
+            self._camera_candidates = list(candidates or [])
+            self._camera_choice_required = bool(candidates)
+            self._camera_choice_reason = reason or None
+
+    def confirm_camera(self, choice: str) -> tuple[bool, str]:
+        """v1.12.0: persist the owner's camera choice.
+
+        The choice must be a camera.* id, and when candidates
+        were shown it must be one of them — an unlisted camera
+        is never adopted. The save rides the EXISTING settings
+        write (save_settings -> the caller's on_save, validated
+        by config.validate_config and written through the
+        Supervisor, then the app restarts): no new endpoint,
+        no new write path. Picking a camera makes the config
+        EXPLICIT — source_mode is saved as
+        home_assistant_camera alongside the entity, so the
+        next start watches that exact camera instead of
+        re-detecting (auto mode with an entity set would be
+        a contradiction). On success the panel's own entity
+        and candidate list update at once.
+        """
+        chosen = str(choice or "").strip()
+        if not chosen.startswith("camera."):
+            return False, (
+                "Pick a camera from the list — the choice must "
+                "be a Home Assistant camera entity id like "
+                "'camera.terrarium'.")
+        with self._lock:
+            candidates = list(self._camera_candidates)
+        if candidates and chosen not in candidates:
+            return False, (
+                f"Camera {chosen} is not one of the cameras "
+                f"Home Assistant found ({', '.join(candidates)}). "
+                "Pick one of those.")
+        ok, message = self.save_settings({
+            "camera_entity": chosen,
+            "source_mode": "home_assistant_camera"})
+        if ok:
+            with self._lock:
+                self.camera_entity = chosen
+                self._source_mode = "home_assistant_camera"
+                self._camera_candidates = []
+                self._camera_choice_required = False
+                self._camera_choice_reason = None
+        return ok, message
+
     def run_diagnostics(self) -> dict:
         """Run all checks via the provider; caches the last run."""
         provider = self._diagnostics_provider
@@ -3268,7 +3428,7 @@ class PanelState:
                 "at": None}
 
     def test_connection(self) -> dict:
-        """Test the RTSP stream via the worker callable."""
+        """Test the chosen inference source via the worker callable."""
         fn = self._test_connection
         if fn is None:
             return {"ok": False,
@@ -3402,8 +3562,41 @@ class PanelState:
                vaapi_fallback=_CAMERA_UNSET,
                source_history=None,
                inference_reused=None,
-               inference_runs=None) -> None:
+               inference_runs=None,
+               source_mode=_CAMERA_UNSET,
+               source_label=_CAMERA_UNSET,
+               camera_choice_required=_CAMERA_UNSET,
+               camera_candidates=_CAMERA_UNSET,
+               camera_choice_reason=_CAMERA_UNSET,
+               model_provenance=_CAMERA_UNSET) -> None:
         with self._lock:
+            if model_provenance is not PanelState._CAMERA_UNSET:
+                self._model_provenance = (
+                    dict(model_provenance)
+                    if isinstance(model_provenance, dict) else None)
+            if source_mode is not PanelState._CAMERA_UNSET:
+                self._source_mode = str(
+                    source_mode or "direct_rtsp")
+            if source_label is not PanelState._CAMERA_UNSET:
+                self._source_label = (
+                    str(source_label) if source_label else None)
+            if camera_candidates is not PanelState._CAMERA_UNSET:
+                self._camera_candidates = list(
+                    camera_candidates or [])
+            if camera_choice_reason is not PanelState._CAMERA_UNSET:
+                self._camera_choice_reason = (
+                    str(camera_choice_reason)
+                    if camera_choice_reason else None)
+            # Choice-required is the candidates list plus the
+            # worker's explicit flag: candidates present means
+            # a choice is outstanding; an explicit False with
+            # no candidates clears it.
+            if camera_choice_required is not PanelState._CAMERA_UNSET:
+                self._camera_choice_required = bool(
+                    camera_choice_required)
+            elif camera_candidates is not PanelState._CAMERA_UNSET:
+                self._camera_choice_required = bool(
+                    self._camera_candidates)
             if source_history is not None:
                 self._source_history = list(source_history)[-20:]
             if inference_reused is not None:
@@ -3435,12 +3628,24 @@ class PanelState:
                 # Plain words end to end (v1.9.10 worker +
                 # spec tests hand in plain words; a machine
                 # value is translated, anything else falls
-                # back to "Connecting to RTSP stream").
+                # back to the mode's connecting words). The
+                # translation is mode-aware (v1.12.0): the same
+                # machine value means the RTSP stream in RTSP
+                # mode and the Home Assistant camera in HA mode.
                 _cs = str(camera_status or "connecting")
-                if _cs in PanelState._CAMERA_STATUS_TEXT:
-                    _cs = PanelState._CAMERA_STATUS_TEXT[_cs]
-                elif _cs not in PanelState._CAMERA_STATUS_TEXT.values():
-                    _cs = "Connecting to RTSP stream"
+                _plain = set(
+                    PanelState._CAMERA_STATUS_TEXT.values()) | set(
+                    PanelState._CAMERA_STATUS_TEXT_HA.values()) | {
+                    "Waiting for a camera choice"}
+                _map = (
+                    PanelState._CAMERA_STATUS_TEXT_HA
+                    if self._source_mode in ("home_assistant_camera",
+                                             "home_assistant_auto")
+                    else PanelState._CAMERA_STATUS_TEXT)
+                if _cs in _map:
+                    _cs = _map[_cs]
+                elif _cs not in _plain:
+                    _cs = _map.get("connecting", _cs)
                 self._camera_status = _cs
             if last_frame_at is not PanelState._CAMERA_UNSET:
                 self._camera_last_frame_at = last_frame_at or None
@@ -3625,6 +3830,33 @@ class PanelState:
             "ai_on": self.mode == "model",
             "model_path": _model_path,
             "classes": _model_class_names(_model_path, _labelmap_path),
+            # Model provenance (v1.12.0): the real inference
+            # provider (probed at load — CPU on this box, never
+            # a claimed GPU), whether the model SHA is verified,
+            # and where the class names came from. The worker
+            # hands the provenance in via update(); without it
+            # the fields are None — never guessed.
+            "provider": (
+                (self._model_provenance or {}).get("provider")),
+            "provider_probed": (
+                (self._model_provenance or {}).get(
+                    "provider_probed")),
+            "model_version": (
+                (self._model_provenance or {}).get("model_version")),
+            "sha_verified": (
+                (self._model_provenance or {}).get("sha_verified")),
+            "sha_adopted": (
+                (self._model_provenance or {}).get("sha_adopted")),
+            "model_sha256": (
+                (self._model_provenance or {}).get("model_sha256")),
+            "labelmap_source": (
+                (self._model_provenance or {}).get(
+                    "class_names_source")),
+            "labelmap_version": (
+                (self._model_provenance or {}).get(
+                    "labelmap_version")),
+            "model_error": (
+                (self._model_provenance or {}).get("model_error")),
         }
         if self._update_checker is not None:
             try:
@@ -3640,14 +3872,25 @@ class PanelState:
                 "cpu_percent": None, "cpu_temp_c": None,
                 "mem_percent": None, "load1": None, "gpu_percent": None,
             }
-        # Camera status (v1.11.0, RTSP-only): detection_source
-        # is always the RTSP stream, and camera_status is the
-        # worker's plain-words connection state, with the last
-        # frame time, consecutive failures, and last error
-        # alongside it. The live view is the same stream's
-        # picture (live_source below).
-        base["detection_source"] = "RTSP stream (live stream URL)"
+        # Camera status (v1.11.0 RTSP, v1.12.0 choice):
+        # detection_source is the worker's source label when
+        # it has one (RTSP host only, never the full URL; HA
+        # entity id), else the mode-aware fallback from the
+        # settings. camera_status is the worker's plain-words
+        # connection state, with the last frame time,
+        # consecutive failures, and last error alongside it.
+        # The live view is the same source's picture
+        # (live_source below).
+        base["detection_source"] = (
+            self._source_label
+            or PanelState._detection_source_text(self._settings))
+        base["source_mode"] = self._source_mode
+        base["source_label"] = self._source_label
         base["camera_status"] = self._camera_status
+        base["camera_choice_required"] = bool(
+            self._camera_choice_required)
+        base["camera_candidates"] = list(self._camera_candidates)
+        base["camera_choice_reason"] = self._camera_choice_reason
         base["camera_last_frame_at"] = self._camera_last_frame_at
         base["frame_failures"] = self._camera_failures
         base["camera_last_error"] = self._camera_last_error
@@ -3681,14 +3924,15 @@ class PanelState:
         base["behaviour"] = behaviour
         base["feeding"] = {"log": behaviour.get("feeding_log") or [],
                            "events": behaviour.get("feeding_events") or []}
-        # Live source labelling (v1.11.0, RTSP-only): which
-        # source the page should show, and in which mode.
-        # "live" is the EFFECTIVE flag the page's stream
-        # surfaces key off: the RTSP source is always on, so
-        # live means frames are actually arriving (ok()), and
-        # a failed stream flips the page to its stills
-        # surfaces, which label themselves through
-        # live_mode/live_source instead of faking a feed.
+        # Live source labelling (v1.12.0, explicit choice):
+        # which source the page should show, and in which
+        # mode. "live" is the EFFECTIVE flag the page's stream
+        # surfaces key off: live means frames are actually
+        # arriving (ok()), and a failed source flips the page
+        # to its stills surfaces, which label themselves
+        # through live_mode/live_source instead of faking a
+        # feed. In RTSP mode the source is always on; in HA
+        # mode it is viewer-gated (HaCameraStream).
         if live_source is None:
             base["live"] = False
             base["live_ok"] = False
@@ -3747,39 +3991,73 @@ class PanelState:
         "unavailable": "RTSP stream unavailable — retrying",
     }
 
+    #: Same machine values, Home Assistant camera wording
+    #: (v1.12.0, HA mode). update() picks this map when the
+    #: active source mode is home_assistant_camera.
+    _CAMERA_STATUS_TEXT_HA = {
+        "discovering": "Connecting to Home Assistant camera",
+        "connecting": "Connecting to Home Assistant camera",
+        "connected": "Connected — receiving frames",
+        "unavailable": "Home Assistant camera unavailable — retrying",
+    }
+
 
     @staticmethod
     def _detection_source_text(settings: dict) -> str:
-        """The detection-source line for reports (v1.11.0).
+        """The detection-source line for reports (v1.12.0).
 
-        Always the RTSP stream (live stream URL). The
-        settings argument stays so callers need not change.
+        Mode-aware: RTSP mode is always the RTSP stream
+        (live stream URL — the host is shown wherever the
+        worker's source_label is available instead); HA mode
+        is the configured camera entity, or "no camera chosen
+        yet" while the owner still has to pick one. The
+        settings argument carries source_mode + camera_entity.
         """
+        mode = str((settings or {}).get("source_mode")
+                   or "direct_rtsp")
+        if mode in ("home_assistant_camera", "home_assistant_auto"):
+            entity = str((settings or {}).get("camera_entity")
+                         or "").strip()
+            if entity:
+                return f"Home Assistant camera {entity}"
+            if mode == "home_assistant_auto":
+                return ("Home Assistant camera (auto-detect — "
+                        "no camera chosen yet)")
+            return ("Home Assistant camera "
+                    "(no camera chosen yet)")
         return "RTSP stream (live stream URL)"
     @staticmethod
     def _camera_status_lines(st: dict) -> list[str]:
         """The camera status block, for both reports.
 
-        Detection source (always the RTSP stream), the
-        worker's plain-words connection status, the last
-        good frame time, consecutive failed frames, and the
-        last failure — so a report handed to Muse shows
-        exactly what the stream is doing and why detection
+        Detection source (the worker's label when it has one
+        — RTSP host only, HA entity id — else the mode-aware
+        fallback), the worker's plain-words connection status,
+        the last good frame time, consecutive failed frames,
+        and the last failure — so a report handed to Muse shows
+        exactly what the source is doing and why detection
         is or is not running, with no digging.
         """
         _raw = str(st.get("camera_status") or "connecting")
-        status_text = PanelState._CAMERA_STATUS_TEXT.get(_raw)
-        if status_text is None:
-            # Already plain words (worker + tests hand them in
-            # as such), or unknown — never invent a status.
-            if _raw in PanelState._CAMERA_STATUS_TEXT.values():
-                status_text = _raw
-            else:
-                status_text = "Connecting to RTSP stream"
+        _plain = set(PanelState._CAMERA_STATUS_TEXT.values()) | set(
+            PanelState._CAMERA_STATUS_TEXT_HA.values()) | {
+            "Waiting for a camera choice"}
+        if _raw in _plain:
+            status_text = _raw
+        else:
+            # Machine value, or unknown — never invent a status.
+            _map = (
+                PanelState._CAMERA_STATUS_TEXT_HA
+                if str(st.get("source_mode") or "")
+                in ("home_assistant_camera", "home_assistant_auto")
+                else PanelState._CAMERA_STATUS_TEXT)
+            status_text = _map.get(
+                _raw, _map.get("connecting"))
         lines = [
             "Detection source: "
-            + PanelState._detection_source_text(
-                st.get("settings") or {}),
+            + str(st.get("detection_source")
+                  or PanelState._detection_source_text(
+                      st.get("settings") or {})),
             "Camera status: " + status_text,
         ]
         # Video decode (v1.11.0, old hardware): VA-API (GPU)
@@ -3791,9 +4069,21 @@ class PanelState:
         lines.append("Video decode: " + decode)
         # The RTSP connection permanently uses one of the
         # camera's two stream slots — the owner was told,
-        # and the report says so too.
-        lines.append("Stream slots: this RTSP connection uses one "
-                     "of the camera's two stream slots.")
+        # and the report says so too. HA mode has no RTSP
+        # connection, so the line stays RTSP-only.
+        if str(st.get("source_mode") or "direct_rtsp") != \
+                "home_assistant_camera":
+            lines.append("Stream slots: this RTSP connection uses one "
+                         "of the camera's two stream slots.")
+        # Camera choice outstanding (v1.12.0): the candidates
+        # the owner still has to pick from, in the report too.
+        if st.get("camera_choice_required"):
+            cands = st.get("camera_candidates") or []
+            lines.append(
+                "Camera choice needed: more than one camera was "
+                "found in Home Assistant"
+                + (f" ({', '.join(cands)})" if cands else "")
+                + " — pick one in the panel (Camera choice).")
         if st.get("camera_last_frame_at"):
             lines.append("Last frame: "
                          + str(st["camera_last_frame_at"]))
@@ -3809,17 +4099,23 @@ class PanelState:
         """One plain line on the camera, for both reports.
 
         Shared by the full report and the learning report
-        (v1.11.0): the RTSP stream's plain-words status, so
+        (v1.12.0): the chosen source's plain-words status, so
         the line never claims anything other than the one
-        stream detection uses.
+        source detection uses.
         """
         _raw = str(st.get("camera_status") or "connecting")
-        status_text = PanelState._CAMERA_STATUS_TEXT.get(_raw)
-        if status_text is None:
-            if _raw in PanelState._CAMERA_STATUS_TEXT.values():
-                status_text = _raw
-            else:
-                status_text = "Connecting to RTSP stream"
+        _plain = set(PanelState._CAMERA_STATUS_TEXT.values()) | set(
+            PanelState._CAMERA_STATUS_TEXT_HA.values()) | {
+            "Waiting for a camera choice"}
+        if _raw in _plain:
+            status_text = _raw
+        else:
+            _map = (
+                PanelState._CAMERA_STATUS_TEXT_HA
+                if str(st.get("source_mode") or "")
+                in ("home_assistant_camera", "home_assistant_auto")
+                else PanelState._CAMERA_STATUS_TEXT)
+            status_text = _map.get(_raw, _map.get("connecting"))
         return "Camera: " + status_text
 
     def full_report(self) -> str:
@@ -3889,6 +4185,57 @@ class PanelState:
         classes = ai.get("classes")
         line("Classes: " + (", ".join(classes) if classes
                              else "unavailable (labelmap cannot be read)"))
+        # Model provenance (v1.12.0): the real inference
+        # provider (probed with a real inference at load),
+        # whether the model SHA is verified, and where the
+        # class names came from — recorded at load, never
+        # guessed. Model version is the pinned v1 release
+        # only when the file matches it; the training dataset
+        # revision and validation metrics are NOT recorded in
+        # this codebase, so the report says so instead of
+        # inventing them.
+        if ai.get("model_version"):
+            line("Model version: " + str(ai["model_version"]))
+        else:
+            line("Model version: unknown — the file does not "
+                 "match the pinned v1 download")
+        if ai.get("provider"):
+            _label = {
+                "CPUExecutionProvider": "CPU (ONNX Runtime)",
+                "NCNN (CPU)": "CPU (NCNN)",
+            }.get(str(ai["provider"]), str(ai["provider"]))
+            line("Inference provider: " + _label
+                 + (" (probed with a real inference at startup)"
+                    if ai.get("provider_probed") else "")
+                 + " — CPU on this box; go2rtc using the GPU "
+                 "for decode is not inference, and is never "
+                 "reported as GPU")
+        if ai.get("sha_verified") is True:
+            line("Model SHA verified: yes")
+        elif ai.get("sha_verified") is False:
+            line("Model SHA verified: no — no SHA was configured, "
+                 "or it does not match the file on disk")
+        if ai.get("sha_adopted"):
+            # Upgrade migration (v1.12.0): the model still runs
+            # on its adopted hash — not silently motion.
+            line("Model SHA: adopted this run — no SHA was pinned "
+                 "in the config, so the current file's hash is "
+                 "the working reference"
+                 + (f" ({str(ai.get('model_sha256') or '')[:12]}…). "
+                    if ai.get("model_sha256") else ". ")
+                 + "Set model SHA-256 in the add-on options to "
+                 "pin it.")
+        if ai.get("labelmap_source"):
+            line("Class names from: " + str(ai["labelmap_source"]))
+        if ai.get("labelmap_version") is not None:
+            line("Label map version: "
+                 + str(ai["labelmap_version"]))
+        else:
+            line("Label map version: not recorded")
+        line("Training dataset revision: not recorded")
+        line("Validation metrics: not recorded")
+        if ai.get("model_error"):
+            line("Model error: " + str(ai["model_error"]))
 
         section("Camera")
         line("Camera: " + str(st.get("camera_entity")
@@ -4606,9 +4953,12 @@ def _make_handler(state: PanelState):
             writes each fresh frame as one multipart part. Runs until
             the viewer goes away or the panel server stops.
 
-            RTSP-only (v1.11.0): the source is always on (the
+            RTSP mode (v1.12.0): the source is always on (the
             worker's shared ffmpeg session), so there is no
-            viewer gate — acquire/release are no-ops. The
+            viewer gate — acquire/release are no-ops. In HA
+            mode the source is viewer-gated (HaCameraStream):
+            acquire starts the upstream on the first viewer
+            and release stops it on the last. The
             request still waits briefly for the first frame or
             the failure, so a stream that cannot deliver gets
             an honest error answer, not an empty stream, and a
@@ -4810,6 +5160,20 @@ def _make_handler(state: PanelState):
             if marker == "teach":
                 submitted, error = state.parse_settings_form(
                     form, only={"model_path"})
+            elif marker == "camera":
+                # Camera choice (v1.12.0): the panel's Camera
+                # choice section submits ONLY camera_entity —
+                # the owner's pick from the candidates. It goes
+                # through confirm_camera, not the plain settings
+                # parse: the pick is validated against the shown
+                # candidates and the save flips source_mode to
+                # home_assistant_camera, so the next start watches
+                # that exact camera instead of re-detecting.
+                ok, message = state.confirm_camera(
+                    form.get("camera_entity", ""))
+                self._send_json(
+                    200 if ok else 400, {"ok": ok, "message": message})
+                return
             elif marker == "zones":
                 # Zones v2 (v1.7.0): the drawer submits ONLY
                 # zones_json; the writer's validate_config
@@ -4842,8 +5206,8 @@ def _make_handler(state: PanelState):
                 # menus are gone but the detector keeps using
                 # them), so all are skipped when absent rather
                 # than fabricated. live_stream_url IS in the
-                # form now (v1.11.0, RTSP-only — Camera &
-                # scanning), so it is parsed, never skipped:
+                # form now (v1.11.0 — Camera & scanning;
+                # RTSP mode in v1.12.0), so it is parsed, never skipped:
                 # blank means "keep current" (password field).
                 # The bool matters most: an absent
                 # panel_enabled would parse as False and a

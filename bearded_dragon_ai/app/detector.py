@@ -177,6 +177,7 @@ class OnnxDetector:
         confidence_threshold: float = 0.45,
         class_names: tuple[str, ...] = (),
         iou_threshold: float = 0.45,
+        expected_sha256: str = "",
     ):
         import os
 
@@ -191,11 +192,47 @@ class OnnxDetector:
         self._session = ort.InferenceSession(
             model_path, providers=["CPUExecutionProvider"]
         )
+        # Inference provider, probed from the live session
+        # (v1.12.0): the provider actually in use, reported in
+        # diagnostics — never a claimed GPU. Only CPU is ever
+        # requested (see the GPU research report: no workable
+        # GPU path on the R7 240), so this is CPUExecutionProvider.
+        try:
+            self.inference_provider = list(self._session.get_providers())
+        except Exception:
+            self.inference_provider = ["CPUExecutionProvider"]
+        # Model provenance (v1.12.0): the file's actual SHA and
+        # whether it matches the configured one.
+        self.model_path = model_path
+        self.model_sha256 = _sha256_file(model_path)
+        self.sha_verified = bool(
+            expected_sha256
+            and self.model_sha256
+            and self.model_sha256.lower() == expected_sha256.lower())
+        self.class_names_source = "none"
         inp = self._session.get_inputs()[0]
         # NCHW; height/width are dims 2/3 (may be dynamic -> default 640)
         self._in_h = int(inp.shape[2]) if isinstance(inp.shape[2], int) else 640
         self._in_w = int(inp.shape[3]) if isinstance(inp.shape[3], int) else 640
         self._input_name = inp.name
+        # Provider probe (v1.12.0, review's GPU policy): a real
+        # inference at load proves the reported provider actually
+        # executes — session creation alone does not prove it.
+        # One dummy frame (zeros at the model input size); the
+        # result is discarded. A probe failure is a load failure
+        # (DetectorUnavailable): the model is NOT silently
+        # motion — make_detector falls back and records why.
+        self.provider_probed = False
+        try:
+            import numpy as _np
+            _dummy = _np.zeros(
+                (1, 3, self._in_h, self._in_w), dtype=_np.float32)
+            self._session.run(None, {self._input_name: _dummy})
+            self.provider_probed = True
+        except Exception as exc:
+            raise DetectorUnavailable(
+                f"model inference probe failed for {model_path}: {exc}"
+            ) from exc
         self.confidence_threshold = confidence_threshold
         self.class_names = self._resolve_class_names(class_names)
         self.iou_threshold = iou_threshold
@@ -207,29 +244,64 @@ class OnnxDetector:
         # detectors do not set this flag and are always re-run.
         self.reuse_on_identical_frame = True
 
+    def _model_class_count(self) -> int | None:
+        """Classes the model's output layer expects.
+
+        YOLOv8 ONNX output is (1, 4 + nc, N), so nc is the
+        second dim minus 4. None when the shape is dynamic or
+        unreadable — then no count check is possible and the
+        label map is taken as given.
+        """
+        try:
+            shape = self._session.get_outputs()[0].shape
+        except Exception:
+            return None
+        if len(shape) == 3 and isinstance(shape[1], int) \
+                and shape[1] > 4:
+            return int(shape[1]) - 4
+        return None
+
     def _resolve_class_names(self, explicit: tuple[str, ...]) -> tuple[str, ...]:
         """Resolve class names, most-explicit first:
 
         1. explicit names passed by the caller (from the class-names file);
         2. names embedded in the ONNX metadata by Ultralytics at export;
         3. generic ``class_N`` placeholders handled at detection time.
-        """
-        if explicit:
-            return tuple(explicit)
-        try:
-            meta = self._session.get_modelmeta().custom_metadata_map or {}
-            raw = meta.get("names")
-            if raw:
-                import ast
 
-                parsed = ast.literal_eval(raw)
-                names = tuple(parsed[i] for i in sorted(parsed))
-                if names:
-                    log.info("class names from model metadata: %s", names)
-                    return names
-        except Exception as exc:  # metadata is best-effort
-            log.debug("could not read class names from model: %s", exc)
-        return ()
+        Whichever source wins, its count is checked against the
+        model's output layer (v1.12.0): a label map with the
+        wrong number of classes would silently shift every
+        class name, so a mismatch fails visibly at load instead.
+        """
+        names: tuple[str, ...] | None = None
+        if explicit:
+            self.class_names_source = "labelmap"
+            names = tuple(explicit)
+        else:
+            try:
+                meta = self._session.get_modelmeta().custom_metadata_map or {}
+                raw = meta.get("names")
+                if raw:
+                    import ast
+
+                    parsed = ast.literal_eval(raw)
+                    parsed_names = tuple(parsed[i] for i in sorted(parsed))
+                    if parsed_names:
+                        log.info("class names from model metadata: %s", parsed_names)
+                        self.class_names_source = "onnx-metadata"
+                        names = parsed_names
+            except Exception as exc:  # metadata is best-effort
+                log.debug("could not read class names from model: %s", exc)
+        if names is None:
+            self.class_names_source = "none"
+            return ()
+        count = self._model_class_count()
+        if count is not None and len(names) != count:
+            raise DetectorUnavailable(
+                f"label map has {len(names)} classes but the model "
+                f"has {count} — the label map does not match this "
+                f"model file, so class names would be wrong")
+        return names
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
         h0, w0 = frame.shape[:2]
@@ -328,6 +400,141 @@ def _clip01(v: float) -> float:
     return min(1.0, max(0.0, float(v)))
 
 
+def _sha256_file(path: str) -> str | None:
+    """SHA-256 of a file on disk, or None when it cannot be read."""
+    import hashlib
+
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def model_provenance(detector, config: dict,
+                     model_error: str | None = None) -> dict:
+    """Provenance of the detector actually running (v1.12.0).
+
+    What model, which SHA, verified or not, which label map,
+    which classes, which inference provider — recorded at load
+    and shown in diagnostics / the panel, never guessed. The
+    provider is the one actually in use: ONNX Runtime reports
+    its real provider list (CPUExecutionProvider on this box —
+    go2rtc using the GPU for decode is NOT inference, and is
+    never reported as a GPU provider), NCNN runs on CPU,
+    motion has no provider at all. ``sha_verified`` is True
+    only when a SHA was configured AND the file on disk
+    matches it; an empty configured SHA means "unverified",
+    said plainly, not silently treated as pinned.
+    """
+    cfg = dict(config or {})
+    mode = str(getattr(detector, "mode", "") or "")
+    engine = "motion"
+    if mode == "model":
+        # ONNX vs NCNN is decided by machine architecture at
+        # load (see make_detector); the detector's provider
+        # attribute says which one actually loaded.
+        provider = getattr(detector, "inference_provider", None)
+        if isinstance(provider, str) and provider.startswith("NCNN"):
+            engine = "ncnn"
+        else:
+            engine = "onnx"
+    provider = getattr(detector, "inference_provider", None)
+    if isinstance(provider, (list, tuple)):
+        provider = provider[0] if provider else None
+    model_path = str(cfg.get("model_path") or "").strip()
+    labelmap_path = str(cfg.get("labelmap_path") or "").strip()
+    sha_configured = str(cfg.get("model_sha256") or "").strip()
+    actual_sha = getattr(detector, "model_sha256", None)
+    if engine == "onnx" and model_path and not actual_sha:
+        actual_sha = _sha256_file(model_path)
+    sha_verified = bool(getattr(detector, "sha_verified", False))
+    if engine == "onnx" and sha_configured and actual_sha:
+        sha_verified = actual_sha.lower() == sha_configured.lower()
+    labelmap_sha = getattr(detector, "labelmap_sha256", None)
+    if labelmap_sha is None and labelmap_path:
+        labelmap_sha = _sha256_file(labelmap_path)
+    # Label-map version (v1.12.0): parsed from the file's
+    # ``# version: N`` header (the shipped map is v1); a file
+    # without one has version None — "not recorded", never
+    # invented. The detector carries it when make_detector
+    # loaded the map; otherwise it is re-parsed here.
+    labelmap_version = getattr(detector, "labelmap_version", None)
+    if labelmap_version is None and labelmap_path:
+        try:
+            _names, labelmap_version = load_labelmap_versioned(
+                labelmap_path)
+        except Exception:
+            labelmap_version = None
+    # Model version (v1.12.0): the pinned v1 release — the file
+    # is v1.0.0 only when its SHA matches the pinned download
+    # (app/model_download.py). Anything else has no recorded
+    # version; it is not guessed from the filename.
+    model_version = None
+    try:
+        from model_download import (
+            EXPECTED_SHA256 as _PINNED_SHA,
+            MODEL_VERSION as _PINNED_VERSION)
+        if (actual_sha and _PINNED_SHA
+                and actual_sha.lower() == _PINNED_SHA.lower()):
+            model_version = _PINNED_VERSION
+    except Exception:
+        model_version = None
+    classes = list(getattr(detector, "class_names", ()) or ())
+    if engine == "motion" and not classes:
+        classes = ["motion"]
+    # Upgrade migration (v1.12.0, second review): a model
+    # configured with NO recorded SHA is a legacy config, not
+    # a broken one. It still runs — _verify_model_sha256 only
+    # enforces a SHA that IS configured — but the run ADOPTS
+    # the current file's hash as its working reference and
+    # says so (sha_adopted), so the upgrade never silently
+    # degrades a valid model to motion fallback. The owner
+    # pins the adopted hash in the add-on options to lock it.
+    sha_adopted = bool(model_path and not sha_configured
+                       and actual_sha)
+    # The fallback reason travels on the detector itself
+    # (make_detector sets .model_error on the motion fallback),
+    # so a fresh provenance call still records why the model
+    # is not running — an explicit argument still wins.
+    if model_error is None:
+        model_error = getattr(detector, "model_error", None)
+    return {
+        "engine": engine,
+        "provider": provider,
+        # True only when a real inference ran at load (the
+        # provider probe) — session creation alone does not
+        # prove the provider executes.
+        "provider_probed": bool(
+            getattr(detector, "provider_probed", False)),
+        "model_path": model_path,
+        "model_version": model_version,
+        "model_sha256": actual_sha,
+        "sha_configured": sha_configured or None,
+        "sha_verified": sha_verified,
+        "sha_adopted": sha_adopted,
+        "labelmap_path": labelmap_path,
+        "labelmap_sha256": labelmap_sha,
+        "labelmap_version": labelmap_version,
+        "class_names_source": getattr(
+            detector, "class_names_source",
+            "labelmap" if labelmap_path else "none"),
+        "classes": classes,
+        # Training dataset revision and validation metrics are
+        # NOT recorded anywhere in this codebase — the review
+        # asked for them where they exist, and they do not, so
+        # they are reported as None ("not recorded") rather
+        # than invented. (The training pipeline lives outside
+        # the add-on; see training/ for the export.)
+        "dataset_revision": None,
+        "validation_metrics": None,
+        "model_error": model_error,
+    }
+
+
 def _verify_model_sha256(model_path: str, expected: str) -> None:
     """Integrity check: if the user recorded a SHA-256 at export time, make
     sure the file on disk is the one that came out of training. Cheap,
@@ -347,19 +554,34 @@ def _verify_model_sha256(model_path: str, expected: str) -> None:
         )
 
 
-def load_labelmap(path: str) -> tuple[str, ...]:
-    """Read a class-names file: ``0 name`` indexed lines, or plain
-    one-name-per-line. Raises DetectorUnavailable on a bad file."""
+def load_labelmap_versioned(path: str) -> tuple[tuple[str, ...], int | None]:
+    """Read a class-names file, plus its version (v1.12.0).
+
+    ``0 name`` indexed lines, or plain one-name-per-line.
+    A ``# version: N`` header line is the label-map version
+    the provenance records (the shipped map is v1 — see
+    app/model_download.py); a file without one has version
+    None ("not recorded"), never an invented number. Raises
+    DetectorUnavailable on a bad file.
+    """
     import os
 
     if not os.path.isfile(path):
         raise DetectorUnavailable(f"class-names file not found: {path}")
+    version: int | None = None
     indexed: dict[int, str] = {}
     plain: list[str] = []
     with open(path, encoding="utf-8") as fh:
         for line in fh:
             s = line.strip()
-            if not s or s.startswith("#"):
+            if not s:
+                continue
+            if s.startswith("#"):
+                if s.lower().startswith("# version:"):
+                    try:
+                        version = int(s.split(":", 1)[1].strip())
+                    except ValueError:
+                        version = None
                 continue
             parts = s.split(None, 1)
             if parts[0].isdigit() and len(parts) == 2:
@@ -371,10 +593,43 @@ def load_labelmap(path: str) -> tuple[str, ...]:
     if indexed:
         if sorted(indexed) != list(range(len(indexed))):
             raise DetectorUnavailable(f"{path}: indices must be 0..N-1")
-        return tuple(indexed[i] for i in range(len(indexed)))
+        return tuple(indexed[i] for i in range(len(indexed))), version
     if plain:
-        return tuple(plain)
+        return tuple(plain), version
     raise DetectorUnavailable(f"{path}: no class names found")
+
+
+def load_labelmap(path: str) -> tuple[str, ...]:
+    """Read a class-names file: ``0 name`` indexed lines, or plain
+    one-name-per-line. Raises DetectorUnavailable on a bad file."""
+    names, _version = load_labelmap_versioned(path)
+    return names
+
+
+def cpu_features(cpuinfo_path: str = "/proc/cpuinfo") -> dict:
+    """CPU SIMD flags from /proc/cpuinfo (v1.12.0).
+
+    Felisha's Core 2 Duo E7500 has no AVX/AVX2 — the legacy-CPU
+    runtime (requirements-legacy-cpu.txt, picked by the
+    Dockerfile when the build host lacks AVX2) is what runs
+    inference there. This only REPORTS the flags, for
+    diagnostics: it never gates the import — onnxruntime is
+    imported by make_detector regardless, and a missing wheel
+    is the ordinary motion fallback. Unknown/unreadable
+    cpuinfo reports both False, never guessed.
+    """
+    flags: set[str] = set()
+    try:
+        with open(cpuinfo_path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("flags"):
+                    parts = line.split(":", 1)
+                    if len(parts) == 2:
+                        flags.update(parts[1].split())
+                    break
+    except OSError:
+        pass
+    return {"avx": "avx" in flags, "avx2": "avx2" in flags}
 
 
 #: Backwards-compat alias (original dragon-only name).
@@ -456,17 +711,24 @@ def make_detector(config: dict):
                 # machine runs the NCNN conversion of the same model.
                 # The .onnx file itself is never touched on this path.
                 class_names = ()
+                labelmap_version = None
                 labelmap_path = (config.get("labelmap_path") or "").strip()
                 if labelmap_path:
-                    class_names = load_labelmap(labelmap_path)
-                return _make_ncnn_detector(config, class_names), "model"
+                    class_names, labelmap_version = (
+                        load_labelmap_versioned(labelmap_path))
+                det = _make_ncnn_detector(config, class_names)
+                det.labelmap_version = labelmap_version
+                det.provenance = model_provenance(det, config)
+                return det, "model"
             _verify_model_sha256(
                 model_path, (config.get("model_sha256") or "").strip()
             )
             class_names: tuple[str, ...] = ()
+            labelmap_version = None
             labelmap_path = (config.get("labelmap_path") or "").strip()
             if labelmap_path:
-                class_names = load_labelmap(labelmap_path)
+                class_names, labelmap_version = (
+                    load_labelmap_versioned(labelmap_path))
             det = OnnxDetector(
                 model_path,
                 confidence_threshold=min(
@@ -474,13 +736,26 @@ def make_detector(config: dict):
                     float(config.get("confidence_threshold", 0.45)),
                 ),
                 class_names=class_names,
+                expected_sha256=(
+                    config.get("model_sha256") or "").strip(),
             )
+            det.labelmap_version = labelmap_version
+            det.provenance = model_provenance(det, config)
             return det, "model"
         except DetectorUnavailable as exc:
             log.warning("model detector unavailable (%s); using motion", exc)
+            model_error = str(exc)
+    else:
+        model_error = None
     motion = MotionDetector(
         threshold=int(config.get("motion_threshold", 25)),
         min_blob_area=int(config.get("min_blob_area", 120)),
     )
     mode = "motion (model unavailable)" if model_path else "motion"
+    # The fallback reason is recorded on the detector itself
+    # (and in its provenance) — a SHA mismatch or an unloadable
+    # model is a fact about this run, not a silent downgrade.
+    motion.model_error = model_error
+    motion.provenance = model_provenance(
+        motion, config, model_error=model_error)
     return motion, mode

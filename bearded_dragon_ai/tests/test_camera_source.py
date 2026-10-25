@@ -1,16 +1,18 @@
-"""RTSP stream only (v1.11.0): Frigate and the Home Assistant
-camera paths are both gone.
+"""Explicit source choice (v1.12.0): RTSP by default, the Home
+Assistant camera chain restored for HA mode only.
 
-The owner's feed works on the camera's RTSP stream URL only —
-one shared ffmpeg session (app/rtsp_source.py) delivers
-detection frames, the panel live view, and the audio. There is
-no other source anywhere: no held-open Home Assistant MJPEG
-stream, no camera_proxy snapshots, no silent fallback. An RTSP
-failure is a camera failure (reported + backoff retry); a blank
-URL means no source at all and detection waits. The removed
-options (camera_source, frigate_url, frigate_camera) stay gone
-from the schema, the defaults and the settings form (40 options
-now: 38 + audio_enabled + audio_threshold).
+The owner's feed works on the camera's RTSP stream URL by
+default — one shared ffmpeg session (app/rtsp_source.py)
+delivers detection frames, the panel live view, and the audio.
+The Home Assistant chain (one held-open MJPEG stream +
+camera_proxy snapshots, app/hastream.py + app/ha_api.py) is
+back for home_assistant_camera mode only, gated behind
+source_mode — never in RTSP mode, never a silent fallback.
+An RTSP failure is a camera failure (reported + backoff
+retry); a blank URL means no source at all and detection
+waits. The removed options (camera_source, frigate_url,
+frigate_camera) stay gone from the schema, the defaults and
+the settings form (41 options now: 40 + source_mode).
 
 Everything runs on fakes — no network, no real camera.
 """
@@ -220,19 +222,26 @@ class TestNoFrigateModule(unittest.TestCase):
                            "test_frigate_connection"):
                 self.assertFalse(hasattr(worker, method), method)
 
-    def test_worker_has_no_ha_camera_chain(self):
-        # RTSP-only (v1.11.0): no snapshot/stream chain, no
-        # shared HA stream object, no frame-path fallback.
+    def test_worker_has_ha_chain_gated_to_ha_mode(self):
+        # v1.12.0: the HA chain is BACK — but only for
+        # home_assistant_camera mode. The Worker carries the
+        # chain methods and the shared-stream attribute, while
+        # this RTSP-mode worker has no HA stream built and
+        # its RTSP source is the only frame source. The real
+        # client has the snapshot/stream methods again.
+        from ha_api import HomeAssistantAPI
+
         with tempfile.TemporaryDirectory() as tmp:
             worker, _client, ha = make_worker(tmp)
-            for attr in ("stream", "_detection_stream_held"):
-                self.assertFalse(hasattr(worker, attr), attr)
             for method in ("_fetch_frame_from_ha",
-                           "_release_detection_stream",
-                           "make_live_source"):
-                self.assertFalse(hasattr(worker, method), method)
-            self.assertFalse(hasattr(ha, "fetch_snapshot"))
-            self.assertFalse(hasattr(ha, "open_camera_stream"))
+                           "_release_detection_stream"):
+                self.assertTrue(hasattr(worker, method), method)
+            self.assertTrue(hasattr(worker, "ha_stream"))
+            self.assertIsNone(worker.ha_stream)
+            self.assertIsNotNone(worker.rtsp_source)
+            self.assertTrue(hasattr(HomeAssistantAPI, "fetch_snapshot"))
+            self.assertTrue(
+                hasattr(HomeAssistantAPI, "open_camera_stream"))
 
 
 class TestCameraConfig(unittest.TestCase):
@@ -240,9 +249,9 @@ class TestCameraConfig(unittest.TestCase):
         for key in ("camera_source", "frigate_url", "frigate_camera"):
             self.assertNotIn(key, DEFAULTS)
             self.assertNotIn(key, OPTION_KINDS)
-        self.assertEqual(len(OPTION_KINDS), 40)
+        self.assertEqual(len(OPTION_KINDS), 41)
         fields = {f["key"]: f for f in settings_fields()}
-        self.assertEqual(len(fields), 40)
+        self.assertEqual(len(fields), 41)
         self.assertNotIn("camera_source", fields)
 
     def test_stale_frigate_keys_are_dropped_not_honoured(self):
@@ -439,7 +448,10 @@ class TestPanelCamera(unittest.TestCase):
         self.assertNotIn("frigate", _PAGE_HTML.lower())
         self.assertNotIn("Frigate", _PAGE_HTML)
         self.assertIn("RTSP stream", _PAGE_HTML)
-        self.assertNotIn("Home Assistant camera", _PAGE_HTML)
+        # v1.12.0: "Home Assistant camera" is now a named
+        # source-mode choice in the panel (the other mode) —
+        # Frigate is still gone everywhere.
+        self.assertIn("Home Assistant camera", _PAGE_HTML)
         self.assertNotIn("frigaterediscover", _PAGE_HTML)
 
     def test_diagnostics_report_has_no_frigate(self):

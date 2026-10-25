@@ -751,6 +751,11 @@ def form_values(fields, **overrides):
             values[field["key"]] = "crash, camera_offline"
         elif kind == "log_level":
             values[field["key"]] = "info"
+        elif kind == "source_mode":
+            # v1.12.0: the inference-source choice — a plausible
+            # submit is a real mode, never the "x" every other
+            # str field gets (validate_config rightly refuses it).
+            values[field["key"]] = "direct_rtsp"
         elif kind == "password":
             values[field["key"]] = ""
         elif field["key"] in ("quiet_hours_start", "quiet_hours_end"):
@@ -895,8 +900,9 @@ class TestPanelSettingsForm(PanelStateCase):
     # from, so pinning it pins the rendered form.
     EXPECTED_GROUPS = [
         ("Camera & scanning",
-         ["camera_entity", "scan_interval", "analysis_width",
-          "live_stream_url", "audio_enabled", "audio_threshold"]),
+         ["source_mode", "camera_entity", "scan_interval",
+          "analysis_width", "live_stream_url", "audio_enabled",
+          "audio_threshold"]),
         ("Snapshots & storage",
          ["snapshot_on_event", "max_snapshots",
           "retention_days_observations", "retention_days_summaries",
@@ -1034,16 +1040,18 @@ class TestPanelSettingsForm(PanelStateCase):
         # v1.11.0 (RTSP-only) live_stream_url is BACK in the
         # Camera & scanning menu: it is the only source for
         # picture and detection, so it is editable again.
-        # Since v1.10.4 (the owner's screenshot ruling) the
+        # v1.12.0 adds source_mode at the head of that menu
+        # (the explicit inference-source choice). Since
+        # v1.10.4 (the owner's screenshot ruling) the
         # Detection, Zones & behaviour and AI model menus are
         # the same: their 12 keys still live in the add-on
         # options and the detector keeps using them, but they
         # are not editable in the panel — the menus are gone,
         # the values survive every save. The menus therefore
-        # group 22 keys.
-        self.assertEqual(len(OPTION_KINDS), 40)
-        self.assertEqual(len(flat), 22)
-        self.assertEqual(len(set(flat)), 22, "a key is rendered twice")
+        # group 23 keys.
+        self.assertEqual(len(OPTION_KINDS), 41)
+        self.assertEqual(len(flat), 23)
+        self.assertEqual(len(set(flat)), 23, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
@@ -1382,7 +1390,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 40)
+        self.assertEqual(len(fields), 41)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -2160,7 +2168,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 40)
+        self.assertEqual(len(OPTION_KINDS), 41)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",
@@ -3407,7 +3415,9 @@ class TestPanelModelDownload(PanelStateCase):
 
     BODY = b"\xff\xd8fake-onnx-model-bytes"
     MODEL_NAME = "bearded_dragon.onnx"
-    LABELMAP = "0 bearded_dragon\n1 heating_lamp\n"
+    LABELMAP = ("# version: 1\n"
+                "# label map for bearded_dragon.onnx v1.0.0\n"
+                "0 bearded_dragon\n1 heating_lamp\n")
 
     def setUp(self):
         super().setUp()

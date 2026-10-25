@@ -1,19 +1,23 @@
 """Bearded Dragon Detector add-on worker — headless, outbound-only.
 
 Loop (every ``scan_interval`` seconds):
-  1. Get one JPEG frame from the shared RTSP source
+  1. Get one JPEG frame from the ONE chosen inference source
+     (v1.12.0, explicit choice — ``source_mode`` in Settings):
+     "direct_rtsp" (the default) reads the shared RTSP source
      (app/rtsp_source.py): ONE ffmpeg session on the camera's
      RTSP stream (``live_stream_url``) delivers detection
-     frames, the panel live view, and the audio. There is no
-     Home Assistant camera_proxy / MJPEG fallback any more
-     (v1.11.0, RTSP-only): a silent fallback would hide a
-     broken stream. When the RTSP source cannot serve a valid
-     frame, the cycle counts as a camera failure (presence is
-     NOT published from a missing frame, and the panel reports
-     the camera status plainly) and the next cycle retries
-     with bounded backoff (10s -> 20s -> 40s ... capped at
-     60s). A blank live_stream_url means no source at all —
-     detection waits and the panel says so.
+     frames, the panel live view, and the audio. "home_assistant_camera"
+     reads the Home Assistant camera chain (app/hastream.py +
+     camera_proxy): one held-open MJPEG stream, then snapshots,
+     with the v1.10.3 Tapo rules. There is NO silent fallback
+     between sources and no silent auto-pick: when the chosen
+     source cannot serve a valid frame, the cycle counts as a
+     camera failure (presence is NOT published from a missing
+     frame, and the panel reports the camera status plainly)
+     and the next cycle retries with bounded backoff (10s ->
+     20s -> 40s ... capped at 60s). A blank live_stream_url in
+     RTSP mode, or no camera chosen yet in HA mode, means no
+     source at all — detection waits and the panel says so.
   2. Run the FULL frame through the detector (user's ONNX model, or the
      motion fallback). No motion gate: a motionless animal still counts.
   3. Publish presence per class via MQTT discovery (binary_sensor +
@@ -69,14 +73,19 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from activity import ActivityTracker  # noqa: E402
-from camera_resolve import CameraResolveError, resolve_camera_entity  # noqa: E402
+from camera_resolve import (  # noqa: E402
+    CameraChoiceRequired,
+    CameraResolveError,
+    resolve_camera_entity,
+)
 from config import ConfigError, load_config  # noqa: E402
-from detector import make_detector  # noqa: E402
+from detector import cpu_features, make_detector, model_provenance  # noqa: E402
 from diagnostics import AlertDedup, in_quiet_hours, run_checks  # noqa: E402
 from handling import HandlingCorrelator  # noqa: E402
 from tracker import SpikeTracker  # noqa: E402
 from ha_api import CameraUnavailable, HAError, HomeAssistantAPI  # noqa: E402
-from rtsp_source import RtspSource  # noqa: E402
+from hastream import HaCameraStream  # noqa: E402
+from rtsp_source import RtspSource, rtsp_host  # noqa: E402
 from model_download import ModelDownloader  # noqa: E402
 from mqtt_pub import MqttError, MqttPublisher, resolve_mqtt_settings  # noqa: E402
 from selfconfig import SelfConfigWriter, UpdateChecker, settings_fields  # noqa: E402
@@ -196,12 +205,22 @@ def _frame_array(jpeg_bytes: bytes, analysis_width: int):
     return np.asarray(img)
 
 
+# Worker default for ha_stream (v1.12.0): omitted means "build
+# the shared HA stream for the configured entity" (the
+# production path — main() omits it); an explicitly passed
+# None means "no stream — snapshots only". The two must stay
+# distinct: a caller that wants the snapshot path must be
+# able to say so without the Worker building a real stream
+# whose opener fails and blocks the first cycle as stale.
+_AUTO_HA_STREAM = object()
+
+
 class Worker:
     """One poll cycle, factored for testability (run_once)."""
 
     def __init__(self, config: dict, ha, detector, publisher, collector,
                  tracker=None, panel=None, rtsp_source=None,
-                 correlator=None):
+                 ha_stream=_AUTO_HA_STREAM, correlator=None):
         self.config = config
         self.ha = ha
         self.detector = detector
@@ -209,26 +228,61 @@ class Worker:
         self.collector = collector
         self.tracker = tracker
         self.panel = panel
-        # RTSP-only (v1.11.0): the ONLY frame source is the
-        # shared RTSP source (one ffmpeg session on
+        # Inference source (v1.12.0, explicit choice): exactly
+        # ONE source runs, chosen by source_mode — never both,
+        # never a silent fallback. "direct_rtsp" (the default)
+        # uses the shared RTSP source (one ffmpeg session on
         # live_stream_url, delivering frames, the panel live
-        # view, and the audio). The panel reads its live view
-        # from this same object; detection never opens a
-        # second session. When rtsp_source is None and a URL
-        # is configured, the Worker builds + starts its own
-        # source; a blank URL means no source at all, and
-        # _fetch_frame raises until one is configured.
-        # Tests inject a fake source here.
-        if rtsp_source is not None:
-            self.rtsp_source = rtsp_source
-        elif str(config.get("live_stream_url", "")).strip():
-            self.rtsp_source = RtspSource(
-                str(config["live_stream_url"]).strip(),
-                threshold=float(config.get("audio_threshold", 0.08)),
-                audio_enabled=bool(config.get("audio_enabled", False)))
-            self.rtsp_source.start()
+        # view, and the audio); the HA chain is never built.
+        # "home_assistant_camera" uses the held-open HA MJPEG
+        # stream + camera_proxy snapshots (self.ha_stream);
+        # no RTSP source is ever built or started. Tests inject
+        # a fake source/stream here.
+        self.source_mode = str(config.get(
+            "source_mode", "direct_rtsp") or "direct_rtsp")
+        self._camera_choice_required = bool(
+            config.get("camera_choice_required", False))
+        self._camera_candidates: list[str] = list(
+            config.get("camera_candidates") or [])
+        self._camera_choice_reason: str | None = (
+            config.get("camera_choice_reason") or None)
+        self.rtsp_source = None
+        self.ha_stream = None
+        if self.source_mode in ("home_assistant_camera",
+                                "home_assistant_auto"):
+            if ha_stream is _AUTO_HA_STREAM:
+                # Production path (main() omits ha_stream): build
+                # the shared HA stream for the configured entity.
+                # An explicitly passed None means "no stream —
+                # snapshots only" (tests, and any caller that
+                # wants the snapshot path without a stream).
+                if str(config.get("camera_entity", "")).strip() \
+                        and str(config.get("camera_entity")).strip() \
+                        != "auto":
+                    # The shared HA stream for detection + the
+                    # panel live view (one session, held while it
+                    # delivers frames). Construction never opens
+                    # anything — the panel/worker acquire it.
+                    opener = getattr(ha, "open_camera_stream", None)
+                    if opener is not None:
+                        self.ha_stream = HaCameraStream(
+                            str(config["camera_entity"]).strip(), opener)
+            elif ha_stream is not None:
+                self.ha_stream = ha_stream
         else:
-            self.rtsp_source = None
+            self.source_mode = "direct_rtsp"
+            if rtsp_source is not None:
+                self.rtsp_source = rtsp_source
+            elif str(config.get("live_stream_url", "")).strip():
+                self.rtsp_source = RtspSource(
+                    str(config["live_stream_url"]).strip(),
+                    threshold=float(config.get("audio_threshold", 0.08)),
+                    audio_enabled=bool(config.get("audio_enabled", False)))
+                self.rtsp_source.start()
+        # Detection's hold on the shared HA stream: True while
+        # detection has acquired it. The panel's live view
+        # holds its own acquires on the same object.
+        self._detection_stream_held = False
         # Audio / handling (v1.11.0): loudness spikes from the
         # RTSP source's audio track, correlated with Spike's
         # presence changes (app/handling.py). Tests inject a
@@ -309,23 +363,57 @@ class Worker:
         self._inference_reused: int = 0
         self._inference_runs: int = 0
         self._last_detection_at: str | None = None
-    def camera_status(self) -> str:
-        """The RTSP stream connection status, in the panel's words.
+    def source_label(self) -> str:
+        """The active source, in the panel's words — which feed
+        detection reads from, and which camera/URL it is.
 
-        Exactly one of: "Connecting to RTSP stream"
-        (no frame has arrived yet), "Connected — receiving
-        frames" (a frame arrived and none has failed since),
-        "RTSP stream unavailable — retrying" (frames
-        keep failing). Computed from the health fields
-        (_had_frame, _consec_failures, _last_camera_error),
-        never from a guess.
+        RTSP: host only, NEVER the full URL (it holds
+        credentials). HA: the entity id, or "no camera chosen
+        yet" while the owner still has to pick one — in auto
+        mode the label says the camera is auto-detected.
         """
+        if self.source_mode in ("home_assistant_camera",
+                                "home_assistant_auto"):
+            if self.entity:
+                return f"Home Assistant camera {self.entity}"
+            if self.source_mode == "home_assistant_auto":
+                return ("Home Assistant camera (auto-detect — "
+                        "no camera chosen yet)")
+            return "Home Assistant camera (no camera chosen yet)"
+        host = rtsp_host(str(self.config.get("live_stream_url", "")))
+        if host:
+            return f"RTSP stream (host {host})"
+        return "RTSP stream (no URL set)"
+
+    def camera_status(self) -> str:
+        """The chosen source's connection status, in the panel's words.
+
+        RTSP: "Connecting to RTSP stream" (no frame yet),
+        "Connected — receiving frames", "RTSP stream unavailable
+        — retrying". HA: the same three states with "Home
+        Assistant camera" in place of the stream — plus
+        "Waiting for a camera choice" while no camera has been
+        chosen yet. Computed from the health fields (_had_frame,
+        _consec_failures, _last_camera_error), never from a guess.
+        """
+        if self.source_mode in ("home_assistant_camera",
+                                "home_assistant_auto") \
+                and not self.entity:
+            return "Waiting for a camera choice"
+        if self.source_mode in ("home_assistant_camera",
+                                "home_assistant_auto"):
+            connecting = "Connecting to Home Assistant camera"
+            unavailable = ("Home Assistant camera unavailable "
+                           "— retrying")
+        else:
+            connecting = "Connecting to RTSP stream"
+            unavailable = "RTSP stream unavailable — retrying"
         if not self._had_frame and self._consec_failures == 0 \
                 and self._last_camera_error is None:
-            return "Connecting to RTSP stream"
+            return connecting
         if self._had_frame and self._consec_failures == 0:
             return "Connected — receiving frames"
-        return "RTSP stream unavailable — retrying"
+        return unavailable
 
     def _panel_state(self) -> dict:
         """The camera + audio outcome, for panel.update() calls."""
@@ -349,6 +437,20 @@ class Worker:
             "last_frame_at": self._last_frame_at,
             "frame_failures": self._consec_failures,
             "last_error": self._last_camera_error,
+            # Inference source (v1.12.0): which feed detection
+            # reads from, and which camera/URL it is — the
+            # panel, the full report and the diagnostics all
+            # read these, never a guess.
+            "source_mode": self.source_mode,
+            "source_label": self.source_label(),
+            "camera_choice_required": self._camera_choice_required,
+            "camera_candidates": list(self._camera_candidates),
+            "camera_choice_reason": self._camera_choice_reason,
+            # Model provenance (v1.12.0): engine, real provider,
+            # SHA + verification, label map, classes.
+            "model_provenance": (
+                getattr(self.detector, "provenance", None)
+                or model_provenance(self.detector, self.config)),
             "audio_enabled": bool(self.config.get("audio_enabled")),
             "audio_status": audio_status,
             "audio_last_rms": audio_last_rms,
@@ -390,14 +492,19 @@ class Worker:
         self._last_source = status
 
     def test_camera_connection(self) -> dict:
-        """Test the RTSP stream (panel button).
+        """Test the chosen inference source (panel button).
 
-        No new connection is opened: it reports what the
-        shared RTSP source is doing right now — delivering
-        frames, still connecting, or failed with its plain
-        reason. Returns {"ok": bool, "detail": str,
-        "cameras": [...]}.
+        RTSP: no new connection is opened — it reports what the
+        shared RTSP source is doing right now. HA: one
+        camera_proxy snapshot for the configured entity — does
+        it answer, and does it return a JPEG? A 404 is reported
+        plainly as "camera not found in Home Assistant". No
+        adoption, no source switch — the worker only reports.
+        Returns {"ok": bool, "detail": str, "cameras": [...]}.
         """
+        if self.source_mode in ("home_assistant_camera",
+                                "home_assistant_auto"):
+            return self._test_ha_camera_connection()
         source = self.rtsp_source
         if source is None:
             return {"ok": False,
@@ -417,6 +524,43 @@ class Worker:
         return {"ok": False,
                 "detail": "RTSP stream is not delivering frames: "
                           f"{detail}",
+                "cameras": [self.entity]}
+
+    def _test_ha_camera_connection(self) -> dict:
+        """One snapshot test for the HA camera (see above)."""
+        if not self.entity:
+            return {"ok": False,
+                    "detail": "No camera chosen yet — pick one in "
+                              "the panel (Camera choice) or type its "
+                              "entity id in Settings (Camera & "
+                              "scanning) first.",
+                    "cameras": list(self._camera_candidates)}
+        fetch_snapshot = getattr(self.ha, "fetch_snapshot", None)
+        if fetch_snapshot is None:
+            return {"ok": False,
+                    "detail": "Home Assistant camera fetch is not "
+                              "available in this run.",
+                    "cameras": [self.entity]}
+        try:
+            jpeg = fetch_snapshot(self.entity)
+        except CameraUnavailable as exc:
+            return {"ok": False,
+                    "detail": f"camera not found in Home Assistant: "
+                              f"{self.entity} — {exc}",
+                    "cameras": [self.entity]}
+        except Exception as exc:
+            return {"ok": False,
+                    "detail": f"Home Assistant camera {self.entity} "
+                              f"did not return a frame: {exc}",
+                    "cameras": [self.entity]}
+        if len(jpeg) < 100 or not jpeg.startswith(b"\xff\xd8"):
+            return {"ok": False,
+                    "detail": f"Home Assistant camera {self.entity} "
+                              "did not return a JPEG image.",
+                    "cameras": [self.entity]}
+        return {"ok": True,
+                "detail": f"Home Assistant camera {self.entity} "
+                          "answered and returned a JPEG image.",
                 "cameras": [self.entity]}
 
     def diagnostics_state(self) -> dict:
@@ -443,9 +587,9 @@ class Worker:
                 sha_matches = None
         return {
             # Which path the last good frame actually came
-            # from ("rtsp", None before the first good
-            # frame), and the stream's plain-words
-            # connection status.
+            # from ("rtsp" / "stream" / "snapshot", None before
+            # the first good frame), and the chosen source's
+            # plain-words connection status.
             "camera_status": self.camera_status(),
             "frame_source": self._last_frame_source,
             "frame_at": (self._last_frame_at
@@ -462,6 +606,17 @@ class Worker:
             "storage_path": "/share",
             "activity_enabled": bool(self.config.get("activity_enabled")),
             "activity_db_ok": self.tracker is not None,
+            # Inference source (v1.12.0): what diagnostics
+            # (app/diagnostics.py) names as the active source.
+            "source_mode": self.source_mode,
+            "source_label": self.source_label(),
+            "camera_choice_required": self._camera_choice_required,
+            # Model provenance (v1.12.0): engine, real provider,
+            # SHA + verification, label map, classes — recorded
+            # at load by app/detector.py, never guessed.
+            "model_provenance": (
+                getattr(self.detector, "provenance", None)
+                or model_provenance(self.detector, self.config)),
             # Audio / handling (v1.11.0): what the audio
             # check (app/diagnostics.py) reads.
             "audio_enabled": bool(self.config.get("audio_enabled")),
@@ -481,6 +636,15 @@ class Worker:
                 bool(getattr(self.rtsp_source, "vaapi_fallback",
                              False))
                 if self.rtsp_source is not None else False),
+            # RTSP reconnects (v1.12.0): how many times the
+            # shared source respawned ffmpeg this run.
+            "rtsp_reconnects": (
+                int(getattr(self.rtsp_source, "reconnects", 0))
+                if self.rtsp_source is not None else 0),
+            # CPU SIMD (v1.12.0): Felisha's E7500 has no AVX2,
+            # so the legacy-CPU runtime is what runs inference
+            # there — reported here so the owner can see it.
+            "cpu_avx2": cpu_features()["avx2"],
         }
 
     def run_diagnostics(self) -> dict:
@@ -491,24 +655,173 @@ class Worker:
                 "summary": diagnostics_summary(checks),
                 "at": datetime.now().astimezone().isoformat()}
 
-    def _fetch_frame(self):
-        """One frame from the shared RTSP source.
+    def _release_detection_stream(self) -> None:
+        """Release detection's hold on the shared HA stream.
 
-        The ONLY detection source (v1.11.0, RTSP-only): the
-        latest JPEG from the one ffmpeg session on
-        ``live_stream_url`` (app/rtsp_source.py). A successful
-        fetch records the frame time and marks that a frame
-        has arrived. Raises HAError when the source cannot
-        serve a frame — the cycle then counts as a camera
-        failure and detection publishes nothing, instead of
-        pretending a frame was processed. A blank URL means
-        no source at all: detection waits, and the panel
-        says so in plain words.
-        Returns (jpeg_bytes, "rtsp", entity_id).
+        Frees the Tapo stream slot the moment the stream
+        fails. A no-op when detection holds nothing. The
+        panel's live view holds its own acquires on the same
+        stream object, so releasing detection's hold never
+        stops a viewer. HA mode only.
+        """
+        if not self._detection_stream_held:
+            return
+        self._detection_stream_held = False
+        if self.ha_stream is None:
+            return
+        try:
+            self.ha_stream.release()
+        except Exception:
+            log.debug("releasing detection stream hold failed",
+                      exc_info=True)
+
+    def _fetch_frame_from_ha(self):
+        """One frame from the Home Assistant camera — HA mode only:
+
+        (1) the ONE held-open MJPEG stream (HaCameraStream) —
+        acquired once and held while it delivers frames, so
+        the camera pays one stream slot, not one per cycle; a
+        failed stream releases the hold and falls through; a
+        merely stale stream takes NO snapshot while its
+        session is held (v1.10.3 — snapshotting while
+        streaming is what saturates the camera's 2-stream
+        limit);
+        (2) camera_proxy snapshots — the configured entity
+        only on a 5xx (the camera is full; the other cameras
+        would hit the same full camera), the other cameras
+        Home Assistant knows about only when the configured
+        one is missing (404). No retry into saturation.
+        Returns (jpeg_bytes, "stream"|"snapshot", entity_id).
+        Raises HAError when every path failed — the message
+        names what was tried, so the panel can say so instead
+        of guessing. A 404 on the configured entity is
+        reported plainly as "camera not found in Home
+        Assistant" (v1.12.0).
+        """
+        if not self.entity:
+            if self._camera_choice_required and self._camera_candidates:
+                raise HAError(
+                    "no camera chosen yet — more than one camera "
+                    "was found in Home Assistant ("
+                    + ", ".join(self._camera_candidates)
+                    + "). Pick one in the panel (Camera choice); "
+                    "detection is waiting")
+            raise HAError(
+                "no camera entity configured — type the camera "
+                "entity id in Settings (Camera & scanning), or "
+                "set it to 'auto'; detection is waiting")
+        stream = self.ha_stream
+        if stream is not None:
+            if not self._detection_stream_held:
+                try:
+                    acquired = stream.acquire()
+                except Exception:
+                    acquired = False
+                if acquired:
+                    self._detection_stream_held = True
+            if self._detection_stream_held:
+                try:
+                    frame, _seq = stream.latest()
+                    stream_ok = stream.ok()
+                except Exception:
+                    frame, stream_ok = None, False
+                if frame is not None and stream_ok:
+                    self._last_frame_source = "stream"
+                    return frame, "stream", self.entity
+                # Held but no fresh frame: a failed stream
+                # releases the hold (it cools down and can be
+                # re-acquired later); a merely stale one keeps
+                # its hold and may recover on its own.
+                try:
+                    failed = stream.failed()
+                except Exception:
+                    failed = False
+                if failed:
+                    self._release_detection_stream()
+                else:
+                    # v1.10.3: the stream session is still held
+                    # (stale, not dead). Snapshotting now would
+                    # open a second session on the same Tapo
+                    # sub-stream while the stream session is
+                    # alive — the pattern that saturates the
+                    # camera's 2-stream limit. No snapshot this
+                    # cycle: the stream may recover on its own,
+                    # and the stall detector marks it failed
+                    # soon enough for snapshots to take over.
+                    raise HAError(
+                        "Home Assistant camera stream is stale "
+                        "(no fresh frame) and no snapshot was "
+                        "taken while the stream session is held")
+        # Snapshots — only reached when NO stream session is
+        # held (a held stale stream raised above instead of
+        # snapshotting). The fetch function is looked up, not
+        # assumed: a Home Assistant client without one cannot
+        # serve snapshots, and that is a plain error, never a
+        # crash in the scan cycle.
+        fetch_snapshot = getattr(self.ha, "fetch_snapshot", None)
+        if fetch_snapshot is None:
+            raise HAError(
+                "Home Assistant camera fetch is not available "
+                "in this run — no snapshot path to fall back to")
+        # v1.10.3: a 5xx means the camera is saturated, so only
+        # the configured entity is tried — the other cameras
+        # would hit the same full camera with more sessions.
+        # Only a 404 (that entity is gone) earns a try of the
+        # other cameras Home Assistant knows about.
+        try:
+            jpeg = fetch_snapshot(self.entity)
+        except CameraUnavailable as exc:
+            last_error: Exception | None = exc
+            try:
+                others = [c for c in
+                          (self.ha.list_camera_entities() or [])
+                          if c != self.entity]
+            except Exception:
+                others = []
+            for entity in sorted(others):
+                try:
+                    jpeg = fetch_snapshot(entity)
+                except CameraUnavailable as exc2:
+                    last_error = exc2
+                    continue
+                except HAError:
+                    # Another camera failing any other way is
+                    # saturation again, not a missing entity.
+                    raise
+                self._last_frame_source = "snapshot"
+                return jpeg, "snapshot", entity
+            raise HAError(
+                "camera not found in Home Assistant: "
+                + (f"{self.entity} (and {len(others)} other "
+                   f"camera(s))" if others else self.entity)
+                + " could not serve a frame"
+                + (f": {last_error}" if last_error is not None else ""))
+        self._last_frame_source = "snapshot"
+        return jpeg, "snapshot", self.entity
+
+    def _fetch_frame(self):
+        """One frame from the ONE chosen inference source.
+
+        Dispatches on source_mode (v1.12.0) — there is no
+        silent fallback between sources: direct_rtsp reads
+        the shared RTSP source only, home_assistant_camera
+        reads the HA chain only (_fetch_frame_from_ha). A
+        successful fetch records the frame time and marks
+        that a frame has arrived. Raises HAError when the
+        chosen source cannot serve a frame — the cycle then
+        counts as a camera failure and detection publishes
+        nothing, instead of pretending a frame was processed.
+        Returns (jpeg_bytes, "rtsp"|"stream"|"snapshot", entity_id).
         Single-threaded by construction: run_once is the
         only caller and the worker loop is sequential, so
         frame requests can never overlap.
         """
+        if self.source_mode in ("home_assistant_camera",
+                                "home_assistant_auto"):
+            jpeg, source, entity = self._fetch_frame_from_ha()
+            self._had_frame = True
+            self._last_frame_at = datetime.now().astimezone().isoformat()
+            return jpeg, source, entity
         source = self.rtsp_source
         if source is None:
             raise HAError(
@@ -533,13 +846,21 @@ class Worker:
         return jpeg, "rtsp", self.entity
 
     def stop_sources(self) -> None:
-        """Stop the shared RTSP source (shutdown)."""
+        """Stop the active frame source (shutdown): the shared
+        RTSP source in RTSP mode, the shared HA stream in HA
+        mode. The source that never ran is never touched."""
         source = self.rtsp_source
         if source is not None:
             try:
                 source.stop()
             except Exception:
                 log.debug("stopping RTSP source failed", exc_info=True)
+        stream = self.ha_stream
+        if stream is not None:
+            try:
+                stream.stop()
+            except Exception:
+                log.debug("stopping HA stream failed", exc_info=True)
 
     def cycle_interval(self) -> float:
         """Seconds to wait between scan cycles.
@@ -589,13 +910,19 @@ class Worker:
             if self._consec_failures >= self.offline_threshold and \
                     not self._offline_bout_open:
                 self._offline_bout_open = True
+                _who = self.entity or self.source_label()
+                _from = ("from the RTSP stream" if self.source_mode
+                         == "direct_rtsp" else "from Home Assistant")
+                _until = ("until the stream answers" if self.source_mode
+                          == "direct_rtsp"
+                          else "until the camera answers")
                 self._notify_camera_event(
                     "camera_offline",
                     "Bearded Dragon Detector: camera offline",
-                    f"Camera {self.entity} could not be fetched "
-                    f"from the RTSP stream "
+                    f"Camera {_who} could not be fetched "
+                    f"{_from} "
                     f"{self._consec_failures} times in a row. "
-                    f"Detection is paused until the stream answers "
+                    f"Detection is paused {_until} "
                     f"again — presence has not changed, a failed "
                     f"camera is not an absent animal.")
             # Audio still listens while the camera is down: a
@@ -635,10 +962,11 @@ class Worker:
         # frozen-frame (stale image) detection.
         if self._offline_bout_open:
             self._offline_bout_open = False
+            _who = self.entity or self.source_label()
             self._notify_camera_event(
                 "camera_recovered",
                 "Bearded Dragon Detector: camera recovered",
-                f"Camera {self.entity} is fetching frames again "
+                f"Camera {_who} is fetching frames again "
                 f"after {self._consec_failures} failed attempt(s).")
         self._consec_failures = 0
         self._last_fetch_ok = True
@@ -817,7 +1145,12 @@ class Worker:
         Snapshots land in snapshot_dir (default
         /share/animal_detector/snapshots) named by time and the classes
         whose presence changed, e.g. 20261024_113052_bearded_dragon.jpg.
-        Best-effort: a failed save never breaks the scan cycle.
+        Pruning is BOTH age and count (v1.12.0 — the review found
+        retention_days_snapshots was displayed but never enforced,
+        so old snapshots piled up past the retention window):
+        files older than retention_days_snapshots are deleted,
+        then the newest max_snapshots are kept. Best-effort: a
+        failed save never breaks the scan cycle.
         """
         try:
             os.makedirs(self.snapshot_dir, exist_ok=True)
@@ -826,22 +1159,44 @@ class Worker:
             path = os.path.join(self.snapshot_dir, name)
             with open(path, "wb") as fh:
                 fh.write(jpeg)
-            if self.max_snapshots > 0:
-                files = sorted(
-                    (
-                        os.path.join(self.snapshot_dir, f)
-                        for f in os.listdir(self.snapshot_dir)
-                        if f.endswith(".jpg")
-                    ),
-                    key=os.path.getmtime,
-                )
-                for old in files[: max(0, len(files) - self.max_snapshots)]:
-                    os.unlink(old)
+            self._prune_snapshots()
             log.info("snapshot saved: %s", path)
             return path
         except OSError as exc:
             log.warning("snapshot save failed: %s", exc)
             return None
+
+    def _prune_snapshots(self) -> None:
+        """Delete snapshots older than the retention window, then
+        keep only the newest max_snapshots. Age is by file
+        modification time; a file exactly retention_days old
+        is kept, older than that is deleted. Best-effort."""
+        try:
+            files = [
+                os.path.join(self.snapshot_dir, f)
+                for f in os.listdir(self.snapshot_dir)
+                if f.endswith(".jpg")
+            ]
+        except OSError:
+            return
+        retention_days = int(
+            self.config.get("retention_days_snapshots", 7))
+        if retention_days > 0:
+            cutoff = time.time() - retention_days * 86400
+            for old in files:
+                try:
+                    if os.path.getmtime(old) < cutoff:
+                        os.unlink(old)
+                except OSError:
+                    pass
+            files = [f for f in files if os.path.exists(f)]
+        if self.max_snapshots > 0 and len(files) > self.max_snapshots:
+            files.sort(key=os.path.getmtime)
+            for old in files[: len(files) - self.max_snapshots]:
+                try:
+                    os.unlink(old)
+                except OSError:
+                    pass
 
     # -- camera health ---------------------------------------------------
     def _note_failure_today(self) -> None:
@@ -1258,11 +1613,40 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     ha = HomeAssistantAPI()
-    try:
-        config["camera_entity"] = resolve_camera_entity(config, ha)
-    except CameraResolveError as exc:
-        log.error("camera selection: %s", exc)
-        return 2
+    # Inference source (v1.12.0): the camera is resolved ONLY
+    # in the two Home Assistant modes. In direct_rtsp mode (the
+    # default) no Home Assistant lookup happens at all — the
+    # HA entities are gone on the reviewer's box, so asking
+    # would wrongly fail startup; the RTSP feed is the source
+    # and camera_entity is ignored. In home_assistant_camera
+    # mode a blank entity is not auto (it means "no camera
+    # configured"); in home_assistant_auto mode the cameras
+    # are looked up, several raise CameraChoiceRequired (the
+    # owner must pick one in the panel — never silently the
+    # first), and no cameras (or an HA lookup failure) leaves
+    # detection WAITING with the panel saying why, instead of
+    # exiting: the panel is how the owner fixes it.
+    if str(config.get("source_mode", "direct_rtsp")) \
+            in ("home_assistant_camera", "home_assistant_auto"):
+        try:
+            config["camera_entity"] = resolve_camera_entity(config, ha)
+            config["camera_choice_required"] = False
+            config["camera_candidates"] = []
+            config["camera_choice_reason"] = None
+        except CameraChoiceRequired as exc:
+            config["camera_entity"] = ""
+            config["camera_choice_required"] = True
+            config["camera_candidates"] = list(exc.cameras)
+            config["camera_choice_reason"] = (
+                "more than one camera found")
+            log.warning("camera selection: %s", exc)
+        except CameraResolveError as exc:
+            config["camera_entity"] = ""
+            config["camera_choice_required"] = bool(
+                "no camera" in str(exc).lower())
+            config["camera_candidates"] = []
+            config["camera_choice_reason"] = str(exc)
+            log.error("camera selection: %s", exc)
     try:
         report_previous_crashes(config, ha)
         detector, mode = make_detector(config)
@@ -1337,6 +1721,14 @@ def main() -> int:
                 # when either is absent.
                 crash_log_dir=str(config.get(
                     "crash_log_dir", "/share/animal_detector/logs")),
+                # Camera choice (v1.12.0): when HA auto-detect
+                # found several cameras, the panel shows these
+                # candidates and the owner must pick one — the
+                # choice is then saved as camera_entity.
+                camera_candidates=list(
+                    config.get("camera_candidates") or []),
+                camera_choice_reason=config.get(
+                    "camera_choice_reason"),
                 activity_summary=(
                     (lambda: [tracker.today_snapshot(c)
                               for c in classes])
@@ -1349,17 +1741,34 @@ def main() -> int:
                 uncertainty_low=float(
                     config.get("uncertainty_low", 0.20)),
             )
-        # One shared RTSP source for the panel live view AND
-        # detection (v1.11.0, RTSP-only): the Worker builds
-        # + starts it from live_stream_url when one is set,
-        # so the camera pays one stream slot, not one per
-        # consumer. The panel reads its live view from this
-        # same object. A blank URL means no source at all —
+        # One shared live source for the panel live view AND
+        # detection (v1.11.0 RTSP / v1.12.0 HA): the Worker
+        # builds + starts the chosen source, so the camera
+        # pays one stream slot, not one per consumer. The
+        # panel reads its live view from this same object.
+        # RTSP: the shared ffmpeg session; HA: the shared
+        # MJPEG stream. A missing source means no live view —
         # the panel says so and detection waits.
         worker = Worker(config, ha, detector, publisher, collector,
                         tracker=tracker, panel=panel)
-        if panel is not None and worker.rtsp_source is not None:
-            panel.attach_live(worker.rtsp_source)
+        # getattr, not direct access: main() is also exercised
+        # with stand-in workers (mqtt-startup tests) that have
+        # no source attributes — a missing source is "no live
+        # view", never a crash at startup.
+        live_source = getattr(worker, "rtsp_source", None)
+        if live_source is None:
+            live_source = getattr(worker, "ha_stream", None)
+        if panel is not None and live_source is not None:
+            panel.attach_live(live_source)
+        # Camera choice (v1.12.0): the worker's pending
+        # candidates reach the panel even when the panel was
+        # built before the worker (main builds the panel
+        # first), so status() shows them from the first tick.
+        if panel is not None and getattr(
+                worker, "_camera_choice_required", False):
+            panel.set_camera_candidates(
+                list(getattr(worker, "_camera_candidates", [])),
+                reason=getattr(worker, "_camera_choice_reason", None))
         # v1.10.0: the panel's diagnostics / test-connection /
         # history plumbing — the worker owns the facts, the panel
         # only displays them. Tracker attachment is what makes

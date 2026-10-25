@@ -53,8 +53,20 @@ EXPECTED_SHA256 = (
 
 #: The labelmap written beside the model once it verifies —
 #: byte-for-byte examples/profile_01_bearded_dragon/labelmap.txt.
+#: Versioned (v1.12.0): the ``# version: 1`` header is what the
+#: app records as the label-map version in the model provenance
+#: (app/detector.py parses it); the two class names are the
+#: model's expected classes.
 LABELMAP_FILENAME = "bearded_dragon.txt"
-LABELMAP_CONTENT = "0 bearded_dragon\n1 heating_lamp\n"
+LABELMAP_CONTENT = ("# version: 1\n"
+                    "# label map for bearded_dragon.onnx v1.0.0\n"
+                    "0 bearded_dragon\n1 heating_lamp\n")
+
+#: The model release this download is: v1.0.0. The provenance
+#: (app/detector.py) reports it only when the file on disk
+#: matches EXPECTED_SHA256 — anything else has no recorded
+#: version, never a guessed one.
+MODEL_VERSION = "v1.0.0"
 
 #: The real asset is 12.1 MB; anything past 32 MB is not it.
 MAX_BYTES = 32 * 1024 * 1024

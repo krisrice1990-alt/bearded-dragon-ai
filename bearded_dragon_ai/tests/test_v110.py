@@ -357,7 +357,9 @@ class TestWorkerV110(unittest.TestCase):
             ids = {c["id"] for c in result["checks"]}
             self.assertEqual(
                 ids, {"frames", "model", "detection",
-                      "mqtt", "storage", "activity", "audio"})
+                      "mqtt", "storage", "activity", "audio",
+                      # v1.12.0: the inference source is named.
+                      "source"})
         finally:
             pass
 

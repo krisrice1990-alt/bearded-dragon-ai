@@ -1,5 +1,76 @@
 # Changelog
 
+## 1.12.0 (2026-10-25)
+
+- Explicit inference-source choice (outside review of 1.10.4
+  on Felisha): a new setting `source_mode` (Settings, Camera
+  & scanning, first in the menu) — `direct_rtsp` (default:
+  the healthy go2rtc RTSP feed) or `home_assistant_camera`.
+  The owner picks one; there is no silent auto-pick between
+  sources and no silent fallback either way. Default is
+  direct_rtsp because the go2rtc feed is the healthy one and
+  the HA entities are gone.
+- Direct RTSP mode: the v1.11.0 RtspSource exactly as it is
+  (one shared ffmpeg session; `live_stream_url` in Settings;
+  blank URL = no source and detection waits; failure =
+  reported + backoff, never falls back to HA).
+- Home Assistant camera mode: the v1.10.4 HA frame chain is
+  restored (app/hastream.py verbatim; `fetch_snapshot` +
+  `open_camera_stream` back in app/ha_api.py; liveview.py
+  stays deleted — superseded by RtspSource / HaCameraStream).
+  One held-open MJPEG stream, then camera_proxy snapshots,
+  with the v1.10.3 Tapo rules: a stale-but-held stream takes
+  NO snapshot; a 5xx tries only the configured entity; other
+  cameras are tried only on 404. A 404 on the configured
+  entity is reported plainly as "camera not found in Home
+  Assistant", not as a generic failure. The HA chain is dead
+  code in RTSP mode and never runs there.
+- HA auto-selection is an explicit opt-in, not a blank
+  entity: only the literal word `auto` in `camera_entity`
+  opts in to auto-detect; blank means "no camera configured"
+  and detection waits. With `auto` and more than one HA
+  camera, the add-on does NOT silently pick the first sorted
+  entity id — the panel shows the candidates (Camera choice)
+  and the owner must pick one, which is then persisted as
+  `camera_entity`. Exactly one camera is selected and
+  recorded; none found means detection waits with a clear
+  message.
+- Panel, full report and diagnostics name the active source
+  and which camera/URL it is: RTSP shows the host only
+  (never the full URL — it holds credentials), HA shows the
+  entity id. The camera-choice state (candidates, "waiting
+  for a camera choice") is shown in the panel and the report.
+- Snapshot age retention is now enforced (review finding):
+  `_save_snapshot` prunes by `retention_days_snapshots`
+  (mtime, exactly-at-retention kept) and then by count.
+- Model provenance is pinned and shown (review finding):
+  the detector records engine, the real inference provider
+  (probed at startup — CPUExecutionProvider on this box,
+  NCNN (CPU) on armv7; never a claimed GPU), the model
+  SHA-256 and whether it is verified, the label-map path /
+  SHA and where the class names came from. A configured SHA
+  that does not match is a hard failure at load (motion
+  fallback, recorded in the provenance and the panel).
+  Upgrade migration is explicit: a model configured with
+  NO recorded SHA still runs — it is not silently degraded
+  to motion — with its hash adopted and reported, and the
+  diagnostics + report say to pin it in the add-on options.
+- /dev/dri removed from the manifest (second review): no
+  device mapping in the generic config — a mandatory mapping
+  breaks CPU-only hosts and defeats the CPU fallback. VA-API
+  decode stays as it is (probed at runtime, CPU fallback);
+  VA-API is an explicit option for a compatible host (add the
+  devices mapping back on a host that has a GPU).
+- GPU inference is NOT built (researched separately, see
+  the GPU research report): no workable path on the R7 240
+  (ONNX providers all need other hardware; the official
+  ncnn wheel has no Vulkan). CPU inference stays the engine;
+  VA-API decode stays as it is.
+- Honest caveats: automated tests only — the go2rtc feed
+  being healthy and the HA 404 are the reviewer's live
+  observations, not this build's; VA-API and HA-mode
+  behaviour are unproven live until a real run on Felisha.
+
 ## 1.11.0 (2026-10-25)
 
 - RTSP-only (owner's call: "everything from the stream

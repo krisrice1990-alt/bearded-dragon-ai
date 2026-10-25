@@ -19,7 +19,7 @@ original read-only rule for exactly one write path, fenced in:
 - Nothing here can reach Home Assistant state or services: no
   /core/api calls, no service calls, no other add-on. Detection-
   only toward the home is untouched.
-- The option set is OPTION_KINDS below — the same 40 options the
+- The option set is OPTION_KINDS below — the same 41 options the
   Supervisor schema (config.yaml) declares. Internal app tuning
   keys are never written.
 - Credentials (mqtt_password, live_stream_url): the form's
@@ -46,7 +46,13 @@ import time
 import urllib.error
 import urllib.request
 
-from config import DEFAULTS, LOG_LEVELS, ConfigError, validate_config
+from config import (  # noqa: E402
+    DEFAULTS,
+    LOG_LEVELS,
+    SOURCE_MODES,
+    ConfigError,
+    validate_config,
+)
 
 log = logging.getLogger("animal_detector.selfconfig")
 
@@ -92,6 +98,7 @@ OPTION_KINDS = {
     "activity_gap_seconds": "int",
     "snapshot_on_event": "bool",
     "panel_enabled": "bool",
+    "source_mode": "source_mode",
     "live_stream_url": "password",
     "audio_enabled": "bool",
     "audio_threshold": "float",
@@ -119,9 +126,11 @@ OPTION_KINDS = {
 
 
 #: Dropdown choices for the kinds that render as a <select>
-#: in the panel (app/webui.py fieldHtmlFor): log_level.
+#: in the panel (app/webui.py fieldHtmlFor): log_level, and
+#: source_mode (v1.12.0: the explicit inference-source choice).
 FIELD_CHOICES = {
     "log_level": list(LOG_LEVELS),
+    "source_mode": list(SOURCE_MODES),
 }
 
 

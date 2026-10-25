@@ -104,6 +104,21 @@ def _check(check_id, label, status, detail) -> dict:
             "detail": detail}
 
 
+def _provider_label(provider: str) -> str:
+    """Plain words for a probed inference provider (v1.12.0).
+
+    The review's GPU policy: report the ACTUAL provider, in
+    words the owner can read — "CPU (ONNX Runtime)", never a
+    claimed GPU. Unknown provider strings pass through
+    unchanged (never invented, never hidden).
+    """
+    if provider == "CPUExecutionProvider":
+        return "CPU (ONNX Runtime)"
+    if provider == "NCNN (CPU)":
+        return "CPU (NCNN)"
+    return provider
+
+
 def run_checks(state: dict) -> list[dict]:
     """One readable diagnostics run from already-known facts.
 
@@ -113,10 +128,44 @@ def run_checks(state: dict) -> list[dict]:
     camera_ok (bool/None), camera_error, model_loaded (bool),
     model_path, model_sha_matches (bool/None), last_detection_at,
     mqtt_connected (bool/None), storage_free_mb, storage_path,
-    activity_enabled, activity_db_ok (bool/None).
+    activity_enabled, activity_db_ok (bool/None),
+    source_mode, source_label, camera_choice_required,
+    model_provenance (dict from app/detector.model_provenance).
     """
     checks: list[dict] = []
     state = dict(state or {})
+
+    # Inference source (v1.12.0): which feed detection reads
+    # from, and which camera/URL it is — the RTSP host only
+    # (never the full URL), the HA entity id. A missing
+    # camera choice is a warning, never a silent default.
+    # Absent entirely (an older caller that does not report
+    # a source) means no check at all — a missing fact is
+    # reported as unknown, never invented.
+    source_mode = state.get("source_mode")
+    source_label = str(state.get("source_label") or "")
+    if source_mode is not None:
+        if source_mode in ("direct_rtsp", "home_assistant_camera",
+                           "home_assistant_auto"):
+            if state.get("camera_choice_required"):
+                checks.append(_check(
+                    "source", "Inference source", "warn",
+                    "Inference source is Home Assistant camera but "
+                    "no camera chosen yet — pick one in the "
+                    "panel (Camera choice). Detection is waiting."))
+            elif source_label:
+                checks.append(_check(
+                    "source", "Inference source", "ok",
+                    f"Detection reads from {source_label}."))
+            else:
+                checks.append(_check(
+                    "source", "Inference source", "warn",
+                    "Inference source mode is set but the active "
+                    "camera is not known in this run."))
+        else:
+            checks.append(_check(
+                "source", "Inference source", "warn",
+                "Inference source mode is unknown in this run."))
 
     # Frames fresh?
     frame_at = state.get("frame_at")
@@ -138,15 +187,37 @@ def run_checks(state: dict) -> list[dict]:
             "in this period counts as unknown."))
     elif frame_at:
         source = str(state.get("frame_source") or "unknown source")
+        reconnects = state.get("rtsp_reconnects")
+        detail = f"Latest frame at {frame_at} from {source}."
+        if isinstance(reconnects, int) and reconnects > 0:
+            detail += (f" The RTSP stream reconnected "
+                       f"{reconnects} time(s) this run.")
         checks.append(_check(
-            "frames", "Frames fresh", "ok",
-            f"Latest frame at {frame_at} from {source}."))
+            "frames", "Frames fresh", "ok", detail))
     else:
         checks.append(_check(
             "frames", "Frames fresh", "warn",
             "No frame has arrived yet in this run."))
 
-    # Model.
+    # Model. Provenance (v1.12.0) names the real inference
+    # provider and whether the model SHA is verified — the
+    # provider is probed at load (CPUExecutionProvider on
+    # this box), never a claimed GPU.
+    prov = state.get("model_provenance") or {}
+    provider = str(prov.get("provider") or "")
+    provider_label = _provider_label(provider)
+    # Legacy CPU (v1.12.0): Felisha's E7500 has no AVX2, so
+    # the legacy-CPU runtime is what runs inference there —
+    # said in the model detail when the host reports no AVX2.
+    legacy_note = ""
+    if state.get("cpu_avx2") is False:
+        legacy_note = (" Legacy-CPU runtime: this host has no "
+                       "AVX2 (see requirements-legacy-cpu.txt).")
+    # Provider probe (v1.12.0): the provider was proven with a
+    # real inference at load, not just session creation.
+    probe_note = ""
+    if prov.get("provider_probed"):
+        probe_note = " Probed with a real inference at startup."
     if state.get("model_loaded") is True:
         if state.get("model_sha_matches") is True:
             checks.append(_check(
@@ -154,18 +225,47 @@ def run_checks(state: dict) -> list[dict]:
                 "Model loaded and its SHA-256 matches the pinned "
                 "download"
                 + (f" ({state.get('model_path')})."
-                   if state.get("model_path") else ".")))
+                   if state.get("model_path") else ".")
+                + (f" Inference provider: {provider_label}."
+                   if provider_label else "")
+                + probe_note
+                + (" Model SHA verified."
+                   if prov.get("sha_verified") else "")
+                + legacy_note))
         elif state.get("model_sha_matches") is False:
             checks.append(_check(
                 "model", "AI model loaded", "fail",
                 "A model is loaded, but its SHA-256 does NOT match "
                 "the pinned download — a different model is "
-                "configured. Check model_path / model_sha256."))
+                "configured. Check model_path / model_sha256."
+                + (f" Inference provider: {provider_label}."
+                   if provider_label else "")
+                + legacy_note))
         else:
+            detail = ("Model loaded, but its SHA-256 could not be "
+                      "compared with the pinned download.")
+            if prov.get("sha_verified") is False:
+                detail += (" The model SHA is not verified — no "
+                           "SHA was configured, or it does not "
+                           "match the file on disk.")
+            if prov.get("sha_adopted"):
+                # Upgrade migration (v1.12.0): the model still
+                # runs on its adopted hash — it was NOT silently
+                # degraded to motion. Pin the hash in the
+                # add-on options to lock it.
+                detail += (
+                    " Upgrade note: no SHA was pinned in this "
+                    "config, so this run adopted the current "
+                    "file's hash"
+                    + (f" ({str(prov.get('model_sha256') or '')[:12]}…)."
+                       if prov.get("model_sha256") else ".")
+                    + " Set model SHA-256 in the add-on options "
+                    "to pin it.")
+            if provider_label:
+                detail += f" Inference provider: {provider_label}."
+            detail += probe_note + legacy_note
             checks.append(_check(
-                "model", "AI model loaded", "warn",
-                "Model loaded, but its SHA-256 could not be "
-                "compared with the pinned download."))
+                "model", "AI model loaded", "warn", detail))
     elif state.get("model_loaded") is False:
         checks.append(_check(
             "model", "AI model loaded", "fail",

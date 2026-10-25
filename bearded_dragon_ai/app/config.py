@@ -23,17 +23,49 @@ KNOWN_NOTIFY_EVENTS = (
 )
 LOG_LEVELS = ("debug", "info", "warning", "error")
 
+#: Inference-source modes (v1.12.0, explicit choice — the
+#: review's P1): the owner picks ONE source in Settings
+#: (Camera & scanning) and there is no silent auto-pick
+#: between sources and no silent fallback either way.
+#: "direct_rtsp" (default) = the camera's RTSP stream
+#: (live_stream_url), the healthy go2rtc feed; "home_assistant_camera"
+#: = the Home Assistant camera chain (one held-open MJPEG
+#: stream, then camera_proxy snapshots). CPU inference is
+#: the engine in both modes; VA-API decode stays as it is.
+#: Inference-source modes (v1.12.0): the owner picks one in
+#: Settings (Camera & scanning). "home_assistant_auto" is its
+#: own mode (review's source table) — auto-detect is a mode
+#: the user picks, not a fallback when the entity is blank.
+SOURCE_MODES = ("direct_rtsp", "home_assistant_camera",
+                "home_assistant_auto")
+
 
 class ConfigError(Exception):
     """Raised when the add-on configuration is missing or invalid."""
 
 
 DEFAULTS = {
-    # Camera: "" (or "auto") means auto-detect at startup — the worker
-    # asks Home Assistant for its cameras and watches the one it finds
-    # (app/camera_resolve.py). An explicit entity id always wins.
-    # load_config() derives the boolean "camera_auto" flag from this.
+    # Camera (v1.12.0): "" means NO camera configured —
+    # detection waits until one is typed or "auto" is
+    # chosen (see below). "auto" is the explicit opt-in
+    # to auto-detect (app/camera_resolve.py): exactly one
+    # HA camera is selected and recorded; several cameras
+    # require the owner to pick one in the panel first.
+    # Blank is NOT auto any more — the review's rule: HA
+    # auto is its own explicit opt-in mode, never a blank
+    # entity, and never silently substituted for RTSP.
+    # load_config() derives the boolean "camera_auto" flag
+    # from this ("auto" only).
     "camera_entity": "",
+    # Inference source (v1.12.0): which feed detection
+    # (and the panel live view) reads from. The user picks
+    # one in Settings (Camera & scanning); the default is
+    # direct_rtsp — the go2rtc RTSP feed is the healthy
+    # one and the HA entities are gone. In RTSP mode the
+    # camera_entity option is ignored entirely (no HA
+    # lookup happens at startup); in HA mode the RTSP
+    # URL is ignored (audio needs RTSP mode — see below).
+    "source_mode": "direct_rtsp",
     "scan_interval": 10,
     "analysis_width": 192,
     "motion_threshold": 25,
@@ -64,14 +96,18 @@ DEFAULTS = {
     # config.yaml's ingress_port.
     "panel_enabled": True,
     "panel_port": 8099,
-    # Live stream URL (v1.11.0, RTSP-only): the full RTSP URL
-    # of the camera, credentials included — the ONLY source
-    # for the picture AND detection AND the audio (see
-    # app/rtsp_source.py). There is no Home Assistant
-    # camera_proxy / MJPEG fallback any more. Empty (the
-    # default) = no source at all: the panel says so and
-    # detection waits. Masked in the add-on form (schema:
-    # password) and never logged or exposed by the panel.
+    # Live stream URL (v1.11.0, RTSP-only; v1.12.0: RTSP
+    # mode only): the full RTSP URL of the camera,
+    # credentials included — in direct_rtsp mode the ONLY
+    # source for the picture AND detection AND the audio
+    # (see app/rtsp_source.py). There is no Home Assistant
+    # camera_proxy / MJPEG fallback in that mode. Empty
+    # (the default) = no source at all: the panel says so
+    # and detection waits. In home_assistant_camera mode
+    # this URL is ignored entirely (it may hold a leftover
+    # value; it is never read). Masked in the add-on form
+    # (schema: password) and never logged or exposed by
+    # the panel.
     "live_stream_url": "",
     # Audio / handling (v1.11.0): listen to the camera's
     # microphone through the SAME RTSP stream as the picture
@@ -84,13 +120,14 @@ DEFAULTS = {
     # and the add-on holds no camera credentials of its own.
     "audio_enabled": False,
     "audio_threshold": 0.08,
-    # Camera (v1.10.4): the Home Assistant camera is the
-    # ONLY detection source — one held-open MJPEG stream,
-    # then camera_proxy snapshots (app/main.py). There is
-    # no camera-source option and no other frame source.
-    # The Tapo C200's 2-stream limit is still real — the HA
-    # path was flaky before (camera_proxy 500s when the slots
-    # fill up) — so the panel, the full report and the
+    # Camera (v1.10.4, restored for HA mode in v1.12.0):
+    # the Home Assistant camera is the detection source in
+    # home_assistant_camera mode only — one held-open MJPEG
+    # stream, then camera_proxy snapshots (app/main.py).
+    # In direct_rtsp mode this chain never runs. The Tapo
+    # C200's 2-stream limit is still real — the HA path was
+    # flaky before (camera_proxy 500s when the slots fill
+    # up) — so the panel, the full report and the
     # diagnostics always say which path each frame came from.
     "max_snapshots": 200,
     "retention_days_observations": 14,
@@ -371,17 +408,49 @@ def validate_config(cfg: dict) -> dict:
     # keys are dropped here, never honoured.
     for _stale in ("camera_source", "frigate_url", "frigate_camera"):
         cfg.pop(_stale, None)
+    # Inference source (v1.12.0): an explicit choice, no
+    # silent default beyond direct_rtsp (the healthy feed).
+    # The mode decides what camera_entity means, so it is
+    # validated FIRST.
+    mode = str(cfg.get("source_mode", "direct_rtsp")).strip().lower()
+    if mode not in SOURCE_MODES:
+        raise ConfigError(
+            "source_mode must be 'direct_rtsp', "
+            "'home_assistant_camera' or 'home_assistant_auto', "
+            f"got {mode!r}")
+    cfg["source_mode"] = mode
     entity = str(cfg["camera_entity"]).strip()
-    if entity.lower() in ("", "auto"):
+    if entity.lower() == "auto":
+        # The word "auto" only auto-detects in auto mode.
+        # In home_assistant_camera mode it is a contradiction
+        # (that mode watches one exact entity); in RTSP mode
+        # it is a leftover the mode ignores.
+        if mode == "home_assistant_camera":
+            raise ConfigError(
+                'camera_entity "auto" needs source_mode '
+                '"home_assistant_auto" — this mode watches one '
+                'exact camera, so type its entity id instead')
+        cfg["camera_entity"] = "auto"
+        cfg["camera_auto"] = (mode == "home_assistant_auto")
+    elif entity == "":
         cfg["camera_entity"] = ""
-        cfg["camera_auto"] = True
+        # Blank in auto mode still auto-detects — the MODE is
+        # the opt-in, not the entity text. Blank in the other
+        # modes means "no camera configured".
+        cfg["camera_auto"] = (mode == "home_assistant_auto")
     elif not entity.startswith("camera."):
         raise ConfigError(
             f'camera_entity must be a Home Assistant camera entity id '
-            f'like "camera.terrarium" (or blank / "auto" to detect the '
-            f'camera automatically), got {entity!r}'
+            f'like "camera.terrarium" (or "auto" in '
+            f'home_assistant_auto mode), got {entity!r}'
         )
     else:
+        if mode == "home_assistant_auto":
+            raise ConfigError(
+                "source_mode home_assistant_auto detects the camera "
+                "automatically — clear camera_entity, or switch to "
+                "home_assistant_camera to watch "
+                f"{entity} specifically")
         cfg["camera_entity"] = entity
         cfg["camera_auto"] = False
 
@@ -419,10 +488,13 @@ def validate_config(cfg: dict) -> dict:
 
     cfg["activity_enabled"] = bool(cfg["activity_enabled"])
     cfg["panel_enabled"] = bool(cfg["panel_enabled"])
-    # live_stream_url (v1.11.0, RTSP-only): the ONLY frame
-    # source. Blank means no source (detection waits); set,
-    # it must be an rtsp:// URL — an http/file path here
-    # would be a misconfiguration, not a stream.
+    # live_stream_url (v1.11.0, RTSP-only; v1.12.0: RTSP
+    # mode only): blank means no source (detection waits);
+    # set, it must be an rtsp:// URL — an http/file path
+    # here would be a misconfiguration, not a stream. The
+    # shape is validated in either mode (a leftover value
+    # is still a value), but the URL is only READ in
+    # direct_rtsp mode.
     from audio_listener import valid_rtsp_url
     cfg["live_stream_url"] = str(cfg["live_stream_url"]).strip()
     if not valid_rtsp_url(cfg["live_stream_url"]):
@@ -433,7 +505,10 @@ def validate_config(cfg: dict) -> dict:
     # Audio / handling (v1.11.0): threshold is RMS loudness,
     # and enabling audio without a stream URL is a clean
     # rejection — silently not listening would be worse than
-    # refusing to start that way.
+    # refusing to start that way. In home_assistant_camera
+    # mode (v1.12.0) audio is also a clean rejection: HA's
+    # camera_proxy carries video only, so there is no audio
+    # to hear without the RTSP stream.
     cfg["audio_enabled"] = bool(cfg.get("audio_enabled", False))
     try:
         threshold = float(cfg.get("audio_threshold", 0.08))
@@ -448,6 +523,12 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigError(
             "audio_enabled needs live_stream_url: paste the "
             "camera's RTSP URL first")
+    if cfg["audio_enabled"] and cfg["source_mode"] != "direct_rtsp":
+        raise ConfigError(
+            "audio_enabled needs source_mode direct_rtsp: "
+            "Home Assistant's camera_proxy carries video only, "
+            "so handling noises can only be heard over the "
+            "RTSP stream")
 
     if not 30 <= int(cfg["activity_gap_seconds"]) <= 3600:
         raise ConfigError(

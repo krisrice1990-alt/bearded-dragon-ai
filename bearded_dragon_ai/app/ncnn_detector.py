@@ -38,6 +38,7 @@ from detector import (
     _clip01,
     _letterbox,
     _nms,
+    _sha256_file,
     _verify_model_sha256,
 )
 
@@ -113,6 +114,27 @@ class NcnnDetector:
         self._in_blob, self._out_blob = _param_blob_names(param_path)
         self._in_w = int(input_width)
         self._in_h = int(input_height)
+        # Inference provider + provenance (v1.12.0): NCNN on
+        # armv7 is CPU-only (the official ncnn wheel has no
+        # Vulkan — see the GPU research report), so the
+        # provider is reported as NCNN (CPU), never GPU.
+        # provider_probed is False: the param/bin load proves
+        # the files parse, but no dummy inference runs at load
+        # on this path (the ONNX engine is the one probed).
+        self.inference_provider = "NCNN (CPU)"
+        self.provider_probed = False
+        self.model_path = param_path
+        self.param_sha256 = _sha256_file(param_path)
+        self.bin_sha256 = _sha256_file(bin_path)
+        self.model_sha256 = self.param_sha256
+        self.sha_verified = bool(
+            param_sha256 and bin_sha256
+            and self.param_sha256
+            and self.bin_sha256
+            and self.param_sha256.lower() == param_sha256.lower()
+            and self.bin_sha256.lower() == bin_sha256.lower())
+        self.class_names_source = (
+            "labelmap" if class_names else "none")
         self.confidence_threshold = confidence_threshold
         self.class_names = tuple(class_names)
         self.iou_threshold = iou_threshold

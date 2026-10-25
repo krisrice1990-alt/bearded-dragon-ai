@@ -6,7 +6,7 @@ description: >-
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
   any switching. Local only, no cloud, no subscriptions.
-version: "1.11.0"
+version: "1.12.0"
 slug: bearded_dragon_ai
 init: false
 arch:
@@ -19,17 +19,16 @@ hassio_api: true
 homeassistant_api: true
 ingress: true
 ingress_port: 8099
-# VA-API hardware decode (v1.11.0, old hardware): maps the
-# host's GPU into the container so ffmpeg can decode the
-# camera's H.264 stream on the R7 240 instead of the 2 CPU
-# cores. The add-on probes for /dev/dri/renderD128 and falls
-# back to CPU decode on its own when the GPU is not there —
-# but Docker will not START the container at all if a mapped
-# device does not exist on the host, so if this add-on ever
-# moves to a host with no GPU, delete this devices block and
-# the add-on runs CPU-only.
-devices:
-  - /dev/dri:/dev/dri
+# VA-API hardware decode (v1.11.0, old hardware): the add-on
+# probes for /dev/dri/renderD128 and uses it for ffmpeg decode
+# when it is there, falling back to CPU decode on its own when
+# it is not. There is deliberately NO devices: mapping in this
+# manifest (v1.12.0, second review): a mandatory /dev/dri
+# mapping breaks CPU-only hosts — Docker will not start the
+# container at all if a mapped device does not exist — and
+# defeats the CPU fallback. VA-API is an explicit option for a
+# compatible host: the owner adds "devices: [/dev/dri:/dev/dri]"
+# to the add-on config himself on a host that has a GPU.
 panel_icon: mdi:eye
 panel_title: Bearded Dragon Detector
 map:
@@ -55,6 +54,7 @@ options:
   activity_gap_seconds: 300
   snapshot_on_event: true
   panel_enabled: true
+  source_mode: direct_rtsp
   live_stream_url: ""
   audio_enabled: false
   audio_threshold: 0.08
@@ -100,6 +100,7 @@ schema:
   activity_gap_seconds: int(30,3600)
   snapshot_on_event: bool
   panel_enabled: bool
+  source_mode: list(direct_rtsp|home_assistant_camera)
   live_stream_url: password
   audio_enabled: bool
   audio_threshold: float(0.01,0.9)
