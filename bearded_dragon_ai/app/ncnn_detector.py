@@ -116,6 +116,10 @@ class NcnnDetector:
         self.confidence_threshold = confidence_threshold
         self.class_names = tuple(class_names)
         self.iou_threshold = iou_threshold
+        # v1.10.0: expensive inference (NCNN on armv7) — the
+        # worker may reuse its last result on a byte-identical
+        # frame, same as the ONNX detector (app/detector.py).
+        self.reuse_on_identical_frame = True
         log.info(
             "ncnn detector ready (in=%s out=%s, %dx%d)",
             self._in_blob, self._out_blob, self._in_w, self._in_h,

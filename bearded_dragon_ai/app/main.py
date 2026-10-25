@@ -69,8 +69,11 @@ from activity import ActivityTracker  # noqa: E402
 from camera_resolve import CameraResolveError, resolve_camera_entity  # noqa: E402
 from config import ConfigError, load_config  # noqa: E402
 from detector import make_detector  # noqa: E402
+from diagnostics import AlertDedup, in_quiet_hours, run_checks  # noqa: E402
 from frigate import (FrigateError, FrigateLive, auto_detect,  # noqa: E402
-                    fetch_latest_jpeg, match_camera)
+                    fetch_latest_jpeg, match_camera,
+                    test_connection as frigate_test_connection)
+from tracker import SpikeTracker  # noqa: E402
 from ha_api import HAError, HomeAssistantAPI  # noqa: E402
 from hastream import HaCameraStream  # noqa: E402
 from liveview import LiveView  # noqa: E402
@@ -313,6 +316,26 @@ class Worker:
         )
         self.max_snapshots = int(config.get("max_snapshots", 200))
 
+        # v1.10.0: cross-frame tracker (one track — Spike), alert
+        # dedup, Frigate-state history, inference reuse, diagnostics.
+        # The tracker is one track for the bearded dragon only;
+        # the zone tracker below stays the source of zone truth.
+        self.spike_tracker = SpikeTracker(config)
+        self._alert_dedup = AlertDedup(cooldown_s=3600.0)
+        self._source_history: list[dict] = []
+        self._last_source: str | None = None
+        self._last_source_reason: str | None = None
+        self._last_inference_hash: str | None = None
+        self._last_inference: list | None = None
+        self._inference_reused: int = 0
+        self._inference_runs: int = 0
+        self._last_detection_at: str | None = None
+        # Frigate reachability as last seen (for diagnostics):
+        # True after a good frame, False after a failed fetch,
+        # None before the first fetch attempt.
+        self._frigate_reachable: bool | None = None
+        self._frigate_error: str | None = None
+
     def _camera_labels(self) -> list[tuple[str, str | None]]:
         """(entity_id, friendly_name) for Home Assistant cameras.
 
@@ -525,6 +548,106 @@ class Worker:
             "frigate_last_error": self._frigate_last_error,
         }
 
+    def _note_source_change(self, status: str,
+                            reason: str | None = None) -> None:
+        """Record + log every Frigate-state change, never silently.
+
+        Rebased (v1.10.0 on Frigate-only 1.9.10): the history
+        tracks Frigate connection states — the plain-words
+        values from frigate_status() — not frame-source
+        switches, because Frigate is the only detection
+        source and there is nothing to switch to. The first
+        state of a run is recorded too (from "none").
+        """
+        if status == self._last_source:
+            return
+        entry = {
+            "at": datetime.now().astimezone().isoformat(),
+            "from": self._last_source,
+            "to": status,
+            "reason": reason or self._last_source_reason or "status changed",
+        }
+        self._source_history.append(entry)
+        self._source_history = self._source_history[-20:]
+        log.info("frigate status changed: %s -> %s (%s)",
+                 entry["from"], status, entry["reason"])
+        self._last_source = status
+
+    def test_frigate_connection(self) -> dict:
+        """Test the configured Frigate connection (panel button).
+
+        No adoption, no source switch — frigate.test_connection
+        only probes /api/config and latest.jpg and reports.
+        """
+        return frigate_test_connection(
+            self._frigate_url, self._frigate_camera)
+
+    def diagnostics_state(self) -> dict:
+        """Facts the diagnostics checks need, as known right now."""
+        import shutil
+        free_mb = None
+        try:
+            free_mb = shutil.disk_usage("/share").free / (1024 * 1024)
+        except Exception:
+            free_mb = None
+        model_path = str(self.config.get("model_path") or "")
+        model_loaded = getattr(self.detector, "mode", "") == "model"
+        sha_matches = None
+        if model_loaded and model_path:
+            try:
+                import hashlib as _hashlib
+                digest = _hashlib.sha256()
+                with open(model_path, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                from webui import EXPECTED_SHA256
+                sha_matches = digest.hexdigest() == EXPECTED_SHA256
+            except Exception:
+                sha_matches = None
+        return {
+            "frigate_url": self._frigate_url,
+            "frigate_camera": self._frigate_camera,
+            "frigate_reachable": self._frigate_reachable,
+            "frigate_error": self._frigate_error,
+            # Frigate-only: the frame source is always Frigate.
+            "frame_source": "frigate",
+            "frame_at": (self._frigate_last_frame_at
+                         or self._last_frame_iso),
+            "stale": self._stale,
+            "camera_ok": self._last_fetch_ok,
+            "camera_error": self._last_camera_error,
+            "model_loaded": model_loaded,
+            "model_path": model_path,
+            "model_sha_matches": sha_matches,
+            "last_detection_at": self._last_detection_at,
+            "mqtt_connected": None,
+            "storage_free_mb": free_mb,
+            "storage_path": "/share",
+            "activity_enabled": bool(self.config.get("activity_enabled")),
+            "activity_db_ok": self.tracker is not None,
+        }
+
+    def run_diagnostics(self) -> dict:
+        """Run all checks; returns {checks, summary, at}."""
+        checks = run_checks(self.diagnostics_state())
+        from diagnostics import diagnostics_summary
+        return {"checks": checks,
+                "summary": diagnostics_summary(checks),
+                "at": datetime.now().astimezone().isoformat()}
+
+    def _update_frigate_status(self) -> None:
+        """Record the Frigate status after a good frame.
+
+        frigate_status() is computed from the health fields
+        (_frigate_had_frame, _frigate_consec_failures,
+        _frigate_last_error_kind), so there is nothing to
+        recompute — this records the state change in the
+        history. The panel itself is updated by run_once
+        through _frigate_panel_state().
+        """
+        self._note_source_change(
+            self.frigate_status(), reason="Frigate answered latest.jpg")
+
     def _fetch_frame(self):
         """One frame from Frigate — the ONLY detection source.
 
@@ -569,17 +692,24 @@ class Worker:
             self._frigate_last_error = str(exc)
             self._frigate_last_error_kind = getattr(
                 exc, "kind", "unavailable")
+            self._frigate_reachable = False
+            self._frigate_error = str(exc)
             raise HAError(str(exc)) from exc
         except Exception as exc:  # defensive: never a fake frame
             self._frigate_consec_failures += 1
             self._frigate_last_error = str(exc)
             self._frigate_last_error_kind = "unavailable"
+            self._frigate_reachable = False
+            self._frigate_error = str(exc)
             raise HAError(str(exc)) from exc
         self._frigate_consec_failures = 0
         self._frigate_last_error = None
         self._frigate_last_error_kind = None
+        self._frigate_reachable = True
+        self._frigate_error = None
         self._frigate_had_frame = True
         self._frigate_last_frame_at = datetime.now().astimezone().isoformat()
+        self._update_frigate_status()
         return jpeg, "frigate", self.entity
 
     def cycle_interval(self) -> float:
@@ -624,6 +754,7 @@ class Worker:
             self._last_camera_error = _msg
             self._last_fetch_ok = False
             self._consec_failures += 1
+            self._note_source_change(self.frigate_status(), reason=_msg)
             self._note_failure_today()
             if self._consec_failures >= self.offline_threshold and \
                     not self._offline_bout_open:
@@ -644,6 +775,8 @@ class Worker:
                 # never opens or closes a session because of it.
                 now_dt = datetime.now().astimezone()
                 for cls in self.classes:
+                    if cls == "bearded_dragon":
+                        self.spike_tracker.update(now_dt, [])
                     events = self.tracker.observe(
                         now_dt, cls, None, camera_ok=False)
                     self._handle_activity_events(events)
@@ -657,6 +790,9 @@ class Worker:
                     camera_error=self._last_camera_error,
                     candidate=None,
                     detections=[],
+                    source_history=list(self._source_history),
+                    inference_reused=self._inference_reused,
+                    inference_runs=self._inference_runs,
                     **self._frigate_panel_state())
             return summary
         # Camera health: a successful fetch closes any offline bout
@@ -673,10 +809,31 @@ class Worker:
         self._last_fetch_ok = True
         self._last_camera_error = None
         self._last_frame_iso = datetime.now().astimezone().isoformat()
+        self._note_source_change(
+            self.frigate_status(), reason="Frigate answered latest.jpg")
         self._update_frame_streak(jpeg)
 
-        frame = _frame_array(jpeg, int(self.config.get("analysis_width", 640)))
-        detections = self.detector.detect(frame)
+        # v1.10.0 CPU saving: a byte-identical frame from an
+        # expensive model detector (ONNX/NCNN — the flag is only
+        # set there) reuses the last inference instead of
+        # re-running the model on the same picture. Time-in-zone
+        # is still credited every cycle below, and the frozen
+        # frame check above is separate: a still animal is NOT
+        # a frozen camera — frozen only fires after
+        # frozen_frame_seconds of identical frames.
+        frame_hash = self._last_frame_hash
+        if (getattr(self.detector, "reuse_on_identical_frame", False)
+                and frame_hash is not None
+                and frame_hash == self._last_inference_hash
+                and self._last_inference is not None):
+            detections = list(self._last_inference)
+            self._inference_reused += 1
+        else:
+            frame = _frame_array(jpeg, int(self.config.get("analysis_width", 640)))
+            detections = self.detector.detect(frame)
+            self._last_inference_hash = frame_hash
+            self._last_inference = list(detections)
+            self._inference_runs += 1
         # Show the detection (v1.7.1; Teach-live overlay in
         # v1.6.0): this cycle's detections split for the panel,
         # measured here, never reconstructed in the panel.
@@ -734,20 +891,38 @@ class Worker:
                 self._published[cls] = signature
                 published_any = True
             summary["present"][cls] = present
+            if present:
+                self._last_detection_at = now_iso
             if self.tracker is not None:
                 strong = [d for d in cls_dets
                           if d.confidence >= self.threshold]
+                # v1.10.0 cross-frame tracking (Spike only): the
+                # tracker dedups the same animal across scans, so
+                # a still dragon is one continuing track, not a
+                # new event every cycle. The centre fed to the
+                # zone tracker is the tracked box's centre.
+                track_center = None
+                track_conf = None
+                if cls == "bearded_dragon":
+                    track = self.spike_tracker.update(now_dt, strong)
+                    if track.get("matched") and track.get("center"):
+                        track_center = track["center"]
+                        track_conf = track.get("confidence")
                 center = (
-                    max(strong, key=lambda d: d.confidence).center
-                    if strong else None
+                    track_center if track_center is not None else (
+                        max(strong, key=lambda d: d.confidence).center
+                        if strong else None)
                 )
+                best_conf = track_conf if track_conf is not None else (
+                    max((d.confidence for d in strong), default=None))
                 # While the frame is stale (frozen image), the
                 # tracker is fed as if the camera were down: the
                 # time counts unknown and no session opens or closes
                 # on a picture that is not changing. Presence above
                 # still uses the frozen frame's detections as before.
                 events = self.tracker.observe(
-                    now_dt, cls, center, camera_ok=not self._stale)
+                    now_dt, cls, center, camera_ok=not self._stale,
+                    confidence=best_conf)
                 self._handle_activity_events(events)
         if published_any:
             self._last_publish_at = time.monotonic()
@@ -781,6 +956,9 @@ class Worker:
                 frame_entity=frame_entity,
                 candidate=candidate,
                 detections=panel_detections,
+                source_history=list(self._source_history),
+                inference_reused=self._inference_reused,
+                inference_runs=self._inference_runs,
                 **self._frigate_panel_state())
         return summary
 
@@ -858,11 +1036,24 @@ class Worker:
 
     def _notify_camera_event(self, event: str, title: str,
                              message: str) -> None:
-        """Send a camera-health notification if opted in. Best-effort."""
+        """Send a camera-health notification if opted in. Best-effort.
+
+        v1.10.0: quiet hours suppress non-urgent camera
+        notifications (the event is still logged and recorded).
+        Repeat suppression is already once-per-bout in the
+        callers (offline opens one bout, stale fires once when
+        the bout opens), so no extra dedup is applied here —
+        a new bout after a recovery must still notify.
+        """
         log.info("camera event: %s (%s)", event, self.entity)
         service = str(self.config.get("notify_service", "")).strip()
         enabled = self.config.get("notify_events") or []
         if not service or event not in enabled:
+            return
+        if in_quiet_hours(datetime.now().astimezone(),
+                          self.config.get("quiet_hours_start"),
+                          self.config.get("quiet_hours_end")):
+            log.info("camera event %s suppressed by quiet hours", event)
             return
         try:
             self.ha.notify(service, title, message)
@@ -928,19 +1119,37 @@ class Worker:
 
     # -- activity tracking (optional; tracker is None when disabled) ----
     def _handle_activity_events(self, events) -> None:
-        """Notify on tracker events the user opted into. Best-effort."""
+        """Notify on tracker events the user opted into. Best-effort.
+
+        v1.10.0: "feeding_possible" notifies (when opted in via
+        notify_events — it is a known event only when listed)
+        as a POSSIBLE event, never as "Spike ate". Quiet hours
+        suppress it, and the dedup suppresses a repeat of the
+        same event type for the same class inside an hour.
+        """
         if not events:
             return
         service = str(self.config.get("notify_service", "")).strip()
         enabled = self.config.get("notify_events") or []
         for event in events:
             etype = event.get("type")
-            if etype not in ("hiding_long", "activity_unusual"):
+            if etype not in ("hiding_long", "activity_unusual",
+                            "feeding_possible"):
                 continue
             cls = event.get("class", "animal")
             reason = event.get("reason", "")
             log.info("activity event: %s %s (%s)", etype, cls, reason)
             if not service or etype not in enabled:
+                continue
+            if in_quiet_hours(datetime.now().astimezone(),
+                              self.config.get("quiet_hours_start"),
+                              self.config.get("quiet_hours_end")):
+                log.info("activity event %s suppressed by quiet hours",
+                         etype)
+                continue
+            if not self._alert_dedup.should_send(f"activity:{etype}:{cls}"):
+                log.info("activity event %s deduped (repeat in the hour)",
+                         etype)
                 continue
             if etype == "hiding_long":
                 title = "Animal Detector: hiding a long time"
@@ -948,6 +1157,14 @@ class Worker:
                     f"{cls}: {reason}. This is from camera zone/time "
                     f"tracking only — a look at the enclosure is the "
                     f"way to check."
+                )
+            elif etype == "feeding_possible":
+                title = "Animal Detector: possible feeding"
+                message = (
+                    f"{cls}: {reason} This is a possible feeding "
+                    f"event from time in the feed zone — it is not "
+                    f"proof Spike ate. Confirm or correct it in the "
+                    f"panel's Feeding section."
                 )
             else:
                 title = "Animal Detector: unusual activity pattern"
@@ -1268,6 +1485,15 @@ def main() -> int:
         # without a worker keeps offering no retry.
         if panel is not None:
             panel.set_frigate_rediscover(worker.rediscover_frigate)
+        # v1.10.0: the panel's diagnostics / test-connection /
+        # history plumbing — the worker owns the facts, the panel
+        # only displays them. Tracker attachment is what makes
+        # the Behaviour history and Feeding sections live.
+        if panel is not None:
+            if tracker is not None:
+                panel.attach_tracker(tracker)
+            panel.set_diagnostics_provider(worker.run_diagnostics)
+            panel.set_test_connection(worker.test_frigate_connection)
         panel_server = None
         if panel is not None:
             panel_server = PanelServer(

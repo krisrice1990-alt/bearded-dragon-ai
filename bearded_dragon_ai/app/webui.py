@@ -95,9 +95,10 @@ module exists, in the narrowest shape that delivers it:
   pure client-side show/hide, and the save flow, token,
   validation and Supervisor write are exactly as in v1.5.2.
 - "Teach the AI" spot (v1.5.3 as a settings menu; since
-  v1.5.4 its OWN section at the bottom of the page, on the
+  v1.5.4 its OWN section on the page, on the
   owner's placement ruling — not inside the settings menus
-  and not inside the settings form). It holds two things:
+  and not inside the settings form; since v1.10.1 it sits
+  before Zones, with Settings at the very bottom). It holds two things:
   the "What to look for" chooser and the ask spot (below).
   The chooser renders model_path as a dropdown of the model
   files actually present in the app's model folder
@@ -295,6 +296,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import feedback
 from config import (ConfigError, parse_zones_json,
                     seed_zones_from_classics, sync_classic_zones)
+from diagnostics import in_quiet_hours
 from hero_art import hero_jpeg
 from model_download import EXPECTED_SHA256
 from sysstats import SysStats
@@ -465,144 +467,215 @@ _PAGE_HTML = r"""
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Animal Detector</title>
 <style>
-  :root { color-scheme: dark; --mint: #63e6a4; --amber: #f0b95c;
-          --ink: #e9f0ec; --dim: #9db4a7; --card: #16211b; --line: #24352b; }
+  /* Home Assistant native look (v1.10.1 redesign): no
+     hard-coded dark palette, no gradients, no heavy
+     shadows. The panel uses HA's own theme variable names
+     (page / card background, primary / secondary text,
+     dividers, HA blue as the main accent) with HA-like
+     fallbacks, so it follows the theme when the variables
+     are provided — and light/dark automatically via
+     prefers-color-scheme otherwise. (Served through HA
+     Ingress the page is a standalone document, so it
+     cannot inherit the HA frontend's variables directly;
+     the fallbacks below are what it renders with.) */
+  :root { color-scheme: light dark;
+          --primary-background-color: #fafafa;
+          --secondary-background-color: #ffffff;
+          --card-background-color: #ffffff;
+          --primary-text-color: #212121;
+          --secondary-text-color: #727272;
+          --divider-color: #e0e0e0;
+          --primary-color: #03a9f4;
+          --accent-color: #ff9800;
+          --success-color: #43a047;
+          --warning-color: #ff9800;
+          --error-color: #db4437;
+          --mint: #63e6a4; --amber: #f0b95c;
+          --ink: var(--primary-text-color); --dim: var(--secondary-text-color);
+          --card: var(--card-background-color); --line: var(--divider-color); }
+  @media (prefers-color-scheme: dark) {
+    :root { --primary-background-color: #111111;
+            --secondary-background-color: #1c1c1c;
+            --card-background-color: #1e1e1e;
+            --primary-text-color: #e1e1e1;
+            --secondary-text-color: #9b9b9b;
+            --divider-color: rgba(255, 255, 255, .12);
+            --success-color: #66bb6a;
+            --warning-color: #ffb74d;
+            --error-color: #ef9a9a; } }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 20px 18px 28px; color: var(--ink);
-         background: radial-gradient(1200px 600px at 85% -10%, #1d3a29 0%, transparent 60%),
-                     linear-gradient(160deg, #0a100d 0%, #0e1712 55%, #0a120d 100%);
-         min-height: 100vh;
+  body { margin: 0; padding: 20px 18px 28px; color: var(--primary-text-color);
+         background: var(--primary-background-color);
+         min-height: 100vh; font-size: 14px;
          font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   .wrap { max-width: 980px; margin: 0 auto; }
   .updatebanner { display: none; align-items: center; justify-content: space-between;
-        gap: 10px; background: #3a3018; border: 1px solid #57471f; color: var(--amber);
-        border-radius: 16px; padding: 12px 16px; margin-bottom: 14px; font-weight: 600; }
-  .updatebanner a { padding: 8px 14px; border-radius: 999px; background: #1d2f24;
-        color: var(--mint); border: 1px solid #2b4636; text-decoration: none;
+        gap: 10px; background: var(--secondary-background-color);
+        border: 1px solid var(--divider-color); color: var(--warning-color);
+        border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; font-weight: 600; }
+  .updatebanner a { padding: 8px 14px; border-radius: 999px;
+        background: transparent; color: var(--primary-color);
+        border: 1px solid var(--divider-color); text-decoration: none;
         font-weight: 700; white-space: nowrap; }
   header { display: flex; align-items: center; justify-content: space-between;
            gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
   h1 { font-size: 24px; margin: 0; letter-spacing: .2px; }
-  h1 .accent { color: var(--mint); }
-  .subtitle { color: var(--dim); font-size: 13px; margin-top: 2px; }
+  h1 .accent { color: var(--primary-color); }
+  .subtitle { color: var(--secondary-text-color); font-size: 13px; margin-top: 2px; }
   .headpills { display: flex; gap: 8px; align-items: center; }
   .verpill { display: inline-flex; align-items: center; padding: 5px 12px;
         border-radius: 999px; font-size: 12.5px; font-weight: 600;
-        background: #1a2820; color: var(--ink); border: 1px solid var(--line); }
+        background: var(--secondary-background-color);
+        color: var(--primary-text-color); border: 1px solid var(--divider-color); }
+  /* The pill carries a hidden attribute until the update
+     check reports a version — but display:inline-flex above
+     overrides hidden's display:none, so without this rule
+     it shows as an empty pill outline (seen in the 1.10.1
+     preview, where no update checker runs). */
+  .verpill[hidden] { display: none; }
+  .jumpnav { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+  .jumpnav a { display: inline-flex; align-items: center; min-height: 44px;
+        padding: 8px 14px; border-radius: 999px; font-size: 13px; font-weight: 600;
+        border: 1px solid var(--divider-color);
+        background: var(--card-background-color);
+        color: var(--primary-color); text-decoration: none; }
   .herochips { position: absolute; right: 12px; bottom: 12px; display: flex;
         gap: 8px; flex-wrap: wrap; justify-content: flex-end;
         max-width: 70%; pointer-events: none; }
   .herochips .hchip { padding: 6px 12px; border-radius: 999px; font-size: 12.5px;
-        font-weight: 600; background: rgba(10,16,12,.72); color: var(--ink);
+        font-weight: 600; background: rgba(10,16,12,.72); color: #fff;
         backdrop-filter: blur(6px); }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1.6px;
-       color: var(--dim); margin: 24px 0 10px; }
+  h2 { font-size: 15px; font-weight: 600; color: var(--primary-text-color);
+       margin: 24px 0 10px; scroll-margin-top: 12px; }
   .badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px;
            border-radius: 999px; font-size: 12.5px; font-weight: 600;
-           background: #1d2f24; color: var(--mint); border: 1px solid #2b4636; }
-  .badge.bad { background: #3d1f1f; color: #f0a3a3; border-color: #5a2b2b; }
-  .badge.warn { background: #3a3018; color: var(--amber); border-color: #57471f; }
+           background: var(--secondary-background-color);
+           color: var(--success-color); border: 1px solid var(--divider-color); }
+  .badge.bad { color: var(--error-color); }
+  .badge.warn { color: var(--warning-color); }
   .badge .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-  .sub { color: var(--dim); font-size: 13px; }
-  .hero { position: relative; border-radius: 20px; overflow: hidden;
-          background: #000; box-shadow: 0 18px 40px rgba(0,0,0,.45);
-          border: 1px solid var(--line); }
-  .artbanner { margin: 0 0 14px; border-radius: 20px; overflow: hidden;
-               border: 1px solid var(--line); box-shadow: 0 18px 40px rgba(0,0,0,.45); }
-  .artbanner img { width: 100%; height: 150px; object-fit: cover; display: block; }
+  .sub { color: var(--secondary-text-color); font-size: 13px; }
+  .hero { position: relative; border-radius: 12px; overflow: hidden;
+          background: #000; border: 1px solid var(--divider-color); }
+  .artbanner { margin: 0 0 12px; border-radius: 12px; overflow: hidden;
+               border: 1px solid var(--divider-color); }
+  .artbanner img { width: 100%; height: 72px; object-fit: cover; display: block; }
   .hero img { width: 100%; display: block; }
-  .hero .noframe { padding: 64px 16px; text-align: center; color: var(--dim);
-                   background: #131a16; }
+  .hero .noframe { padding: 64px 16px; text-align: center;
+                   color: var(--secondary-text-color); background: #131a16; }
   .chip { position: absolute; top: 12px; display: inline-flex; align-items: center;
           gap: 7px; padding: 6px 12px; border-radius: 999px; font-size: 12.5px;
-          font-weight: 600; background: rgba(10,16,12,.72); color: var(--ink);
+          font-weight: 600; background: rgba(10,16,12,.72); color: #fff;
           backdrop-filter: blur(6px); }
   .chip.left { left: 12px; } .chip.right { right: 12px; }
   .chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mint);
                animation: pulse 1.6s infinite; }
   @keyframes pulse { 0% { opacity: 1; } 50% { opacity: .35; } 100% { opacity: 1; } }
   .hero-meta { display: flex; justify-content: space-between; gap: 8px;
-               margin-top: 8px; color: var(--dim); font-size: 12.5px; }
+               margin-top: 8px; color: var(--secondary-text-color); font-size: 12.5px; }
+  /* Frigate status row (v1.10.1): a proper status row under
+     the live view — dot + words + Retry button — not a small
+     grey line. The dot's colour always agrees with the words:
+     green = connected/OK, amber = discovering/connecting
+     (unsure), red = unreachable/failed. */
+  .frigaterow { display: flex; flex-wrap: wrap; gap: 8px 12px;
+        align-items: center; margin-top: 10px; padding: 10px 12px;
+        background: var(--card-background-color);
+        border: 1px solid var(--divider-color); border-radius: 12px; }
+  .frigaterow .dot { width: 10px; height: 10px; border-radius: 50%;
+        background: var(--warning-color); flex: none; }
+  .frigaterow .dot.ok { background: var(--success-color); }
+  .frigaterow .dot.bad { background: var(--error-color); }
+  .frigaterow #frigatesource { font-size: 14px; font-weight: 600;
+        color: var(--primary-text-color); }
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
            gap: 12px; }
-  .card { background: linear-gradient(165deg, #182720, var(--card));
-          border: 1px solid var(--line); border-radius: 20px; padding: 16px;
-          box-shadow: 0 10px 24px rgba(0,0,0,.35); }
-  .card .name { font-size: 13px; color: var(--dim); text-transform: capitalize; }
+  .card { background: var(--card-background-color);
+          border: 1px solid var(--divider-color); border-radius: 12px; padding: 16px; }
+  .card .name { font-size: 13px; color: var(--secondary-text-color); text-transform: capitalize; }
   .card .verdict { font-size: 21px; font-weight: 700; margin: 3px 0 8px; }
-  .present { color: var(--mint); } .absent { color: var(--amber); }
-  .bar { height: 7px; border-radius: 99px; background: #0d130f; overflow: hidden; }
+  .present { color: var(--success-color); } .absent { color: var(--warning-color); }
+  .bar { height: 7px; border-radius: 99px; background: var(--divider-color); overflow: hidden; }
   .bar i { display: block; height: 100%; border-radius: 99px;
-           background: linear-gradient(90deg, #2f9e68, var(--mint)); }
-  .card .meta { font-size: 12.5px; color: var(--dim); margin-top: 8px; }
-  .panelbox { background: linear-gradient(165deg, #182720, var(--card));
-              border: 1px solid var(--line);
-              border-radius: 20px; padding: 8px 16px;
-              box-shadow: 0 10px 24px rgba(0,0,0,.3); }
+           background: var(--success-color); }
+  .card .meta { font-size: 12.5px; color: var(--secondary-text-color); margin-top: 8px; }
+  .panelbox { background: var(--card-background-color);
+              border: 1px solid var(--divider-color);
+              border-radius: 12px; padding: 8px 16px; }
   .event { display: flex; align-items: center; gap: 12px; padding: 10px 0;
-           border-bottom: 1px solid #1d2a21; }
+           border-bottom: 1px solid var(--divider-color); }
   .event:last-child { border-bottom: none; }
   .event img { width: 92px; height: 58px; object-fit: cover; border-radius: 10px; }
   .event .what { font-size: 14.5px; text-transform: capitalize; }
-  .event .when { color: var(--dim); font-size: 12.5px; margin-top: 2px; }
+  .event .when { color: var(--secondary-text-color); font-size: 12.5px; margin-top: 2px; }
   .pill { margin-left: auto; padding: 4px 12px; border-radius: 999px;
-          font-size: 12px; font-weight: 700; }
-  .pill.on { background: #1d2f24; color: var(--mint); }
-  .pill.off { background: #3a3018; color: var(--amber); }
+          font-size: 12px; font-weight: 700;
+          background: var(--secondary-background-color);
+          border: 1px solid var(--divider-color); }
+  .pill.on { color: var(--success-color); }
+  .pill.off { color: var(--warning-color); }
   .snaps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
            gap: 12px; }
   .snap img { width: 100%; height: 96px; object-fit: cover; border-radius: 12px;
-              display: block; border: 1px solid var(--line); }
-  .snap .cap { font-size: 11.5px; color: var(--dim); margin-top: 5px; }
+              display: block; border: 1px solid var(--divider-color); }
+  .snap .cap { font-size: 12px; color: var(--secondary-text-color); margin-top: 5px; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
            gap: 12px; }
-  .tile { background: linear-gradient(165deg, #182720, var(--card));
-          border: 1px solid var(--line); border-radius: 20px;
+  .tile { background: var(--card-background-color);
+          border: 1px solid var(--divider-color); border-radius: 12px;
           padding: 13px 15px; }
-  .tile .k { font-size: 12px; color: var(--dim); }
-  .tile .v { font-size: 24px; font-weight: 700; margin-top: 3px; color: var(--mint); }
-  .tile .v.amber { color: var(--amber); } .tile .v.plain { color: var(--ink);
+  .tile .k { font-size: 12px; color: var(--secondary-text-color); }
+  .tile .v { font-size: 24px; font-weight: 700; margin-top: 3px;
+          color: var(--primary-text-color); }
+  .tile .v.amber { color: var(--warning-color); }
+  .tile .v.plain { color: var(--primary-text-color);
           font-size: 17px; padding-top: 4px; }
-  .tile .v.bad { color: #f0a3a3; }
+  .tile .v.bad { color: var(--error-color); }
   .kv { display: flex; justify-content: space-between; gap: 14px;
-        padding: 7px 0; border-bottom: 1px solid #1d2a21; font-size: 13.5px; }
+        padding: 7px 0; border-bottom: 1px solid var(--divider-color); font-size: 13.5px; }
   .kv:last-child { border-bottom: none; }
-  .kv .kk { color: var(--dim); }
+  .kv .kk { color: var(--secondary-text-color); }
   .kv .vv { text-align: right; word-break: break-word; }
   .field { margin: 10px 0; }
-  .field label { display: block; font-size: 12.5px; color: var(--dim);
+  .field label { display: block; font-size: 12.5px; color: var(--secondary-text-color);
         margin-bottom: 4px; text-transform: capitalize; }
   .field input[type="text"], .field input[type="number"],
   .field input[type="password"], .field select { width: 100%;
-        padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line);
-        background: #0d130f; color: var(--ink); font-size: 14px; }
+        padding: 8px 10px; border-radius: 10px; border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        color: var(--primary-text-color); font-size: 14px; }
   .field input[type="text"]:focus, .field input[type="number"]:focus,
   .field input[type="password"]:focus, .field select:focus {
-        outline: none; border-color: var(--amber); }
-  .field.check input { accent-color: var(--amber); }
-  .field .hint { font-size: 11.5px; color: var(--dim); margin-top: 3px; }
+        outline: none; border-color: var(--primary-color); }
+  .field.check input { accent-color: var(--primary-color); }
+  .field .hint { font-size: 12px; color: var(--secondary-text-color); margin-top: 3px; }
   .field.check { display: flex; gap: 9px; align-items: center; }
   .field.check label { margin: 0; }
-  .menu { border: 1px solid var(--line); border-radius: 20px;
+  .menu { border: 1px solid var(--divider-color); border-radius: 12px;
         margin: 12px 0; overflow: hidden; position: relative;
-        background: linear-gradient(165deg, #182720, var(--card)); }
-  .menu.open { border-color: #57471f; }
+        background: var(--card-background-color); }
+  .menu.open { border-color: var(--primary-color); }
   .menu.open::before { content: ""; position: absolute; left: 0;
-        top: 0; bottom: 0; width: 3px; background: var(--amber); }
+        top: 0; bottom: 0; width: 3px; background: var(--primary-color); }
   .menu-head { width: 100%; display: flex; align-items: center;
         justify-content: space-between; gap: 10px; padding: 14px 16px;
-        background: transparent; color: var(--ink); border: none; cursor: pointer;
+        min-height: 44px;
+        background: transparent; color: var(--primary-text-color); border: none; cursor: pointer;
         font-size: 15px; font-weight: 700; text-align: left;
         font-family: inherit; }
-  .menu-head:hover { background: rgba(255,255,255,.03); }
-  .menu-head .chev { color: var(--dim); font-size: 13px; flex: none; }
-  .menu.open .chev { color: var(--amber); }
+  .menu-head:hover { background: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
+  .menu-head .chev { color: var(--secondary-text-color); font-size: 13px; flex: none; }
+  .menu.open .chev { color: var(--primary-color); }
   .menu-body { padding: 2px 16px 14px; }
   .menu-body[hidden] { display: none; }
-  .savebtn { display: inline-block; margin-top: 14px; padding: 11px 22px; border-radius: 999px;
-        border: none; background: #f0b95c; color: #1a1408;
-        font-weight: 700; font-size: 14px; cursor: pointer;
+  .savebtn { display: inline-block; margin-top: 14px; padding: 11px 22px;
+        min-height: 44px; border-radius: 8px;
+        border: 1px solid transparent; background: var(--primary-color, #03a9f4);
+        color: #fff; font-weight: 700; font-size: 14px; cursor: pointer;
         text-decoration: none; }
+  .savebtn.outline { background: transparent;
+        border-color: var(--divider-color); color: var(--primary-color); }
+  .frigaterow .savebtn { margin-top: 0; }
   /* Rows holding a button plus its hint (Copy full report,
      Download learning report): flex, so the button and the
      hint never crowd or paint over each other on a narrow
@@ -617,71 +690,72 @@ _PAGE_HTML = r"""
         align-items: center; margin-top: 14px; }
   .reportrow .savebtn { margin-top: 0; }
   #savemsg { margin-top: 10px; font-size: 13.5px; }
-  #savemsg.ok { color: var(--mint); } #savemsg.err { color: #f0a3a3; }
+  #savemsg.ok { color: var(--success-color); } #savemsg.err { color: var(--error-color); }
   #teachmsg, #askmsg, #dlmsg, #frigatemsg { margin-top: 10px; font-size: 13.5px; }
-  #teachmsg.ok, #askmsg.ok, #dlmsg.ok, #frigatemsg.ok { color: var(--mint); }
-  #teachmsg.err, #askmsg.err, #dlmsg.err, #frigatemsg.err { color: #f0a3a3; }
-  .askspot { border-top: 1px solid #1d2a21; margin-top: 14px;
+  #teachmsg.ok, #askmsg.ok, #dlmsg.ok, #frigatemsg.ok { color: var(--success-color); }
+  #teachmsg.err, #askmsg.err, #dlmsg.err, #frigatemsg.err { color: var(--error-color); }
+  .askspot { border-top: 1px solid var(--divider-color); margin-top: 14px;
         padding-top: 12px; }
   .asktitle { font-size: 17px; font-weight: 700; margin: 2px 0 8px; }
   .askimg { width: 100%; display: block; border-radius: 12px;
-        border: 1px solid var(--line); }
-  .askmeta { color: var(--dim); font-size: 12.5px; margin-top: 7px; }
+        border: 1px solid var(--divider-color); }
+  .askmeta { color: var(--secondary-text-color); font-size: 12.5px; margin-top: 7px; }
   .askbtns { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
-  .askbtn { padding: 10px 18px; border-radius: 999px; cursor: pointer;
-        border: 1px solid #2b4636; background: #1d2f24;
-        color: var(--mint); font-weight: 700; font-size: 14px;
+  .askbtn { padding: 10px 18px; min-height: 44px; border-radius: 8px; cursor: pointer;
+        border: 1px solid transparent; background: var(--success-color);
+        color: #fff; font-weight: 700; font-size: 14px;
         font-family: inherit; }
-  .askbtn.no { background: #2a2118; color: var(--amber);
-        border-color: #57471f; }
-  .askcounts { color: var(--dim); font-size: 13px; margin-top: 12px; }
-  .askbtn.draw { background: #173325; color: var(--mint);
-        border-color: #2f9e68; }
-  .livewrap { position: relative; border-radius: 16px; overflow: hidden;
-        background: #000; border: 1px solid var(--line); }
+  .askbtn.no { background: transparent; color: var(--primary-text-color);
+        border-color: var(--warning-color); }
+  .askcounts { color: var(--secondary-text-color); font-size: 13px; margin-top: 12px; }
+  .askbtn.draw { background: transparent; color: var(--primary-text-color);
+        border-color: var(--success-color); }
+  .livewrap { position: relative; border-radius: 12px; overflow: hidden;
+        background: #000; border: 1px solid var(--divider-color); }
   .livewrap img { width: 100%; display: block; }
   .livewrap .noframe { padding: 44px 16px; text-align: center;
-        color: var(--dim); background: #131a16; font-size: 14px; }
+        color: var(--secondary-text-color); background: #131a16; font-size: 14px; }
   .detbox { position: absolute; border: 2px solid var(--mint);
         border-radius: 6px; pointer-events: none;
         box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
   .detlabel { position: absolute; top: -25px; left: -2px;
-        background: var(--mint); color: #08130c; font-size: 11.5px;
+        background: var(--mint); color: #08130c; font-size: 12px;
         font-weight: 700; padding: 2px 9px; border-radius: 999px;
         white-space: nowrap; }
   .detoverlay { position: absolute; inset: 0; pointer-events: none; }
   .detbox.unsure { border-style: dashed; border-color: var(--amber); }
   .detbox.unsure .detlabel { background: var(--amber); }
   .detcaption { position: absolute; left: 12px; bottom: 12px;
-        padding: 4px 10px; border-radius: 999px; font-size: 11.5px;
+        padding: 4px 10px; border-radius: 999px; font-size: 12px;
         font-weight: 600; background: rgba(10,16,12,.72);
-        color: var(--ink); backdrop-filter: blur(6px); }
-  .striplabel { font-size: 13px; color: var(--dim); margin: 14px 0 6px; }
+        color: #fff; backdrop-filter: blur(6px); }
+  .striplabel { font-size: 13px; color: var(--secondary-text-color); margin: 14px 0 6px; }
   .teachlist { margin-top: 6px; }
   .teachrow { display: flex; align-items: center; gap: 12px;
-        padding: 8px 6px; border-bottom: 1px solid #1d2a21;
+        padding: 8px 6px; border-bottom: 1px solid var(--divider-color);
         cursor: pointer; border-radius: 10px; }
   .teachrow:last-child { border-bottom: none; }
-  .teachrow:hover { background: rgba(255,255,255,.03); }
+  .teachrow:hover { background: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
   .teachrow img { width: 120px; height: 80px; object-fit: cover;
-        border-radius: 10px; border: 2px solid var(--line); flex: none; }
+        border-radius: 10px; border: 2px solid var(--divider-color); flex: none; }
   .teachrow.focused img { border-color: var(--mint); }
   .teachrow .twhen { font-size: 14px; font-weight: 600; }
-  .teachrow .twhat { color: var(--dim); font-size: 12.5px; margin-top: 3px; }
+  .teachrow .twhat { color: var(--secondary-text-color); font-size: 12.5px; margin-top: 3px; }
   .lessonrow { display: flex; align-items: center; gap: 12px;
-        padding: 8px 6px; border-bottom: 1px solid #1d2a21; }
+        padding: 8px 6px; border-bottom: 1px solid var(--divider-color); }
   .lessonrow:last-child { border-bottom: none; }
   .lessonrow img { width: 96px; height: 64px; object-fit: cover;
-        border-radius: 10px; border: 1px solid var(--line); flex: none; }
+        border-radius: 10px; border: 1px solid var(--divider-color); flex: none; }
   .lessonrow .lverdict { font-size: 14.5px; font-weight: 700; }
-  .lessonrow .lwhen { color: var(--dim); font-size: 12.5px; margin-top: 2px; }
-  .snap .teachbtn { margin-top: 6px; padding: 6px 14px;
+  .lessonrow .lwhen { color: var(--secondary-text-color); font-size: 12.5px; margin-top: 2px; }
+  .snap .teachbtn { margin-top: 6px; padding: 6px 14px; min-height: 44px;
         border-radius: 999px; cursor: pointer;
-        border: 1px solid #2b4636; background: #1d2f24;
-        color: var(--mint); font-weight: 700; font-size: 12.5px;
+        border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        color: var(--primary-color); font-weight: 700; font-size: 12.5px;
         font-family: inherit; }
   .drawwrap { position: relative; border-radius: 12px; overflow: hidden;
-        border: 1px solid var(--line); background: #000;
+        border: 1px solid var(--divider-color); background: #000;
         touch-action: none; }
   .drawwrap img { width: 100%; display: block; }
   .drawrect { position: absolute; border: 2px dashed var(--mint);
@@ -691,52 +765,73 @@ _PAGE_HTML = r"""
         border-radius: 50%; background: var(--mint);
         border: 2px solid #08130c; transform: translate(-50%, -50%);
         display: none; pointer-events: none; }
-  .zonewrap { position: relative; border-radius: 16px; overflow: hidden;
-        background: #000; border: 1px solid var(--line);
+  .zonewrap { position: relative; border-radius: 12px; overflow: hidden;
+        background: #000; border: 1px solid var(--divider-color);
         touch-action: none; }
   .zonewrap img { width: 100%; display: block; }
   .zonebox { position: absolute; border: 3px solid; border-radius: 8px;
         pointer-events: none; }
   .zonebox .zonechip { position: absolute; top: 4px; left: 4px;
-        padding: 2px 9px; border-radius: 999px; font-size: 11.5px;
+        padding: 2px 9px; border-radius: 999px; font-size: 12px;
         font-weight: 700; color: #08130c; white-space: nowrap; }
   .zonechips { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
-  .zonechipbtn { padding: 9px 16px; border-radius: 999px; cursor: pointer;
-        border: 1px solid var(--line); background: #1a2820;
-        color: var(--ink); font-weight: 700; font-size: 13.5px;
+  .zonechipbtn { padding: 9px 16px; min-height: 44px; border-radius: 999px; cursor: pointer;
+        border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        color: var(--primary-text-color); font-weight: 700; font-size: 13.5px;
         font-family: inherit; }
-  .zonechipbtn.active { outline: 2px solid currentColor;
-        background: #22392c; }
+  .zonechipbtn.active { outline: 2px solid var(--primary-color);
+        background: var(--secondary-background-color); }
   .zonechipbtn .dot { display: inline-block; width: 9px; height: 9px;
         border-radius: 50%; margin-right: 7px; }
   .zonesvg { position: absolute; inset: 0; width: 100%; height: 100%;
         pointer-events: none; }
   .zonelabels { position: absolute; inset: 0; pointer-events: none; }
   .zonelabel { position: absolute; padding: 2px 9px; border-radius: 999px;
-        font-size: 11.5px; font-weight: 700; color: #08130c;
+        font-size: 12px; font-weight: 700; color: #08130c;
         white-space: nowrap; transform: translate(2px, 2px); }
   .zonecontrols { display: flex; gap: 8px; flex-wrap: wrap;
         align-items: center; margin: 10px 0 4px; }
-  .zonemodebtn { padding: 8px 15px; border-radius: 999px; cursor: pointer;
-        border: 1px solid var(--line); background: #1a2820;
-        color: var(--ink); font-weight: 700; font-size: 13px;
+  .zonemodebtn { padding: 8px 15px; min-height: 44px; border-radius: 999px; cursor: pointer;
+        border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        color: var(--primary-text-color); font-weight: 700; font-size: 13px;
         font-family: inherit; }
-  .zonemodebtn.active { outline: 2px solid var(--mint);
-        background: #22392c; }
-  .zoneremove { padding: 9px 16px; border-radius: 999px; cursor: pointer;
-        border: 1px solid #57471f; background: #2a2118;
-        color: var(--amber); font-weight: 700; font-size: 13.5px;
+  .zonemodebtn.active { outline: 2px solid var(--success-color);
+        background: var(--secondary-background-color); }
+  .zoneremove { padding: 9px 16px; min-height: 44px; border-radius: 999px; cursor: pointer;
+        border: 1px solid var(--warning-color); background: transparent;
+        color: var(--primary-text-color); font-weight: 700; font-size: 13.5px;
         font-family: inherit; }
   .zoneadd { display: flex; gap: 8px; flex-wrap: wrap;
         align-items: center; margin-top: 10px; }
   .zoneadd input[type="text"] { flex: 1 1 180px; padding: 9px 12px;
-        border-radius: 10px; border: 1px solid var(--line);
-        background: #0d130f; color: var(--ink); font-size: 14px; }
+        border-radius: 10px; border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        color: var(--primary-text-color); font-size: 14px; }
   .zonedraftbar { display: flex; gap: 8px; flex-wrap: wrap;
         align-items: center; margin-top: 10px; }
   #zonesmsg { margin-top: 10px; font-size: 13.5px; }
-  #zonesmsg.ok { color: var(--mint); } #zonesmsg.err { color: #f0a3a3; }
-  .foot { color: #6f8577; font-size: 12.5px; margin-top: 22px; line-height: 1.5; }
+  #zonesmsg.ok { color: var(--success-color); } #zonesmsg.err { color: var(--error-color); }
+  .foot { color: var(--secondary-text-color); font-size: 12.5px; margin-top: 22px; line-height: 1.5; }
+  /* Mobile (v1.10.1): one column throughout. Tiles and
+     snapshots 2 across, everything else full width. Hero,
+     Teach photo and Zones drawer full content width; zone
+     chips and buttons wrap, minimum touch height 44px.
+     Teach rows stack (photo on top, time/confidence below).
+     Settings Save spans full width at the bottom of the
+     form. Nothing hidden on mobile — same content, stacked. */
+  @media (max-width: 640px) {
+    body { padding: 12px 12px 24px; }
+    h1 { font-size: 21px; }
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .snaps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cards { grid-template-columns: 1fr; }
+    .teachrow, .lessonrow { flex-direction: column; align-items: flex-start; }
+    .teachrow img, .lessonrow img { width: 100%; height: 140px; }
+    .event { flex-wrap: wrap; }
+    #settingsform .savebtn { width: 100%; }
+  }
 </style>
 </head>
 <body>
@@ -747,6 +842,7 @@ _PAGE_HTML = r"""
     <div class="subtitle">Pet Life — Spike</div></div>
     <div class="headpills"><span id="versionpill" class="verpill" hidden></span><span id="camstate" class="badge"><span class="dot"></span>…</span></div>
   </header>
+  <nav class="jumpnav" aria-label="Sections"><a href="#hero">Live</a><a href="#sec-presence">Presence</a><a href="#sec-teach">Teach</a><a href="#sec-zones">Zones</a><a href="#sec-settings">Settings</a></nav>
   <div class="artbanner"><img src="art/hero.jpg" alt="Spike, the bearded dragon"></div>
   <div class="hero" id="hero">
     <div class="noframe" id="noframe">Waiting for the first frame…</div>
@@ -757,12 +853,12 @@ _PAGE_HTML = r"""
     <div class="herochips" id="herochips"></div>
   </div>
   <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
-  <div class="reportrow"><span class="sub" id="frigatesource">Camera source: Frigate only — Discovering Frigate</span><button id="frigaterediscover" type="button" class="savebtn">Retry Frigate discovery</button><span class="sub" id="frigatemsg"></span></div>
+  <div class="frigaterow"><span class="dot" id="frigatedot"></span><span id="frigatesource">Camera source: Frigate only — Discovering Frigate</span><button id="frigaterediscover" type="button" class="savebtn">Retry Frigate discovery</button><span class="sub" id="frigatemsg"></span></div>
 
   <h2>Today at a glance</h2>
   <div class="tiles" id="today"><span class="sub">…</span></div>
 
-  <h2>Presence</h2>
+  <h2 id="sec-presence">Presence</h2>
   <div class="cards" id="cards"></div>
 
   <h2>Events</h2>
@@ -773,15 +869,28 @@ _PAGE_HTML = r"""
 
   <h2>System</h2>
   <div class="tiles" id="system"></div>
-  <div class="reportrow"><button id="copyreport" type="button" class="savebtn">Copy full report</button><span class="sub" id="reportmsg"></span></div>
+  <div class="reportrow"><button id="copyreport" type="button" class="savebtn outline">Copy full report</button><span class="sub" id="reportmsg"></span></div>
 
-  <h2>Settings</h2>
+  <h2>Diagnostics</h2>
   <div class="panelbox">
-    <div id="settings"><span class="sub">…</span></div>
-    <div id="savemsg"></div>
+    <div id="diagnostics"><span class="sub">Not run yet.</span></div>
+    <div class="reportrow"><button id="rundiag" type="button" class="savebtn">Run all checks</button><button id="testconn" type="button" class="savebtn">Test Frigate connection</button><span class="sub" id="diagmsg"></span></div>
+    <div class="reportrow"><a id="diagreport" class="savebtn outline" href="api/diagnostics-report" download="animal-detector-diagnostics.txt">Download diagnostics report</a><span class="sub">Plain-words checks: Frigate, frames, model, detection, MQTT, storage.</span></div>
   </div>
 
-  <h2>Teach the AI</h2>
+  <h2>Behaviour history</h2>
+  <div class="panelbox">
+    <div id="behaviour"><span class="sub">…</span></div>
+  </div>
+
+  <h2>Feeding</h2>
+  <div class="panelbox">
+    <div id="feeding"><span class="sub">…</span></div>
+    <div class="reportrow"><input id="feednote" type="text" placeholder="Fed Spike — e.g. 5 crickets" style="flex:1"><button id="logfeed" type="button" class="savebtn">Log feeding</button><span class="sub" id="feedmsg"></span></div>
+  </div>
+
+
+  <h2 id="sec-teach">Teach the AI</h2>
   <div class="panelbox">
     <div id="teachlive"></div>
     <div class="askspot" id="askspot"></div>
@@ -793,14 +902,21 @@ _PAGE_HTML = r"""
   <h2>Learning progress</h2>
   <div class="panelbox">
     <div id="learning"><span class="sub">…</span></div>
-    <div class="reportrow"><a id="learningreport" class="savebtn" href="api/learning-report" download="animal-detector-learning-report.txt">Download learning report</a><span class="sub">Hand this to Muse — it is the AI's feedback on what it is getting wrong and what it still needs to learn.</span></div>
+    <div class="reportrow"><a id="learningreport" class="savebtn outline" href="api/learning-report" download="animal-detector-learning-report.txt">Download learning report</a><span class="sub">Hand this to Muse — it is the AI's feedback on what it is getting wrong and what it still needs to learn.</span></div>
   </div>
 
-  <h2>Zones</h2>
+  <h2 id="sec-zones">Zones</h2>
   <div class="panelbox">
     <div id="zones"><span class="sub">…</span></div>
     <div id="zonesmsg"></div>
   </div>
+
+  <h2 id="sec-settings">Settings</h2>
+  <div class="panelbox">
+    <div id="settings"><span class="sub">…</span></div>
+    <div id="savemsg"></div>
+  </div>
+
 
   <p class="foot">This page shows what the detector sees. Its controls
     do two things only: edit this app's own settings (saved through
@@ -1026,16 +1142,28 @@ function render(s){
       ? "Snapshots — the camera's stream didn't answer, showing " +
         "the newest pictures instead"
       : (s.frame_at ? "Frame " + ageText(s.frame_at) + " · " + new Date(s.frame_at).toLocaleTimeString() : "");
-  // Camera source (v1.9.10): Frigate only, always — the one
-  // line that says what detection is actually using, so the
+  // Camera source (v1.9.10): Frigate only, always — the
+  // status row that says what detection is actually using, so the
   // owner can see what auto-detect found without digging
   // out the full report. The live view above is a separate
   // picture (its source is the "Live through …" line) and
   // never feeds detection.
   const fs = $("frigatesource");
   if (fs){
+    const ftext = {
+      discovering: "Discovering Frigate",
+      connecting: "Connecting to Frigate",
+      connected: "Connected — receiving frames",
+      unavailable: "Frigate unavailable — retrying",
+      "camera-not-found": "Camera not found",
+      "multiple-cameras":
+        "Multiple possible cameras — selection required",
+      "invalid-frame": "Invalid frame received",
+      "auth-error": "Authentication or permission error",
+    };
     let t = "Camera source: Frigate only — " +
-      (s.frigate_status || "Discovering Frigate");
+      (ftext[s.frigate_status] || s.frigate_status ||
+       "Discovering Frigate");
     if (s.frigate_camera) t += " · " + s.frigate_camera;
     if (s.frigate_last_frame_at){
       t += " · last frame " +
@@ -1046,6 +1174,19 @@ function render(s){
         (s.frigate_failures === 1 ? "" : "s") + " in a row";
     }
     fs.textContent = t;
+    const fd = $("frigatedot");
+    if (fd){
+      // Plain words end to end (v1.9.10): the worker sends
+      // "Connected — receiving frames" etc., not machine
+      // values — match both, so the dot always agrees with
+      // the words beside it. Connected = green, discovering /
+      // connecting = amber (unsure), every failure = red.
+      const _fs = String(s.frigate_status || "");
+      fd.className = "dot " + ((_fs === "connected" ||
+        _fs === "Connected — receiving frames") ? "ok" :
+        (_fs === "discovering" || _fs === "Discovering Frigate" ||
+         _fs === "connecting" || _fs === "Connecting to Frigate") ? "warn" : "bad");
+    }
   }
   setHero(s);
   renderHeroDetections(s);
@@ -1121,7 +1262,142 @@ function render(s){
   renderTeachList(s);
   renderLessons(s);
   renderLearning(s);
+  renderDiagnostics(s);
+  renderBehaviour(s);
+  renderFeeding(s);
   renderZones(s);
+}
+// Diagnostics, behaviour history, feeding (v1.10.0): rendered
+// from the status tick. Diagnostics only change when the owner
+// taps "Run all checks" (the result is cached server-side);
+// behaviour/feeding show real tracker data, or an honest
+// "no data yet" — never example numbers.
+function renderDiagnostics(s){
+  const el = $("diagnostics");
+  if (!el) return;
+  const d = s.diagnostics;
+  let html = '<div>Frigate status: <b>' + esc(s.frigate_status || "unknown") + '</b>' +
+    (s.frigate_camera ? ' — camera ' + esc(s.frigate_camera) : '') +
+    (s.frigate_url ? ' at ' + esc(s.frigate_url) : '') +
+    (s.frigate_discovered && s.frigate_discovered.length > 1 ? ' — found cameras: ' + esc(s.frigate_discovered.join(", ")) + ' — set frigate_camera to pick one' : '') +
+    '</div>';
+  html += '<div class="sub">Frame source now: ' + esc(s.frame_source || "none yet") +
+    (s.frame_at ? ' (last frame ' + esc(s.frame_at) + ')' : '') +
+    (s.stale ? ' — frame is stale' : '') + '.</div>';
+  if (!d || !d.checks){
+    html += '<div class="sub">Diagnostics not run yet — tap "Run all checks".</div>';
+    el.innerHTML = html;
+    return;
+  }
+  html += '<div class="sub">Last run: ' + esc(d.at || "") + ' — ' + esc(d.summary || "") + '.</div>';
+  html += d.checks.map(c =>
+    '<div><b>' + esc(c.label) + ':</b> ' + esc(c.status) + ' — ' + esc(c.detail) + '</div>').join("");
+  const hist = s.source_history || [];
+  if (hist.length){
+    html += '<div class="sub">Frame source changes (newest first):</div>' +
+      hist.slice().reverse().map(h =>
+        '<div class="sub">' + esc(h.at || "") + ': ' + esc(String(h.from)) + ' → ' + esc(String(h.to)) + ' — ' + esc(h.reason || "") + '</div>').join("");
+  }
+  el.innerHTML = html;
+}
+function renderBehaviour(s){
+  const el = $("behaviour");
+  if (!el) return;
+  const b = s.behaviour || {};
+  const hourly = b.hourly || [];
+  const trend = b.trend || [];
+  const timeline = b.timeline || [];
+  if (!hourly.length && !trend.length && !timeline.length){
+    el.innerHTML = '<span class="sub">No behaviour history yet — activity tracking records it once Spike is seen.</span>';
+    return;
+  }
+  let html = "";
+  if (hourly.length){
+    html += '<div class="sub">Today by hour (minutes basking / hide / feed):</div>' +
+      hourly.map(h => '<div>' + String(h.hour).padStart(2, "0") + ':00 — basking ' +
+        (h.basking_s / 60).toFixed(1) + ', hide ' + (h.hide_s / 60).toFixed(1) +
+        ', feed ' + (h.feed_s / 60).toFixed(1) + '</div>').join("");
+  }
+  if (trend.length){
+    html += '<div class="sub">Last ' + trend.length + ' days (minutes basking / hide / feed / active):</div>' +
+      trend.map(d => '<div>' + esc(d.date) + ' — basking ' + (d.basking_s / 60).toFixed(1) +
+        ', hide ' + (d.hide_s / 60).toFixed(1) + ', feed ' + (d.feed_s / 60).toFixed(1) +
+        ', active ' + (d.active_s / 60).toFixed(1) + '</div>').join("");
+  }
+  if (timeline.length){
+    html += '<div class="sub">Timeline (newest first):</div>' +
+      timeline.slice(0, 10).map(e => '<div>' + esc(e.ts || "") + ' — ' + esc(e.type) +
+        (e.zone ? ' (' + esc(e.zone) + ')' : '') + ' — ' + esc(e.detail || "") + '</div>').join("");
+  }
+  el.innerHTML = html;
+}
+function renderFeeding(s){
+  const el = $("feeding");
+  if (!el) return;
+  const f = s.feeding || {};
+  const log = f.log || [];
+  const events = f.events || [];
+  let html = "";
+  if (events.length){
+    html += '<div class="sub">Possible feeding events (labelled possible — not proof Spike ate):</div>' +
+      events.map(e => '<div>' + esc(e.ts || "") + ' — possible feeding' +
+        (typeof e.confidence === "number" ? ' (confidence ' + e.confidence.toFixed(2) + ')' : '') +
+        ' — verdict: ' + esc(e.verdict || "not answered") +
+        ' <button type="button" class="askbtn" data-feed-yes="' + e.id + '">Yes, that was feeding</button>' +
+        ' <button type="button" class="askbtn no" data-feed-no="' + e.id + '">No, not feeding</button></div>').join("");
+  } else {
+    html += '<div class="sub">No possible feeding events yet.</div>';
+  }
+  if (log.length){
+    html += '<div class="sub">Feeding log:</div>' +
+      log.map(l => '<div>' + esc(l.ts || "") + ' — ' + esc(l.source || "") + ' — ' + esc(l.note || "") + '</div>').join("");
+  } else {
+    html += '<div class="sub">No manual feeding entries yet.</div>';
+  }
+  el.innerHTML = html;
+  el.querySelectorAll("[data-feed-yes]").forEach(b => b.addEventListener("click", () => confirmFeeding(b.getAttribute("data-feed-yes"), "yes")));
+  el.querySelectorAll("[data-feed-no]").forEach(b => b.addEventListener("click", () => confirmFeeding(b.getAttribute("data-feed-no"), "no")));
+}
+async function postForm(path, fields){
+  const body = new URLSearchParams(fields);
+  body.set("token", FORM_TOKEN);
+  const r = await fetch(path, {method: "POST", body});
+  return r.json();
+}
+async function runDiagnostics(){
+  const msg = $("diagmsg");
+  if (msg) msg.textContent = "Running checks…";
+  try {
+    const out = await postForm("diagnostics/run", {});
+    if (msg) msg.textContent = out.ok ? ("Done — " + (out.diagnostics.summary || "")) : (out.message || "Checks failed.");
+  } catch (e) { if (msg) msg.textContent = "Could not run checks."; }
+  tick();
+}
+async function testConnection(){
+  const msg = $("diagmsg");
+  if (msg) msg.textContent = "Testing Frigate…";
+  try {
+    const out = await postForm("test-connection", {});
+    if (msg) msg.textContent = out.ok ? out.detail : out.detail;
+  } catch (e) { if (msg) msg.textContent = "Could not test the connection."; }
+}
+async function confirmFeeding(id, verdict){
+  const msg = $("feedmsg");
+  try {
+    const out = await postForm("feeding/confirm", {event_id: id, verdict});
+    if (msg) msg.textContent = out.ok ? "Saved." : (out.message || "Could not save.");
+  } catch (e) { if (msg) msg.textContent = "Could not save."; }
+  tick();
+}
+async function logFeeding(){
+  const msg = $("feedmsg");
+  const note = ($("feednote") || {}).value || "";
+  try {
+    const out = await postForm("feeding/log", {note});
+    if (msg) msg.textContent = out.ok ? "Logged." : (out.message || "Could not log.");
+    if (out.ok && $("feednote")) $("feednote").value = "";
+  } catch (e) { if (msg) msg.textContent = "Could not log."; }
+  tick();
 }
 async function copyReport(){
   // Full app report (v1.9.0): fetch the plain-text report
@@ -1150,11 +1426,11 @@ async function copyReport(){
 const SETTINGS_GROUPS = [
   {title: "Camera & scanning", keys: ["camera_entity", "scan_interval", "analysis_width", "frigate_url", "frigate_camera"]},
   {title: "Detection", keys: ["motion_threshold", "min_blob_area", "confidence_threshold", "moving_motion_threshold"]},
-  {title: "Zones & behaviour", keys: ["basking_settle_seconds", "hide_timeout_minutes", "activity_enabled", "activity_gap_seconds"]},
+  {title: "Zones & behaviour", keys: ["basking_settle_seconds", "hide_timeout_minutes", "activity_enabled", "activity_gap_seconds", "track_grace_seconds", "feeding_settle_seconds"]},
   {title: "AI model", keys: ["model_sha256", "labelmap_path"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
-  {title: "Notifications", keys: ["notify_service", "notify_events"]},
+  {title: "Notifications", keys: ["notify_service", "notify_events", "quiet_hours_start", "quiet_hours_end"]},
   {title: "System", keys: ["log_level"]},
 ];
 function fieldHtmlFor(f, st){
@@ -1481,8 +1757,9 @@ function renderSettings(s){
     }
   });
 }
-// "Teach the AI" spot (v1.5.4): its own section at the bottom
-// of the page — the owner's placement ruling — NOT a settings
+// "Teach the AI" spot (v1.5.4): its own section on the page
+// (before Zones; Settings sits at the bottom since v1.10.1) —
+// the owner's placement ruling — NOT a settings
 // menu and NOT inside the settings form. It holds the "What to
 // look for" chooser as its own mini-form (marked _form=teach so
 // the server parses ONLY model_path out of its post; a chooser
@@ -2506,6 +2783,12 @@ if (frigBtn) frigBtn.addEventListener("click", async () => {
     frigBtn.disabled = false;
   }
 });
+const diagBtn = $("rundiag");
+if (diagBtn) diagBtn.addEventListener("click", runDiagnostics);
+const connBtn = $("testconn");
+if (connBtn) connBtn.addEventListener("click", testConnection);
+const feedBtn = $("logfeed");
+if (feedBtn) feedBtn.addEventListener("click", logFeeding);
 setInterval(tick, 3000);
 </script>
 </body>
@@ -2522,7 +2805,9 @@ class PanelState:
                  sampler=None, settings_fields: list | None = None,
                  on_save=None, update_checker=None, model_dir: str = "",
                  feedback_root: str = "", model_downloader=None,
-                 crash_log_dir: str = "", activity_summary=None):
+                 crash_log_dir: str = "", activity_summary=None,
+                 tracker=None, diagnostics_provider=None,
+                 test_connection=None):
         # "What to look for" chooser (v1.5.3): the folder the panel
         # scans, display-only, for model files the owner can pick
         # as model_path (main.py passes /share/animal_detector).
@@ -2548,6 +2833,22 @@ class PanelState:
         # instead of inventing the section.
         self._crash_log_dir = crash_log_dir or ""
         self._activity_summary = activity_summary
+        # v1.10.0: the activity tracker (for hourly/trend/timeline/
+        # feeding), the diagnostics provider (Worker.run_diagnostics)
+        # and the Frigate test-connection callable (Worker).
+        # All optional — a panel without a worker reports "not
+        # available" for those sections instead of inventing data.
+        self._tracker = tracker
+        self._diagnostics_provider = diagnostics_provider
+        self._test_connection = test_connection
+        self._diagnostics_last: dict | None = None
+        # Frigate-state history (v1.10.0, rebased): every
+        # frigate_status() change the worker records, newest
+        # last, capped at 20 — Frigate states, not frame-source
+        # switches, because Frigate is the only source.
+        self._source_history: list[dict] = []
+        self._inference_reused: int = 0
+        self._inference_runs: int = 0
         self.camera_entity = camera_entity
         self.mode = mode
         self.snapshot_dir = snapshot_dir
@@ -2606,24 +2907,37 @@ class PanelState:
         self._frigate_camera = ""
         self._frigate_url = ""
         self._frigate_probed = False
-        # Frigate-only status (v1.9.10): the worker's plain-
-        # words connection status, when the last good frame
-        # arrived, how many frame fetches failed in a row,
-        # and the last failure — the panel home's "Camera
-        # source: Frigate only" line and the full report are
-        # built from these, so the owner can see what
-        # auto-detect found without digging out a report.
+        # Frigate-only status (v1.9.10): the worker's
+        # plain-words connection state ("Discovering
+        # Frigate", "Connecting to Frigate", "Connected —
+        # receiving frames", "Frigate unavailable —
+        # retrying", "Camera not found", "Multiple possible
+        # cameras — selection required", "Invalid frame
+        # received", "Authentication or permission error"),
+        # when the last good frame arrived, how many frame
+        # fetches failed in a row, and the last failure —
+        # the panel home's "Camera source: Frigate only"
+        # line and the full report show it as-is, so the
+        # owner can see what auto-detect found without
+        # digging out a report. A machine value handed in
+        # via update() is translated to plain words there.
         self._frigate_status = "Discovering Frigate"
         self._frigate_last_frame_at: str | None = None
         self._frigate_failures = 0
         self._frigate_last_error: str | None = None
+        # Frigate selection (v1.9.10): the cameras needing a
+        # human pick when several could match the enclosure
+        # (empty when the choice is settled or nothing was
+        # found). The report lists them.
+        self._frigate_selection: list[str] = []
         # Retry Frigate discovery (v1.9.10): main() wires the
-        # worker's rediscover_frigate() in after the worker
-        # is built (the panel is constructed first, so the
-        # callback cannot arrive in the constructor). None
-        # means the panel offers no retry — the button then
-        # says so instead of pretending to work.
-        self._on_frigate_rediscover = None
+        # worker's retry_frigate_discovery() in as a plain
+        # attribute after the worker is built (the panel is
+        # constructed first, so the callback cannot arrive in
+        # the constructor). None means the panel offers no
+        # retry — the button then says so instead of
+        # pretending to work.
+        self.on_frigate_retry = None
         self._stale = False
         self._failures_today = 0
         self._meta: dict = {}
@@ -2918,33 +3232,165 @@ class PanelState:
     _FRIGATE_UNSET = object()
 
     def set_frigate_rediscover(self, callback) -> None:
-        """Wire the worker's rediscover_frigate() in (v1.9.10).
+        """Wire the worker's rediscover_frigate() (v1.9.10).
 
         main() calls this after the worker is built — the
         panel is constructed first, so the callback cannot
-        arrive in the constructor. The callback returns
-        (ok, message); the panel's POST /frigate/rediscover
-        handler reports exactly that back to the page.
+        arrive in the constructor.
         """
-        self._on_frigate_rediscover = callback
+        with self._lock:
+            self.on_frigate_retry = callback
 
     def rediscover_frigate(self) -> tuple[bool, str]:
         """Re-run Frigate discovery now (POST /frigate/rediscover).
 
         One tap in the panel: the worker probes again
         immediately instead of waiting for the next automatic
-        retry. No worker wired (a panel without one) means
-        no discovery to run — the button then says so.
+        retry. The callback is the worker's
+        rediscover_frigate(), which returns (ok, message); a
+        callback that returns nothing counts as ran-ok. No
+        worker wired (a panel without one) means no discovery
+        to run — the button then says so.
         """
-        callback = self._on_frigate_rediscover
+        callback = self.on_frigate_retry
         if callback is None:
             return (False,
                     "Frigate discovery is not available on this "
                     "panel — restart the add-on and try again.")
         try:
-            return callback()
+            result = callback()
         except Exception as exc:
             return (False, f"Frigate discovery failed: {exc}")
+        if isinstance(result, tuple) and len(result) == 2:
+            return bool(result[0]), str(result[1])
+        return (True, "Frigate discovery re-run — check the "
+                      "status line for what it found.")
+
+    def retry_frigate(self) -> tuple[bool, str]:
+        """Alias for rediscover_frigate() (old /frigate/retry route)."""
+        return self.rediscover_frigate()
+
+    def attach_tracker(self, tracker) -> None:
+        """v1.10.0: the activity tracker for history/feeding."""
+        with self._lock:
+            self._tracker = tracker
+
+    def set_diagnostics_provider(self, provider) -> None:
+        """v1.10.0: callable returning Worker.run_diagnostics()."""
+        with self._lock:
+            self._diagnostics_provider = provider
+
+    def set_test_connection(self, fn) -> None:
+        """v1.10.0: callable returning frigate.test_connection()."""
+        with self._lock:
+            self._test_connection = fn
+
+    def run_diagnostics(self) -> dict:
+        """Run all checks via the provider; caches the last run."""
+        provider = self._diagnostics_provider
+        if provider is None:
+            return {"checks": [], "summary": "diagnostics not available",
+                    "at": None}
+        try:
+            result = provider()
+        except Exception:
+            return {"checks": [], "summary": "diagnostics failed to run",
+                    "at": None}
+        if isinstance(result, dict) and result.get("checks") is not None:
+            with self._lock:
+                self._diagnostics_last = result
+            return result
+        return {"checks": [], "summary": "diagnostics not available",
+                "at": None}
+
+    def test_connection(self) -> dict:
+        """Test the Frigate connection via the worker callable."""
+        fn = self._test_connection
+        if fn is None:
+            return {"ok": False,
+                    "detail": "Test connection is not available — "
+                              "no worker is attached to this panel.",
+                    "cameras": []}
+        try:
+            result = fn()
+        except Exception as exc:
+            return {"ok": False, "detail": f"Test failed: {exc}",
+                    "cameras": []}
+        return result if isinstance(result, dict) else {
+            "ok": False, "detail": "Test returned an unexpected result.",
+            "cameras": []}
+
+    def log_feeding(self, note: str) -> tuple[bool, str]:
+        """v1.10.0: one manual feeding-log entry via the tracker."""
+        if self._tracker is None:
+            return False, "Feeding log is not available — activity tracking is off."
+        note = str(note or "").strip()
+        if not note:
+            return False, "Write what Spike was fed first."
+        entry_id = self._tracker.log_feeding(
+            datetime.now().astimezone(), source="manual", note=note)
+        if entry_id is None:
+            return False, "Could not save the feeding entry."
+        return True, "Feeding logged."
+
+    def confirm_feeding(self, event_id, verdict: str) -> tuple[bool, str]:
+        """v1.10.0: confirm/correct a possible-feeding event."""
+        if self._tracker is None:
+            return False, "Feeding events are not available — activity tracking is off."
+        try:
+            event_id = int(event_id)
+        except (TypeError, ValueError):
+            return False, "That feeding event could not be found."
+        ok = self._tracker.confirm_event(event_id, verdict)
+        if not ok:
+            return False, "That feeding event could not be found, or the answer was not yes/no."
+        return True, "Saved — thank you, that helps the AI learn."
+
+    def behaviour_history(self) -> dict:
+        """v1.10.0: hourly + trend + timeline for the panel/report."""
+        if self._tracker is None:
+            return {"hourly": [], "trend": [], "timeline": [],
+                    "feeding_log": [], "feeding_events": []}
+        try:
+            cls = "bearded_dragon"
+            return {
+                "hourly": self._tracker.hourly_summary(cls),
+                "trend": self._tracker.daily_trend(cls, days=7),
+                "timeline": self._tracker.timeline(cls, limit=20),
+                "feeding_log": self._tracker.list_feeding_log(limit=20),
+                "feeding_events": [
+                    e for e in self._tracker.timeline(cls, limit=50)
+                    if e.get("type") == "feeding_possible"][:10],
+            }
+        except Exception:
+            return {"hourly": [], "trend": [], "timeline": [],
+                    "feeding_log": [], "feeding_events": []}
+
+    def diagnostics_report(self) -> str:
+        """Plain-text diagnostics report (v1.10.0)."""
+        out = ["Animal Detector — diagnostics report",
+               "Generated: " + datetime.now().astimezone().isoformat()]
+        result = self.run_diagnostics()
+        out.append("Summary: " + str(result.get("summary") or "not available"))
+        checks = result.get("checks") or []
+        if not checks:
+            out.append("No checks ran — diagnostics is not available "
+                       "in this run.")
+        for check in checks:
+            out.append(f"- {check.get('label')}: {check.get('status')} — "
+                       f"{check.get('detail')}")
+        out.append("")
+        out.append("Frigate status history:")
+        hist = list(self._source_history)
+        if not hist:
+            out.append("No frame source change has been recorded yet.")
+        for entry in hist:
+            out.append(f"- {entry.get('at')}: {entry.get('from')} -> "
+                       f"{entry.get('to')} ({entry.get('reason')})")
+        out.append("")
+        out.append("Camera observations are not a veterinary diagnosis.")
+        return "\n".join(out) + "\n"
+
 
     @staticmethod
     def _norm_detection(item) -> dict:
@@ -2970,8 +3416,18 @@ class PanelState:
                frigate_status=_FRIGATE_UNSET,
                frigate_last_frame_at=_FRIGATE_UNSET,
                frigate_failures=_FRIGATE_UNSET,
-               frigate_last_error=_FRIGATE_UNSET) -> None:
+               frigate_last_error=_FRIGATE_UNSET,
+               frigate_selection=_FRIGATE_UNSET,
+               source_history=None,
+               inference_reused=None,
+               inference_runs=None) -> None:
         with self._lock:
+            if source_history is not None:
+                self._source_history = list(source_history)[-20:]
+            if inference_reused is not None:
+                self._inference_reused = int(inference_reused)
+            if inference_runs is not None:
+                self._inference_runs = int(inference_runs)
             if frame is not None:
                 self._frame = frame
                 self._frame_at = frame_at
@@ -3005,8 +3461,16 @@ class PanelState:
             if frigate_probed is not PanelState._FRIGATE_UNSET:
                 self._frigate_probed = bool(frigate_probed)
             if frigate_status is not PanelState._FRIGATE_UNSET:
-                self._frigate_status = str(
-                    frigate_status or "Discovering Frigate")
+                # Plain words end to end (v1.9.10 worker +
+                # spec tests hand in plain words; a machine
+                # value is translated, anything else falls
+                # back to "Discovering Frigate").
+                _fs = str(frigate_status or "discovering")
+                if _fs in PanelState._FRIGATE_STATUS_TEXT:
+                    _fs = PanelState._FRIGATE_STATUS_TEXT[_fs]
+                elif _fs not in PanelState._FRIGATE_STATUS_TEXT.values():
+                    _fs = "Discovering Frigate"
+                self._frigate_status = _fs
             if frigate_last_frame_at is not PanelState._FRIGATE_UNSET:
                 self._frigate_last_frame_at = (
                     frigate_last_frame_at or None)
@@ -3014,6 +3478,9 @@ class PanelState:
                 self._frigate_failures = int(frigate_failures or 0)
             if frigate_last_error is not PanelState._FRIGATE_UNSET:
                 self._frigate_last_error = frigate_last_error or None
+            if frigate_selection is not PanelState._FRIGATE_UNSET:
+                self._frigate_selection = list(
+                    frigate_selection or [])
             det_passed = detections is not PanelState._DETECTIONS_UNSET
             cand_passed = candidate is not PanelState._CANDIDATE_UNSET
             if det_passed:
@@ -3210,6 +3677,25 @@ class PanelState:
         base["frigate_last_frame_at"] = self._frigate_last_frame_at
         base["frigate_failures"] = self._frigate_failures
         base["frigate_last_error"] = self._frigate_last_error
+        base["frigate_selection"] = (
+            list(self._frigate_selection)
+            or (list(self._frigate_discovered)
+                if "Multiple" in str(self._frigate_status) else []))
+        base["source_history"] = list(self._source_history)
+        base["diagnostics"] = self._diagnostics_last
+        base["inference_reused"] = self._inference_reused
+        base["inference_runs"] = self._inference_runs
+        try:
+            base["quiet_hours_active"] = in_quiet_hours(
+                datetime.now().astimezone(),
+                self._settings.get("quiet_hours_start"),
+                self._settings.get("quiet_hours_end"))
+        except Exception:
+            base["quiet_hours_active"] = False
+        behaviour = self.behaviour_history()
+        base["behaviour"] = behaviour
+        base["feeding"] = {"log": behaviour.get("feeding_log") or [],
+                           "events": behaviour.get("feeding_events") or []}
         # Live source labelling (v1.8.0): which source the page
         # should show, and in which mode. "live" is the EFFECTIVE
         # flag the page's stream surfaces key off: for an RTSP
@@ -3275,6 +3761,22 @@ class PanelState:
             base["zones_canvas"] = {"source": None, "snapshot": None}
         return base
 
+    #: Machine Frigate status -> the report's plain words
+    #: (v1.9.10). status() carries the machine value; the
+    #: reports and the panel home translate through here, so
+    #: the same state never reads two different ways.
+    _FRIGATE_STATUS_TEXT = {
+        "discovering": "Discovering Frigate",
+        "connecting": "Connecting to Frigate",
+        "connected": "Connected — receiving frames",
+        "unavailable": "Frigate unavailable — retrying",
+        "camera-not-found": "Camera not found",
+        "multiple-cameras":
+            "Multiple possible cameras — selection required",
+        "invalid-frame": "Invalid frame received",
+        "auth-error": "Authentication or permission error",
+    }
+
     @staticmethod
     def _frigate_status_lines(st: dict) -> list[str]:
         """The Frigate-only status block, for both reports.
@@ -3286,15 +3788,30 @@ class PanelState:
         Muse shows exactly what auto-detect found and why
         detection is or is not running, with no digging.
         """
+        _raw = str(st.get("frigate_status") or "discovering")
+        status_text = PanelState._FRIGATE_STATUS_TEXT.get(_raw)
+        if status_text is None:
+            # Already plain words (worker + tests hand them in
+            # as such), or unknown — never invent a status.
+            if _raw in PanelState._FRIGATE_STATUS_TEXT.values():
+                status_text = _raw
+            else:
+                status_text = "Discovering Frigate"
         lines = [
             "Detection source: Frigate only",
-            "Frigate status: " + str(
-                st.get("frigate_status") or "Discovering Frigate"),
+            "Frigate status: " + status_text,
         ]
         if st.get("frigate_camera"):
             lines.append("Frigate camera: " + str(st["frigate_camera"]))
         if st.get("frigate_url"):
             lines.append("Frigate URL: " + str(st["frigate_url"]))
+        selection = list(st.get("frigate_selection") or [])
+        if not selection and "Multiple" in status_text:
+            selection = list(st.get("frigate_discovered") or [])
+        if selection:
+            lines.append("Cameras needing a pick: "
+                         + ", ".join(selection)
+                         + " — set frigate_camera to pick one")
         if st.get("frigate_last_frame_at"):
             lines.append("Last Frigate frame: "
                          + str(st["frigate_last_frame_at"]))
@@ -3488,6 +4005,84 @@ class PanelState:
                              f"{mins(snap.get('baseline_basking_minutes'))} "
                              f"min/day over {snap.get('baseline_days')} days")
                 line(text)
+
+        section("Diagnostics")
+        diag = self._diagnostics_last
+        if diag and diag.get("checks"):
+            line("Last run: " + str(diag.get("at") or "unknown")
+                 + " — " + str(diag.get("summary") or ""))
+            for check in diag["checks"]:
+                line(f"- {check.get('label')}: {check.get('status')} — "
+                     f"{check.get('detail')}")
+        else:
+            line("Diagnostics have not been run yet — tap \"Run all "
+                 "checks\" in the panel, or GET /api/diagnostics.")
+        line("Frigate status: " + str(st.get("frigate_status") or "unknown"))
+        hist = st.get("source_history") or []
+        if hist:
+            line("Frigate status changes (every change is logged):")
+            for entry in hist:
+                line(f"  {entry.get('at')}: {entry.get('from')} -> "
+                     f"{entry.get('to')} ({entry.get('reason')})")
+        else:
+            line("No frame source change has been recorded yet.")
+        line(f"Inference runs: {st.get('inference_runs')}, "
+             f"reused on identical frames: {st.get('inference_reused')}")
+
+        section("Behaviour history")
+        behaviour = self.behaviour_history()
+        hourly = behaviour.get("hourly") or []
+        trend = behaviour.get("trend") or []
+        timeline = behaviour.get("timeline") or []
+        if not hourly and not trend and not timeline:
+            line("No behaviour history yet — activity tracking "
+                 "records it once Spike is seen.")
+        else:
+            if hourly:
+                line("Today by hour (minutes basking / hide / feed):")
+                for h in hourly:
+                    line(f"  {int(h.get('hour', 0)):02d}:00 — basking "
+                         f"{h.get('basking_s', 0) / 60:.1f}, hide "
+                         f"{h.get('hide_s', 0) / 60:.1f}, feed "
+                         f"{h.get('feed_s', 0) / 60:.1f}")
+            if trend:
+                line(f"Last {len(trend)} days (minutes basking / hide / "
+                     "feed / active):")
+                for d in trend:
+                    line(f"  {d.get('date')} — basking "
+                         f"{d.get('basking_s', 0) / 60:.1f}, hide "
+                         f"{d.get('hide_s', 0) / 60:.1f}, feed "
+                         f"{d.get('feed_s', 0) / 60:.1f}, active "
+                         f"{d.get('active_s', 0) / 60:.1f}")
+            if timeline:
+                line("Timeline (newest first):")
+                for entry in timeline[:10]:
+                    line(f"  {entry.get('ts')}: {entry.get('type')} "
+                         f"({entry.get('zone') or ''}) "
+                         f"{entry.get('detail') or ''}")
+
+        section("Feeding")
+        feeding_log = behaviour.get("feeding_log") or []
+        feeding_events = behaviour.get("feeding_events") or []
+        if feeding_events:
+            line("Possible feeding events (labelled possible — "
+                 "not proof Spike ate):")
+            for entry in feeding_events[:10]:
+                conf = entry.get("confidence")
+                line(f"  {entry.get('ts')}: possible feeding"
+                     + (f" (confidence {conf:.2f})"
+                        if isinstance(conf, (int, float)) else "")
+                     + f" — verdict: {entry.get('verdict') or 'not answered'}")
+        else:
+            line("No possible feeding events yet.")
+        if feeding_log:
+            line("Feeding log (manual entries):")
+            for entry in feeding_log[:10]:
+                line(f"  {entry.get('ts')}: {entry.get('source')} — "
+                     f"{entry.get('note')}")
+        else:
+            line("No manual feeding entries yet.")
+        line("Camera observations are not a veterinary diagnosis.")
 
         section("Zones")
         zones = st.get("zones") or []
@@ -3953,6 +4548,21 @@ def _make_handler(state: PanelState):
                                "Content-Disposition":
                                    "attachment; filename="
                                    "\"animal-detector-learning-report.txt\""})
+            elif path == "/api/diagnostics":
+                # v1.10.0: the last diagnostics run (or an empty
+                # "not run yet" result) as JSON.
+                result = state._diagnostics_last or {
+                    "checks": [], "summary": "not run yet", "at": None}
+                self._send(200, json.dumps(result).encode("utf-8"),
+                           "application/json")
+            elif path == "/api/diagnostics-report":
+                # v1.10.0: plain-text diagnostics report download.
+                self._send(200, state.diagnostics_report().encode("utf-8"),
+                           "text/plain; charset=utf-8",
+                           extra_headers={
+                               "Content-Disposition":
+                                   "attachment; filename="
+                                   "\"animal-detector-diagnostics.txt\""})
             elif path == "/frame.jpg":
                 data = state.frame()
                 if data is None:
@@ -4099,12 +4709,15 @@ def _make_handler(state: PanelState):
             self._send(405, b"read-only panel", "text/plain")
 
         def do_POST(self):  # noqa: N802 (handler API name)
-            # The four writes the panel accepts (owner rule
-            # changes, v1.5.2 + v1.5.4 + v1.9.10): the settings
-            # form, one verdict on one uncertain frame, the
-            # pinned model download, and the Frigate
-            # re-discovery retry (which only re-runs the
-            # worker's discovery probe — it writes nothing).
+            # The writes the panel accepts (owner rule
+            # changes, v1.5.2 + v1.5.4 + v1.9.10 + v1.10.0):
+            # the settings form, one verdict on one uncertain
+            # frame, the pinned model download, the Frigate
+            # rediscover (which only re-runs the worker's
+            # discovery probe — it writes nothing), and the
+            # v1.10.0 diagnostics run / test connection /
+            # feeding log / feeding confirm (all token-guarded,
+            # all panel-owned data only).
             # Every other POST — and every other verb below —
             # keeps the blanket rejection.
             path = urlparse(self.path).path
@@ -4116,6 +4729,44 @@ def _make_handler(state: PanelState):
                 self._download_model()
             elif path == "/frigate/rediscover":
                 self._rediscover_frigate()
+            elif path == "/frigate/retry":
+                self._retry_frigate()
+            elif path == "/diagnostics/run":
+                # v1.10.0: Run all checks. Token-guarded like
+                # /settings; no user input beyond the token.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                result = state.run_diagnostics()
+                self._send_json(200, {"ok": True, "diagnostics": result})
+            elif path == "/test-connection":
+                # v1.10.0: Test Frigate connection. Token-guarded;
+                # no user input beyond the token — it tests the
+                # configured URL/camera only, adopts nothing.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                result = state.test_connection()
+                self._send_json(200, {"ok": bool(result.get("ok")),
+                                      "detail": result.get("detail", ""),
+                                      "cameras": result.get("cameras", [])})
+            elif path == "/feeding/log":
+                # v1.10.0: one manual feeding-log entry.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.log_feeding(form.get("note", ""))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/feeding/confirm":
+                # v1.10.0: confirm/correct a possible-feeding event.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.confirm_feeding(
+                    form.get("event_id"), form.get("verdict", ""))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
             else:
                 self._reject()
 
@@ -4214,7 +4865,7 @@ def _make_handler(state: PanelState):
                 200 if ok else 400, {"ok": ok, "message": message})
 
         def _rediscover_frigate(self):
-            """POST /frigate/rediscover (v1.9.10): the fourth write.
+            """POST /frigate/rediscover (v1.9.10): re-run discovery.
 
             Token-guarded exactly like /settings. There is NO
             user input to validate beyond the token — the call
@@ -4228,6 +4879,23 @@ def _make_handler(state: PanelState):
             if form is None or not self._token_ok(form):
                 return
             ok, message = state.rediscover_frigate()
+            self._send_json(200, {"ok": ok, "message": message})
+
+        def _retry_frigate(self):
+            """POST /frigate/retry (v1.9.10): the old route, kept as an alias.
+
+            Token-guarded exactly like /settings. There is NO
+            user input to validate beyond the token — the call
+            only re-runs the worker's Frigate discovery probe
+            now, and reports what it found. The worker owns
+            the outcome; the panel only relays the (ok,
+            message) pair. A panel with no worker wired
+            answers honestly that discovery is unavailable.
+            """
+            form = self._read_form()
+            if form is None or not self._token_ok(form):
+                return
+            ok, message = state.retry_frigate()
             self._send_json(200, {"ok": ok, "message": message})
 
         def _download_model(self):

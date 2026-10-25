@@ -6,7 +6,7 @@ description: >-
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
   any switching. Local only, no cloud, no subscriptions.
-version: "1.9.10"
+version: "1.10.1"
 slug: bearded_dragon_ai
 init: false
 arch:
@@ -65,6 +65,10 @@ options:
     - camera_offline
     - camera_recovered
     - crash
+  quiet_hours_start: ""
+  quiet_hours_end: ""
+  track_grace_seconds: 30
+  feeding_settle_seconds: 60
   log_level: info
 schema:
   camera_entity: str
@@ -102,4 +106,8 @@ schema:
   discovery_prefix: str
   notify_service: str
   notify_events: [str]
+  quiet_hours_start: str
+  quiet_hours_end: str
+  track_grace_seconds: int(5,300)
+  feeding_settle_seconds: int(10,600)
   log_level: list(debug|info|warning|error)

@@ -199,6 +199,13 @@ class OnnxDetector:
         self.confidence_threshold = confidence_threshold
         self.class_names = self._resolve_class_names(class_names)
         self.iou_threshold = iou_threshold
+        # v1.10.0: this is the expensive inference (ONNX on CPU).
+        # The worker may reuse its last result on a byte-identical
+        # frame instead of re-running the model on the same picture
+        # — a still bearded dragon is the same detection, and the
+        # time crediting still happens every cycle. Motion/fake
+        # detectors do not set this flag and are always re-run.
+        self.reuse_on_identical_frame = True
 
     def _resolve_class_names(self, explicit: tuple[str, ...]) -> tuple[str, ...]:
         """Resolve class names, most-explicit first:

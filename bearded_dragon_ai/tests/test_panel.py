@@ -331,8 +331,9 @@ class TestPanelFigmaLook(PanelStateCase):
     """Figma panel look (v1.9.6): the full Figma frame applied
     to the panel home — header subtitle + version pill, hero
     chips from the real detections, a "Today at a glance"
-    section from the real activity counters, and the Figma
-    gradient-card look on every home section. No example
+    section from the real activity counters, and (since
+    v1.10.1) the flat HA card look on every home section
+    instead of the Figma gradient cards. No example
     numbers anywhere: Figma's 42/18/25/1h05 and 0.70 were
     labelled examples, never data to bake in."""
 
@@ -402,14 +403,191 @@ class TestPanelFigmaLook(PanelStateCase):
         self.assertIn("herochips", text)
 
     def test_home_sections_use_figma_card_look(self):
+        # v1.10.1 redesign: the Figma gradient-card look is
+        # gone — home sections are flat HA cards now (HA theme
+        # variables, 12px corners, 1px divider border, no
+        # gradients, no heavy shadows).
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
         text = body.decode("utf-8")
-        # Home sections wear the same gradient card as the
-        # settings menus: 20px radius, gradient background.
-        self.assertIn(".panelbox { background: linear-gradient", text)
-        self.assertIn("border-radius: 20px", text)
-        self.assertIn(".tile { background: linear-gradient", text)
+        self.assertIn(
+            ".panelbox { background: var(--card-background-color)", text)
+        self.assertIn("border-radius: 12px", text)
+        self.assertIn(
+            ".tile { background: var(--card-background-color)", text)
+        self.assertNotIn("linear-gradient", text)
+        self.assertNotIn("radial-gradient", text)
+
+
+class TestPanelHaRedesign(PanelStateCase):
+    """HA-native redesign (v1.10.1, presentation only): the
+    approved Stage 2 design — HA theme variables instead of
+    the hard-coded dark palette, flat 12px cards, jump row,
+    Settings at the bottom, Diagnostics / Behaviour history /
+    Feeding after System, a proper Frigate status row, HA-blue
+    primary buttons, a small art banner, and the mobile
+    stacking rules. No section, setting, button or field is
+    renamed or removed here — only the presentation."""
+
+    def setUp(self):
+        super().setUp()
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def _page(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        return body.decode("utf-8")
+
+    def test_jump_row_links_to_sections(self):
+        text = self._page()
+        self.assertIn('<nav class="jumpnav"', text)
+        for href, target in (
+                ("#hero", 'id="hero"'),
+                ("#sec-presence", 'id="sec-presence"'),
+                ("#sec-teach", 'id="sec-teach"'),
+                ("#sec-zones", 'id="sec-zones"'),
+                ("#sec-settings", 'id="sec-settings"')):
+            self.assertIn(f'href="{href}"', text)
+            self.assertIn(target, text)
+
+    def test_section_order(self):
+        text = self._page()
+        found = re.findall(r"<h2[^>]*>([^<]+)</h2>", text)
+        self.assertEqual(found, [
+            "Today at a glance", "Presence", "Events", "Snapshots",
+            "System", "Diagnostics", "Behaviour history", "Feeding",
+            "Teach the AI", "Learning progress", "Zones", "Settings"])
+        # Settings is last, after Zones; the v1.10.0 sections
+        # sit after System, in that order.
+        self.assertLess(text.index("<h2>System</h2>"),
+                        text.index("<h2>Diagnostics</h2>"))
+        self.assertLess(text.index(">Zones</h2>"),
+                        text.index(">Settings</h2>"))
+
+    def test_frigate_status_row(self):
+        text = self._page()
+        self.assertIn('<div class="frigaterow">', text)
+        self.assertIn('id="frigatedot"', text)
+        self.assertIn('id="frigatesource"', text)
+        self.assertIn("Camera source: Frigate only", text)
+        self.assertIn('id="frigaterediscover"', text)
+        # The dot's colour follows the words in JS: green when
+        # connected, amber while discovering/connecting, red
+        # for every failure state. Plain words end to end
+        # (v1.9.10), so the code matches the plain-words
+        # status, not just the machine value.
+        self.assertIn('fd.className = "dot "', text)
+        self.assertIn(
+            '_fs === "Connected — receiving frames") ? "ok"', text)
+        self.assertIn('_fs === "Discovering Frigate"', text)
+
+    def test_ha_theme_variables_and_type(self):
+        text = self._page()
+        style = text.split("<style>", 1)[1].split("</style>", 1)[0]
+        for var in ("--primary-background-color:",
+                    "--card-background-color:",
+                    "--primary-text-color:",
+                    "--secondary-text-color:",
+                    "--divider-color:",
+                    "--primary-color: #03a9f4"):
+            self.assertIn(var, style)
+        self.assertIn("@media (prefers-color-scheme: dark)", style)
+        h2 = style[style.index("h2 {"):style.index("}", style.index("h2 {"))]
+        self.assertIn("font-size: 15px", h2)
+        self.assertNotIn("uppercase", h2)
+        body = style[style.index("body {"):style.index("}", style.index("body {"))]
+        self.assertIn("font-size: 14px", body)
+        sizes = [float(v) for v in re.findall(
+            r"font-size:\s*([\d.]+)px", style)]
+        self.assertTrue(sizes)
+        self.assertEqual(min(sizes), 12.0)
+
+    def test_buttons_ha_style(self):
+        text = self._page()
+        self.assertIn(
+            ".savebtn { display: inline-block;", text)
+        self.assertIn("background: var(--primary-color, #03a9f4)", text)
+        self.assertIn(".savebtn.outline {", text)
+        self.assertIn("background: var(--success-color)", text)
+        self.assertIn(".askbtn.no {", text)
+        self.assertIn("border-color: var(--warning-color)", text)
+        # Download / Copy report are outlined, not primary.
+        self.assertIn('class="savebtn outline">Copy full report', text)
+        self.assertIn('class="savebtn outline"', text)
+
+    def test_art_banner_is_small_and_hero_first(self):
+        text = self._page()
+        self.assertIn("art/hero.jpg", text)
+        self.assertIn(".artbanner img {", text)
+        art = text[text.index(".artbanner img {"):
+                   text.index("}", text.index(".artbanner img {"))]
+        self.assertIn("height: 72px", art)
+        self.assertLess(text.index("art/hero.jpg"),
+                        text.index('id="hero"'))
+
+    def test_mobile_rules(self):
+        text = self._page()
+        style = text.split("<style>", 1)[1].split("</style>", 1)[0]
+        self.assertIn("@media (max-width: 640px)", style)
+        mobile = style.split("@media (max-width: 640px)", 1)[1]
+        self.assertIn(
+            ".tiles { grid-template-columns: repeat(2, minmax(0, 1fr));",
+            mobile)
+        self.assertIn(
+            ".snaps { grid-template-columns: repeat(2, minmax(0, 1fr));",
+            mobile)
+        self.assertIn(
+            ".teachrow, .lessonrow { flex-direction: column;", mobile)
+        self.assertIn("#settingsform .savebtn { width: 100%; }", mobile)
+        self.assertIn("min-height: 44px", style)
+
+    def test_detection_boxes_unchanged(self):
+        # The one thing the redesign must not restyle: mint
+        # solid = detected, amber dashed = maybe.
+        text = self._page()
+        self.assertIn(".detbox { position: absolute; border: 2px solid var(--mint);", text)
+        self.assertIn(".detbox.unsure { border-style: dashed; border-color: var(--amber);", text)
+
+    def test_version_pill_hidden_until_a_version_exists(self):
+        # The version pill carries hidden until the update
+        # check reports a version — but .verpill sets
+        # display:inline-flex, which overrides hidden's
+        # display:none, so without an explicit rule it shows
+        # as an empty pill outline (seen in the 1.10.1
+        # preview, where no update checker runs).
+        text = self._page()
+        self.assertIn('id="versionpill" class="verpill" hidden', text)
+        self.assertIn(".verpill[hidden] { display: none; }", text)
+
+    def test_panel_script_has_no_stray_escapes(self):
+        # Pre-existing v1.10.0 bug, found by the redesign
+        # verification: the Diagnostics / Behaviour history /
+        # Feeding functions were written with $(\"id\") — a
+        # backslash-quote outside any string — which is a JS
+        # syntax error that kills the WHOLE panel script in a
+        # browser (no tick, no rendering, no settings form).
+        # The suite never executed the JS, so it never caught
+        # it. The calls must use plain $("id"), like every
+        # other $() call in the script.
+        from webui import _PAGE_HTML
+        script = _PAGE_HTML.split("<script>", 1)[1].split("</script>", 1)[0]
+        self.assertNotIn('$(\\"', script)
+        for call in ('$("diagnostics")', '$("behaviour")',
+                     '$("feeding")', '$("diagmsg")', '$("feedmsg")',
+                     '$("feednote")'):
+            self.assertIn(call, script)
 
 
 class FakeSampler:
@@ -516,6 +694,12 @@ def form_values(fields, **overrides):
             values[field["key"]] = "http://ccab4aaf-frigate:5000"
         elif field["key"] == "frigate_camera":
             values[field["key"]] = "spikesroom"
+        elif field["key"] in ("quiet_hours_start", "quiet_hours_end"):
+            # v1.10.0: quiet hours are "HH:MM" or blank — the
+            # plain "x" every other str field gets is not a time
+            # and the settings validation rightly refuses it.
+            # Blank means no quiet hours.
+            values[field["key"]] = ""
         else:
             values[field["key"]] = "x"
     values.update(overrides)
@@ -659,7 +843,8 @@ class TestPanelSettingsForm(PanelStateCase):
           "moving_motion_threshold"]),
         ("Zones & behaviour",
          ["basking_settle_seconds", "hide_timeout_minutes",
-          "activity_enabled", "activity_gap_seconds"]),
+          "activity_enabled", "activity_gap_seconds",
+          "track_grace_seconds", "feeding_settle_seconds"]),
         ("AI model",
          ["model_sha256", "labelmap_path"]),
         ("Snapshots & storage",
@@ -670,7 +855,8 @@ class TestPanelSettingsForm(PanelStateCase):
          ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username",
           "mqtt_password", "discovery_prefix"]),
         ("Notifications",
-         ["notify_service", "notify_events"]),
+         ["notify_service", "notify_events", "quiet_hours_start",
+          "quiet_hours_end"]),
         ("System", ["log_level"]),
     ]
 
@@ -703,8 +889,9 @@ class TestPanelSettingsForm(PanelStateCase):
     def test_teach_the_ai_is_not_a_settings_menu(self):
         # v1.5.4 (owner's placement ruling, superseding Part C's
         # v1.5.3 menu): "Teach the AI" is NOT one of the settings
-        # menus — it is its own section at the bottom of the page,
-        # after Settings, holding the chooser and the ask spot.
+        # menus — it is its own section on the page, before Zones,
+        # holding the chooser and the ask spot. Since v1.10.1
+        # Settings sits at the very bottom, after Zones.
         # The settings groups are the remaining eight; "AI model"
         # keeps only the two advanced path fields, and model_path
         # is in no group at all.
@@ -719,13 +906,17 @@ class TestPanelSettingsForm(PanelStateCase):
             by_title["AI model"], ["model_sha256", "labelmap_path"])
         flat = [key for _title, keys in groups for key in keys]
         self.assertNotIn("model_path", flat)
-        # The bottom spot itself: its own section, after Settings.
-        self.assertIn('<h2>Teach the AI</h2>', text)
+        # The spot itself: its own section, before Zones — and
+        # Settings is at the very bottom, after Zones (v1.10.1).
+        self.assertIn('<h2 id="sec-teach">Teach the AI</h2>', text)
         self.assertIn('<div id="teach">', text)
         self.assertIn('<div class="askspot" id="askspot">', text)
         self.assertLess(
-            text.index("<h2>Settings</h2>"),
-            text.index("<h2>Teach the AI</h2>"))
+            text.index(">Teach the AI</h2>"),
+            text.index(">Zones</h2>"))
+        self.assertLess(
+            text.index(">Zones</h2>"),
+            text.index(">Settings</h2>"))
 
     def test_chooser_renders_in_teach_spot_not_settings_form(self):
         # Placement pinned at the source (the page is built
@@ -777,10 +968,10 @@ class TestPanelSettingsForm(PanelStateCase):
         # the panel is the app itself, so neither is a setting
         # to change from inside the panel — both still live in
         # the add-on options and survive every save. The menus
-        # therefore group 27 keys.
-        self.assertEqual(len(OPTION_KINDS), 36)
-        self.assertEqual(len(flat), 29)
-        self.assertEqual(len(set(flat)), 29, "a key is rendered twice")
+        # therefore group 31 keys.
+        self.assertEqual(len(OPTION_KINDS), 40)
+        self.assertEqual(len(flat), 33)
+        self.assertEqual(len(set(flat)), 33, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
@@ -829,16 +1020,18 @@ class TestPanelSettingsForm(PanelStateCase):
         self.assertIn(b"if (formBuilt) return", body)
 
     def test_settings_menus_figma_card_look(self):
-        # v1.9.4: the settings menus wear the Figma panel look —
-        # gradient cards with a 20px radius, an amber edge on the
-        # open menu, amber focus on fields, and an amber Save
+        # v1.10.1 redesign: the settings menus wear the HA look —
+        # flat cards with a 12px radius, an HA-blue edge on the
+        # open menu, HA-blue focus on fields, and an HA-blue Save
         # button. The toggle also marks the menu open in the DOM
         # so the accent can follow it. Same fields, same save.
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
         text = body.decode("utf-8")
         self.assertIn(".menu.open", text)
-        self.assertIn("background: #f0b95c", text)
+        self.assertIn("background: var(--primary-color, #03a9f4)", text)
+        self.assertIn("border-color: var(--primary-color)", text)
+        self.assertNotIn("background: #f0b95c", text)
         self.assertIn('classList.toggle("open"', text)
 
     def test_settings_form_single_form_single_save(self):
@@ -1058,7 +1251,7 @@ class TestPanelModelPicker(PanelStateCase):
 class TestPanelEnvOptionsRemoved(PanelStateCase):
     """Amendment #3 (v1.5.3): temperature_entity / humidity_entity
     were removed from the build entirely. The panel's field list
-    is the app's 36 options with no sign of them, and a real panel
+    is the app's 40 options with no sign of them, and a real panel
     save through the real SelfConfigWriter writes exactly those
     34 keys — the removed ones are not written back."""
 
@@ -1101,7 +1294,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 36)
+        self.assertEqual(len(fields), 40)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -1126,7 +1319,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
         written = options_calls[0]["options"]
         # The change went through…
         self.assertEqual(written["scan_interval"], 25)
-        # …and the written set is exactly the app's 36 options.
+        # …and the written set is exactly the app's 40 options.
         self.assertEqual(set(written), set(OPTION_KINDS))
         self.assertNotIn("temperature_entity", written)
         self.assertNotIn("humidity_entity", written)
@@ -1691,7 +1884,7 @@ class TestPanelZonesSaves(PanelStateCase):
         self.assertEqual(code, 200)
         text = body.decode("utf-8")
         for marker in (
-                "<h2>Zones</h2>",
+                "<h2 id=\"sec-zones\">Zones</h2>",
                 '<div id="zones">',
                 "Save zones",
                 "data-zonechip",
@@ -1723,8 +1916,8 @@ class TestPanelZonesSaves(PanelStateCase):
             self.assertIn(marker, text)
         # The Zones section is its own section, after Teach.
         self.assertLess(
-            text.index("<h2>Teach the AI</h2>"),
-            text.index("<h2>Zones</h2>"))
+            text.index(">Teach the AI</h2>"),
+            text.index(">Zones</h2>"))
 
 
 
@@ -1825,7 +2018,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 36)
+        self.assertEqual(len(OPTION_KINDS), 40)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",

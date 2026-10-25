@@ -284,6 +284,55 @@ def match_camera(names: list[str],
     return None, weak
 
 
+
+def test_connection(base_url: str, camera: str,
+                    timeout: int = 5) -> dict:
+    """Test one Frigate connection, without adopting anything.
+
+    Returns {"ok": bool, "detail": str, "cameras": [...]}.
+    Steps: (1) GET /api/config — Frigate reachable? which cameras
+    does it list? (2) when a camera name is given, GET its
+    latest.jpg — does it return a JPEG? A failure at either step
+    says plainly which step failed and why; nothing is adopted,
+    no state changes, no frame source switches. The panel's
+    "Test Connection" button calls this through the worker.
+    """
+    base = str(base_url or "").strip().rstrip("/")
+    name = str(camera or "").strip()
+    if not base:
+        return {"ok": False, "detail": "No Frigate URL is configured.",
+                "cameras": []}
+    try:
+        cameras = discover_cameras(base, timeout=timeout)
+    except FrigateError as exc:
+        return {"ok": False,
+                "detail": f"Frigate did not answer at {base}: {exc}",
+                "cameras": []}
+    if not name:
+        return {"ok": True,
+                "detail": f"Frigate answered at {base} and lists "
+                          f"{len(cameras)} camera(s) ({', '.join(cameras) or 'none'}). "
+                          "No camera name was given, so no frame was fetched.",
+                "cameras": cameras}
+    if name not in cameras:
+        return {"ok": False,
+                "detail": f"Frigate answered at {base} but has no camera "
+                          f"named {name!r} (it lists: "
+                          f"{', '.join(cameras) or 'none'}).",
+                "cameras": cameras}
+    try:
+        fetch_latest_jpeg(base, name, timeout=timeout)
+    except FrigateError as exc:
+        return {"ok": False,
+                "detail": f"Frigate answered at {base} and lists camera "
+                          f"{name!r}, but its latest.jpg failed: {exc}",
+                "cameras": cameras}
+    return {"ok": True,
+            "detail": f"Frigate at {base}, camera {name!r}: config "
+                      "answered and latest.jpg returned a JPEG image.",
+            "cameras": cameras}
+
+
 # A frame counts as "live" if one arrived within this window
 # (the same freshness rule as app/liveview.py and
 # app/hastream.py).

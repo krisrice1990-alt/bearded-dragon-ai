@@ -1,5 +1,88 @@
 # Changelog
 
+## 1.10.1 (2026-10-25)
+
+- UI redesign (presentation only, approved Stage 2 design):
+  the panel now uses Home Assistant theme variables (page /
+  card background, primary / secondary text, dividers, HA
+  blue as the main accent) with light/dark following
+  prefers-color-scheme, instead of the hard-coded dark
+  palette, gradients and heavy shadows; flat cards, 12px
+  corners, 1px divider borders, 15px semibold section
+  titles, 14px base type, nothing below 12px. Same single
+  page, same content, two moves: Settings to the bottom
+  (after Zones) and Diagnostics / Behaviour history /
+  Feeding after System; a slim jump row (Live, Presence,
+  Teach, Zones, Settings) under the header; Frigate status
+  is a proper status row (dot + words + last frame time +
+  Retry button) under the live view; the art banner is a
+  small rounded header image (72px) so the live view is
+  what you see first; primary actions in HA blue, Teach Yes
+  green, No amber-outline, Download / Copy report outlined;
+  mobile is one column with tiles and snapshots 2 across,
+  Teach rows stacked, zone controls wrapping at 44px
+  minimum touch height, Settings Save full width. Detection
+  boxes stay mint solid / amber dashed, and status keeps
+  words, not just colour. Also fixed the 1.10.0 nesting
+  slip: Diagnostics / Behaviour history / Feeding were
+  nested inside the Learning progress card — each section
+  is its own card now. Also fixed a pre-existing v1.10.0
+  bug the redesign verification caught: the Diagnostics /
+  Behaviour history / Feeding script functions were written
+  with $(\"id\") — a backslash-quote outside any string —
+  which is a JS syntax error that kills the whole panel
+  script in a browser (no tick, no rendering, no settings
+  form). The calls now use plain $(\"id\"), like every other
+  $() call in the script; the panel script parses cleanly
+  and a regression test pins it. Also fixed the empty
+  version pill: .verpill's display:inline-flex overrode
+  its hidden attribute, so it showed as an empty pill
+  outline whenever the update check had not reported a
+  version yet — .verpill[hidden] now hides it. No backend,
+  API, Frigate, detection, entity, setting or default
+  changed.
+- Tests: panel tests updated to the new markup (HA card
+  look, section order, jump row, Frigate row, mobile
+  rules); full suite green, config check ALL PASS
+  (version 1.10.1, options==schema 40).
+
+## 1.10.0 (2026-10-25)
+
+- Rebased onto Frigate-only 1.9.10 (was built on 1.9.9): Frigate
+  remains the ONLY detection source — no snapshot/stream
+  fallbacks were reintroduced. The v1.10.0 features were
+  ported onto the 1.9.10 base: SpikeTracker cross-frame
+  tracking (centroid + IoU, 30s grace), hourly behaviour
+  buckets + timeline + 7-day trend, possible-feeding events
+  (confidence capped 0.90, "possible" wording) with
+  confirm/correct + manual feeding log, quiet hours, 1-hour
+  alert dedup, inference reuse on byte-identical frames
+  (real ONNX/NCNN detectors only), and Run-all-checks
+  diagnostics + Test Frigate connection + downloadable
+  diagnostics report. Frame-source history now tracks
+  Frigate connection states, not source switches. Also
+  fixed seven 1.9.10 bugs the rebase exposed: Worker called
+  a missing _update_frigate_status() (every good Frigate
+  fetch crashed); _camera_labels the attribute shadowed the
+  method of the same name (auto-detect matching crashed);
+  frigate.py used _FRESH_SECONDS without defining it
+  (FrigateLive.ok() crashed); the panel had no
+  set_frigate_rediscover() for main() to call at startup;
+  the panel had no rediscover_frigate() and no POST
+  /frigate/rediscover route (only retry_frigate() /
+  /frigate/retry), so the retry button and its tests had
+  nothing to call; the panel stored machine-value Frigate
+  statuses while the worker sends plain words, so its
+  status lines always read "Discovering Frigate"; and the
+  worker never passed frigate_selection to the panel, so a
+  multiple-cameras pick was never shown.
+- Safety unchanged: notify-only (ha_api.py), no heater/light/
+  UVB/thermostat/plug code, observations are never presented
+  as a veterinary diagnosis.
+- Tests: 542 tests OK (skipped=4), config check ALL PASS
+  (version 1.10.0, options==schema 40, every option in
+  DEFAULTS, validate_config passes and rejects bad values).
+
 ## 1.9.10 (2026-10-24)
 
 - Changed: Frigate-only detection — Frigate is now the ONLY

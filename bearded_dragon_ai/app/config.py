@@ -17,6 +17,7 @@ KNOWN_NOTIFY_EVENTS = (
     "camera_stale",
     "hiding_long",
     "activity_unusual",
+    "feeding_possible",
     "crash",
 )
 LOG_LEVELS = ("debug", "info", "warning", "error")
@@ -129,6 +130,14 @@ DEFAULTS = {
     "discovery_prefix": "homeassistant",
     "notify_service": "",
     "notify_events": ["camera_offline", "camera_recovered", "crash"],
+    # v1.10.0: quiet hours for notifications ("HH:MM", blank =
+    # none — both blank or both set, validated below), the
+    # cross-frame tracker's grace period, and the continuous
+    # feed-zone dwell that counts as a POSSIBLE feeding event.
+    "quiet_hours_start": "",
+    "quiet_hours_end": "",
+    "track_grace_seconds": 30,
+    "feeding_settle_seconds": 60,
     "crash_log_dir": "/share/animal_detector/logs",
     "activity_db_path": "/share/animal_detector/activity.db",
     "log_level": "info",
@@ -457,5 +466,24 @@ def validate_config(cfg: dict) -> dict:
             "(domain.service)"
         )
     cfg["notify_service"] = notify_service
+
+    # v1.10.0 quiet hours: both blank (no quiet hours) or both
+    # "HH:MM" (24-hour). One without the other, or a malformed
+    # time, is a clean rejection, never a guessed window.
+    from diagnostics import quiet_hours_valid
+    quiet_ok, quiet_err = quiet_hours_valid(
+        cfg.get("quiet_hours_start"), cfg.get("quiet_hours_end"))
+    if not quiet_ok:
+        raise ConfigError(quiet_err)
+    cfg["quiet_hours_start"] = str(cfg.get("quiet_hours_start") or "").strip()
+    cfg["quiet_hours_end"] = str(cfg.get("quiet_hours_end") or "").strip()
+    if not 5 <= int(cfg.get("track_grace_seconds", 30)) <= 300:
+        raise ConfigError(
+            "track_grace_seconds must be between 5 and 300 seconds")
+    cfg["track_grace_seconds"] = int(cfg["track_grace_seconds"])
+    if not 10 <= int(cfg.get("feeding_settle_seconds", 60)) <= 600:
+        raise ConfigError(
+            "feeding_settle_seconds must be between 10 and 600 seconds")
+    cfg["feeding_settle_seconds"] = int(cfg["feeding_settle_seconds"])
 
     return cfg

@@ -88,6 +88,7 @@ class _ClassState:
 
     def __init__(self, date_str: str, start: datetime):
         self.date = date_str
+        self.class_name = ""
         self.counters = {col: 0.0 for col in _COUNTER_COLS}
         self.basking_visits = 0
         self.first_seen: str | None = None
@@ -112,6 +113,10 @@ class _ClassState:
         self.nodetect_s = 0.0
         self.nodetect_last_time: datetime | None = None
         self.nodetect_fired = False
+        # v1.10.0 feeding: continuous feed-zone dwell this visit.
+        self.feed_since: datetime | None = None
+        self.feed_fired_for_visit = False
+        self.feed_confidence: float | None = None
         # activity_unusual: local date string it last fired for.
         self.unusual_fired_date: str | None = None
 
@@ -144,6 +149,10 @@ class ActivityTracker:
             self.config.get("retention_days_observations", 14))
         self.retention_summaries = int(
             self.config.get("retention_days_summaries", 365))
+        # v1.10.0: a feed-zone visit only counts as a POSSIBLE
+        # feeding event after this much continuous dwell.
+        self.feeding_settle_s = float(
+            self.config.get("feeding_settle_seconds", 60))
         self.db_path = (
             db_path
             or self.config.get("activity_db_path")
@@ -207,6 +216,57 @@ class ActivityTracker:
             self._db.execute(
                 "ALTER TABLE daily_summaries"
                 " ADD COLUMN feed_s REAL DEFAULT 0")
+        # v1.10.0 tables (CREATE IF NOT EXISTS — an old database
+        # opens unchanged, the new tables simply appear empty):
+        # hourly_buckets: zone-time per hour, so the panel can show
+        # activity by hour without re-deriving it from sessions.
+        # events: timestamped timeline entries (zone enter/exit,
+        # possible feeding, track lost) with an owner verdict.
+        # feeding_log: manual feeding entries + AI possible-feeding
+        # events the owner confirmed or corrected.
+        self._db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS hourly_buckets (
+                date TEXT,
+                class TEXT,
+                hour INTEGER,
+                basking_s REAL DEFAULT 0,
+                hide_s REAL DEFAULT 0,
+                feed_s REAL DEFAULT 0,
+                elsewhere_s REAL DEFAULT 0,
+                unknown_s REAL DEFAULT 0,
+                active_s REAL DEFAULT 0,
+                rest_s REAL DEFAULT 0,
+                PRIMARY KEY (date, class, hour)
+            )
+            """
+        )
+        self._db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT,
+                class TEXT,
+                type TEXT,
+                zone TEXT,
+                detail TEXT,
+                confidence REAL,
+                snapshot TEXT,
+                verdict TEXT DEFAULT ''
+            )
+            """
+        )
+        self._db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS feeding_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT,
+                source TEXT,
+                note TEXT,
+                confirmed TEXT DEFAULT ''
+            )
+            """
+        )
         self._db.commit()
         self._states: dict[str, _ClassState] = {}
         self._prune(datetime.now().astimezone())
@@ -259,6 +319,7 @@ class ActivityTracker:
         if st is None:
             st = _ClassState(now.date().isoformat(), now)
             self._states[class_name] = st
+        st.class_name = class_name
         return st
 
     def _credit(self, st: _ClassState, upto: datetime, kind: str) -> None:
@@ -270,7 +331,152 @@ class ActivityTracker:
         if seconds > 0:
             col = f"{kind}_s" if kind != ZONE_UNKNOWN else "unknown_s"
             st.counters[col] += seconds
+            # v1.10.0: the same segment, split at hour boundaries,
+            # lands in the hourly buckets for this class/day.
+            self._credit_hourly(st, st.seg_start, upto, col)
         st.seg_start = upto
+
+    def _credit_hourly(self, st: _ClassState, start: datetime,
+                       end: datetime, col: str) -> None:
+        """Credit [start, end) to hourly_buckets, split per hour."""
+        if col not in _COUNTER_COLS or end <= start:
+            return
+        cursor = start
+        while cursor < end:
+            next_hour = cursor.replace(minute=0, second=0,
+                                      microsecond=0) + timedelta(hours=1)
+            chunk_end = min(end, next_hour)
+            seconds = (chunk_end - cursor).total_seconds()
+            if seconds > 0:
+                self._db.execute(
+                    f"INSERT INTO hourly_buckets (date, class, hour,"
+                    f" {col}) VALUES (?, ?, ?, ?)"
+                    f" ON CONFLICT(date, class, hour) DO UPDATE SET"
+                    f" {col} = hourly_buckets.{col} + excluded.{col}",
+                    (st.date, getattr(st, "class_name", ""),
+                     cursor.hour, seconds),
+                )
+            cursor = chunk_end
+
+    def record_event(self, ts: datetime, class_name: str, type_: str,
+                     zone: str | None = None, detail: str = "",
+                     confidence: float | None = None,
+                     snapshot: str | None = None) -> int | None:
+        """Write one timeline event; returns its id (or None on failure)."""
+        try:
+            cur = self._db.execute(
+                "INSERT INTO events (ts, class, type, zone, detail,"
+                " confidence, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (ts.isoformat(), class_name, type_, zone or "",
+                 detail, confidence, snapshot),
+            )
+            self._db.commit()
+            return cur.lastrowid
+        except Exception:
+            log.exception("activity event record failed")
+            return None
+
+    def confirm_event(self, event_id: int, verdict: str) -> bool:
+        """Owner confirm/correct on a timeline event.
+
+        verdict is "yes" (that is what happened) or "no" (it was
+        not that). Returns False for an unknown id/verdict.
+        A "no" on a possible-feeding event also files a manual
+        feeding-log line saying it was corrected, so the
+        correction is visible next to the AI observation.
+        """
+        verdict = str(verdict or "").strip().lower()
+        if verdict not in ("yes", "no"):
+            return False
+        cur = self._db.execute(
+            "UPDATE events SET verdict = ? WHERE id = ?",
+            (verdict, int(event_id)),
+        )
+        self._db.commit()
+        if cur.rowcount == 0:
+            return False
+        if verdict == "no":
+            row = self._db.execute(
+                "SELECT ts, type FROM events WHERE id = ?",
+                (int(event_id),)).fetchone()
+            if row and row[1] == "feeding_possible":
+                self.log_feeding(
+                    row[0], source="correction",
+                    note="Owner corrected a possible-feeding event: "
+                         "not feeding.")
+        return True
+
+    def log_feeding(self, ts, source: str = "manual",
+                    note: str = "") -> int | None:
+        """Add a manual feeding-log entry. `ts` is a datetime or ISO str."""
+        iso = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
+        try:
+            cur = self._db.execute(
+                "INSERT INTO feeding_log (ts, source, note)"
+                " VALUES (?, ?, ?)",
+                (iso, str(source or "manual"), str(note or "")),
+            )
+            self._db.commit()
+            return cur.lastrowid
+        except Exception:
+            log.exception("feeding log write failed")
+            return None
+
+    def list_feeding_log(self, limit: int = 50) -> list[dict]:
+        rows = self._db.execute(
+            "SELECT id, ts, source, note, confirmed FROM feeding_log"
+            " ORDER BY ts DESC LIMIT ?", (int(limit),)).fetchall()
+        return [{"id": r[0], "ts": r[1], "source": r[2], "note": r[3],
+                 "confirmed": r[4]} for r in rows]
+
+    def timeline(self, class_name: str, limit: int = 50) -> list[dict]:
+        rows = self._db.execute(
+            "SELECT id, ts, class, type, zone, detail, confidence,"
+            " snapshot, verdict FROM events WHERE class = ?"
+            " ORDER BY ts DESC LIMIT ?", (class_name, int(limit)),
+        ).fetchall()
+        return [{"id": r[0], "ts": r[1], "class": r[2], "type": r[3],
+                 "zone": r[4], "detail": r[5], "confidence": r[6],
+                 "snapshot": r[7], "verdict": r[8]} for r in rows]
+
+    def hourly_summary(self, class_name: str,
+                       date: str | None = None) -> list[dict]:
+        """Hourly zone-time buckets for one day (default: today)."""
+        if date is None:
+            date = datetime.now().astimezone().date().isoformat()
+        rows = self._db.execute(
+            "SELECT hour, basking_s, hide_s, feed_s, elsewhere_s,"
+            " unknown_s, active_s, rest_s FROM hourly_buckets"
+            " WHERE date = ? AND class = ? ORDER BY hour",
+            (date, class_name)).fetchall()
+        cols = ("basking_s", "hide_s", "feed_s", "elsewhere_s",
+                "unknown_s", "active_s", "rest_s")
+        out = []
+        for r in rows:
+            entry = {"hour": r[0]}
+            for i, col in enumerate(cols):
+                entry[col] = float(r[i + 1])
+            out.append(entry)
+        return out
+
+    def daily_trend(self, class_name: str, days: int = 7) -> list[dict]:
+        """One row per recent day from daily_summaries, oldest first."""
+        rows = self._db.execute(
+            "SELECT date, basking_s, hide_s, feed_s, elsewhere_s,"
+            " unknown_s, active_s, rest_s, basking_visits"
+            " FROM daily_summaries WHERE class = ?"
+            " ORDER BY date DESC LIMIT ?",
+            (class_name, int(days))).fetchall()
+        cols = ("basking_s", "hide_s", "feed_s", "elsewhere_s",
+                "unknown_s", "active_s", "rest_s")
+        out = []
+        for r in reversed(rows):
+            entry = {"date": r[0]}
+            for i, col in enumerate(cols):
+                entry[col] = float(r[i + 1])
+            entry["basking_visits"] = int(r[8])
+            out.append(entry)
+        return out
 
     def _write_session(self, class_name: str, zone: str,
                        start: datetime, end: datetime, reason: str) -> None:
@@ -337,6 +543,14 @@ class ActivityTracker:
             ).timestamp()
             self._db.execute(
                 "DELETE FROM sessions WHERE start_ts < ?", (obs_cutoff,))
+            self._db.execute(
+                "DELETE FROM hourly_buckets WHERE date < ?",
+                ((now.date() - timedelta(days=self.retention_observations))
+                 .isoformat(),))
+            self._db.execute(
+                "DELETE FROM events WHERE ts < ?",
+                ((now - timedelta(days=self.retention_observations))
+                 .isoformat(),))
             sum_cutoff = (
                 now.date() - timedelta(days=self.retention_summaries)
             ).isoformat()
@@ -401,12 +615,14 @@ class ActivityTracker:
     # -- public API --------------------------------------------------------
     def observe(self, now: datetime, class_name: str,
                 center: tuple[float, float] | None,
-                camera_ok: bool = True) -> list[dict]:
+                camera_ok: bool = True, confidence: float | None = None,
+                snapshot: str | None = None) -> list[dict]:
         """Feed one scan result. Returns a list of event dicts."""
         events: list[dict] = []
         st = self._state_for(class_name, now)
         if st.date != now.date().isoformat():
             self._rollover(st, class_name, now)
+        prev_zone = st.zone
 
         if not camera_ok:
             center = None
@@ -414,7 +630,34 @@ class ActivityTracker:
         if center is None:
             self._observe_missed(st, class_name, now, camera_ok)
         else:
-            self._observe_detected(st, class_name, now, center, events)
+            self._observe_detected(st, class_name, now, center, events,
+                                   confidence=confidence)
+
+        # v1.10.0 zone enter/exit timeline: a confirmed session
+        # change is one enter + one exit, recorded once, with the
+        # snapshot when the worker handed one in.
+        if prev_zone != st.zone:
+            if prev_zone is not None:
+                self.record_event(
+                    now, class_name, "zone_exit", zone=prev_zone,
+                    detail=f"Left the {prev_zone} zone.",
+                    snapshot=snapshot)
+                events.append({"type": "zone_exit", "class": class_name,
+                               "zone": prev_zone})
+            if st.zone is not None:
+                self.record_event(
+                    now, class_name, "zone_enter", zone=st.zone,
+                    detail=f"Entered the {st.zone} zone.",
+                    snapshot=snapshot)
+                events.append({"type": "zone_enter", "class": class_name,
+                               "zone": st.zone})
+        # v1.10.0 feeding: continuous feed-zone dwell. The event
+        # is labelled POSSIBLE everywhere — time in the feed area
+        # is not proof Spike ate. Confidence is a dwell heuristic
+        # (longer dwell + stronger detection = higher), capped
+        # at 0.90, and it fires once per visit.
+        self._check_feeding(st, class_name, now, events, confidence,
+                            snapshot)
 
         # hiding_long, variant (a): too long in the hide zone.
         if st.zone == ZONE_HIDE and st.session_start is not None:
@@ -498,8 +741,19 @@ class ActivityTracker:
 
     def _observe_detected(self, st: _ClassState, class_name: str,
                           now: datetime, center: tuple[float, float],
-                          events: list[dict]) -> None:
+                          events: list[dict],
+                          confidence: float | None = None) -> None:
         zone_now = self.zone_of(center)
+        # v1.10.0 feeding dwell bookkeeping: feed_since starts
+        # on the first feed-zone detection of a visit and resets
+        # the moment Spike is seen anywhere else.
+        if zone_now == ZONE_FEED:
+            if st.feed_since is None:
+                st.feed_since = now
+                st.feed_fired_for_visit = False
+        else:
+            st.feed_since = None
+            st.feed_fired_for_visit = False
 
         # Movement accounting vs the previous detection.
         if st.last_center is not None and st.last_det_time is not None:
@@ -509,8 +763,11 @@ class ActivityTracker:
                                   center[1] - st.last_center[1])
                 if dist < self.move_threshold:
                     st.counters["rest_s"] += interval
+                    # v1.10.0: hourly buckets mirror the counters.
+                    self._credit_hourly(st, st.last_det_time, now, "rest_s")
                 else:
                     st.counters["active_s"] += interval
+                    self._credit_hourly(st, st.last_det_time, now, "active_s")
 
         was_in_gap = st.in_gap
         gap_exceeded = (
@@ -547,6 +804,20 @@ class ActivityTracker:
                     st.counters["unknown_s"] += max(0.0, missed)
                     st.seg_start = now
                     candidate_start = st.candidate_since
+                    # v1.10.0: this confirmation bypasses _credit
+                    # (it writes counters directly), so the hourly
+                    # buckets get the same segments here — in-zone
+                    # time first, the missed span after it.
+                    self._credit_hourly(
+                        st, candidate_start,
+                        candidate_start + timedelta(seconds=max(0.0, in_zone)),
+                        "basking_s")
+                    if missed > 0:
+                        self._credit_hourly(
+                            st,
+                            candidate_start + timedelta(
+                                seconds=max(0.0, in_zone)),
+                            now, "unknown_s")
                     st.candidate_since = None
                     st.candidate_missed_s = 0.0
                     self._open_session(st, ZONE_BASKING, candidate_start)
@@ -595,6 +866,37 @@ class ActivityTracker:
         st.nodetect_s = 0.0
         st.nodetect_last_time = None
         st.nodetect_fired = False
+
+    def _check_feeding(self, st: _ClassState, class_name: str,
+                       now: datetime, events: list[dict],
+                       confidence: float | None,
+                       snapshot: str | None) -> None:
+        """Fire one POSSIBLE feeding event per feed-zone visit."""
+        if st.feed_since is None or st.feed_fired_for_visit:
+            return
+        dwell = (now - st.feed_since).total_seconds()
+        if dwell < self.feeding_settle_s:
+            return
+        det_conf = float(confidence) if confidence is not None else 0.5
+        # Heuristic only, labelled as such everywhere it is shown:
+        # longer dwell and a stronger detection raise it, never
+        # above 0.90 — time in the feed area is not proof of eating.
+        feed_conf = min(
+            0.90, 0.40 + 0.40 * min(1.0, dwell / max(1.0, self.feeding_settle_s * 2))
+            + 0.10 * max(0.0, min(1.0, det_conf)))
+        st.feed_fired_for_visit = True
+        st.feed_confidence = feed_conf
+        detail = (f"Possible feeding: in the feed zone for "
+                  f"{int(dwell)}s (confidence {feed_conf:.2f}). "
+                  f"This is a possible event, not proof Spike ate.")
+        event_id = self.record_event(
+            now, class_name, "feeding_possible", zone=ZONE_FEED,
+            detail=detail, confidence=feed_conf, snapshot=snapshot)
+        events.append({
+            "type": "feeding_possible", "class": class_name,
+            "zone": ZONE_FEED, "confidence": feed_conf,
+            "reason": detail, "event_id": event_id,
+        })
 
     def _start_fresh(self, st: _ClassState, zone_now: str,
                      now: datetime) -> None:
