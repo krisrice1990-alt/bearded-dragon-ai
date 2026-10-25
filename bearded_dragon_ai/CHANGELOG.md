@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.12.13 (UNRELEASED — live stays live, snaps stay separate)
+
+Owner correction: the 1.12.12 stills fallback trades permanent
+black for visible in-and-out cycling, and that breaks the Teach
+workflow — the live view has to STAY a live view so a box can be
+drawn on Spike in it. Live and snaps are separate views.
+
+- Hero: a live stream that ends after delivering frames no
+  longer retires to stills. Instead the hero warms up a
+  replacement stream in the background (hidden) and swaps to it
+  the moment its first frame decodes, while the old img stays
+  visible with its last frame — no blank, no pill change, no
+  stills interlude. Retires and the 60s stills park now apply
+  only to empty deaths (a stream that ends before showing
+  anything, or a replacement that never delivers) and to a
+  source that stays dead past 90s — the cases where there is
+  genuinely no live video to show.
+- Honest limit: this makes the VIEW stay live; it does not by
+  itself stop the underlying response from ending after
+  seconds (that killer is still unproven — proxy, browser, or
+  source). Between streams the picture briefly freezes on the
+  last frame while the replacement warms up. If the proxy ends
+  every stream before it shows anything, the stills park still
+  applies as the last resort.
+
 ## 1.12.12 (UNRELEASED — fixes the proven hero recovery bug)
 
 1.12.11 was a local-only experiment (stall fallback) that never

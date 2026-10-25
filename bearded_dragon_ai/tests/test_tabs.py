@@ -266,6 +266,10 @@ class TestTabScript(unittest.TestCase):
         self.assertIn("img.onerror", script)
         self.assertIn("liveEndedActionable()", script)
         self.assertIn("liveEndedBackoffUntil", script)
+        self.assertIn("liveImgPending", script)
+        self.assertIn("LIVE_PENDING_TIMEOUT_MS", script)
+        self.assertIn("armLiveImg", script)
+        self.assertIn("dropLivePending", script)
         self.assertIn(
             "!liveEndedActionable() && liveDeadMs <= LIVE_DEAD_MS",
             script)

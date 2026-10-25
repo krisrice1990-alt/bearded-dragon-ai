@@ -1191,11 +1191,45 @@ let frameImgFailed = false;
 // retires inside 60s park the hero on stills for 60s before
 // the next live attempt, so a proxy that ends every stream
 // cannot flap live/stills every few seconds.
+// v1.12.13: that retirement is exactly the flicker the owner
+// rejects — live and snaps are separate views, and a live
+// stream that ended after delivering frames must never
+// become the snaps view. So an ended live img now warms a
+// replacement in the background and swaps to it the moment
+// it decodes; the old img stays visible meanwhile, so the
+// view never blanks and never leaves live mode. Retires and
+// the 60s park now apply only to empty deaths (a stream
+// that ends before showing anything, or a replacement that
+// never delivers) and to a source that stays dead past
+// LIVE_DEAD_MS — the cases where there is genuinely no
+// live video to show.
 const LIVE_DEAD_MS = 90000;
 const LIVE_ENDED_MIN_AGE_MS = 2000;
 const LIVE_ENDED_MAX_RETIRES = 3;
 const LIVE_ENDED_WINDOW_MS = 60000;
 const LIVE_ENDED_BACKOFF_MS = 60000;
+// v1.12.13: live and snaps are separate views, and an ended
+// live stream must never turn into the snaps view. When a
+// stream ends after delivering frames, the hero warms up a
+// replacement stream in the background (hidden, appended to
+// the hero so it loads normally) and swaps to it the moment
+// its first frame decodes (naturalWidth > 0). Until then the
+// old img stays visible with its last frame — no blank, no
+// pill change, no stills interlude. A replacement that never
+// delivers within LIVE_PENDING_TIMEOUT_MS, or that errors,
+// counts as an empty death for the backoff above: after
+// three empty deaths in 60s the hero parks on stills for
+// 60s, the last resort for a proxy that ends every stream
+// before it shows anything. An ended stream that delivered
+// frames never retires and never parks — it just gets its
+// replacement, so the view stays a live view.
+const LIVE_PENDING_TIMEOUT_MS = 9000;
+let liveImgPending = null;
+let liveImgPendingSince = 0;
+function dropLivePending(){
+  if (liveImgPending) liveImgPending.remove();
+  liveImgPending = null; liveImgPendingSince = 0;
+}
 let liveImgEnded = false;
 let liveImgCreatedAt = 0;
 let liveImgEndedAt = 0;
@@ -1214,52 +1248,114 @@ function noteLiveEndedRetire(){
   if (liveEndedRetires.length >= LIVE_ENDED_MAX_RETIRES)
     liveEndedBackoffUntil = now + LIVE_ENDED_BACKOFF_MS;
 }
+function armLiveImg(el){
+  el.onerror = function(){
+    // Fall back at once (v1.12.7): waiting for the next
+    // tick would leave the broken picture up for up to
+    // 3s on every live failure. lastHeroStatus is the
+    // status the live img was created from (or a newer
+    // tick's), so the fallback below runs with real
+    // frame state, never a guess.
+    liveImgFailed = true; liveImgFailedAt = Date.now();
+    dropLivePending();
+    if (lastHeroStatus) setHero(lastHeroStatus);
+  };
+  el.onload = function(){
+    // The stream ended cleanly (chunked 0-chunk): the
+    // response is complete, so this img will never show
+    // another frame — it is frozen from here on. If the
+    // status already says the source is not live, fall
+    // back to the newest still at once, exactly like a
+    // failed load. If the status still says live, record
+    // the end with its time: the next tick warms a
+    // replacement (v1.12.13) unless the end arrived too
+    // early to trust, and a fresh stream resets the flag.
+    liveImgEnded = true;
+    liveImgEndedAt = Date.now();
+    if (lastHeroStatus && !lastHeroStatus.live){
+      liveImgFailed = true; liveImgFailedAt = Date.now();
+      dropLivePending();
+      if (lastHeroStatus) setHero(lastHeroStatus);
+    }
+  };
+}
 function setHero(s){
   lastHeroStatus = s;
   if (s.live) liveFalseSince = 0;
-  else if (!liveFalseSince) liveFalseSince = Date.now();
+  else {
+    if (!liveFalseSince) liveFalseSince = Date.now();
+    dropLivePending();
+  }
   const hero = $("hero");
   $("chipcam").textContent = s.camera_entity;
   let img = hero.querySelector("img");
   if (liveImgFailed && Date.now() - liveImgFailedAt > LIVE_RETRY_MS)
     liveImgFailed = false;
   if (s.live && !liveImgFailed &&
-      Date.now() >= liveEndedBackoffUntil && !liveEndedActionable()){
+      Date.now() >= liveEndedBackoffUntil){
     $("chipmode").textContent = s.live_source === "rtsp"
       ? "● LIVE · RTSP stream"
       : s.live_source === "ha"
       ? "● LIVE · Home Assistant camera" : "● LIVE";
+    if (liveImgPending){
+      if (liveImgPending.naturalWidth > 0){
+        const next = liveImgPending;
+        liveImgPending = null; liveImgPendingSince = 0;
+        hero.querySelectorAll("img").forEach(i => i.remove());
+        next.style.visibility = ""; next.style.position = "";
+        hero.prepend(next);
+        armLiveImg(next);
+        liveImgEnded = false;
+        liveImgCreatedAt = Date.now();
+        liveImgEndedAt = 0;
+        img = next;
+      } else if (Date.now() - liveImgPendingSince > LIVE_PENDING_TIMEOUT_MS){
+        dropLivePending(); noteLiveEndedRetire();
+      }
+      const nf = $("noframe"); if (nf) nf.style.display = "none";
+      return;
+    }
+    if (liveEndedActionable()){
+      // v1.12.13: the old stream ended after delivering
+      // frames. Warm a replacement WITHOUT leaving live
+      // mode: the old img stays visible (frozen last
+      // frame) until the replacement decodes, so the view
+      // never blanks and never becomes the snaps view.
+      const pend = document.createElement("img");
+      pend.dataset.kind = "live"; pend.alt = "Live camera view";
+      pend.style.visibility = "hidden"; pend.style.position = "absolute";
+      pend.onerror = function(){
+        if (liveImgPending !== pend) return;
+        dropLivePending(); noteLiveEndedRetire();
+        if (lastHeroStatus) setHero(lastHeroStatus);
+      };
+      pend.onload = function(){
+        if (liveImgPending !== pend) return;
+        if (pend.naturalWidth > 0){
+          const since = liveImgPendingSince;
+          liveImgPending = null; liveImgPendingSince = 0;
+          hero.querySelectorAll("img").forEach(i => i.remove());
+          pend.style.visibility = ""; pend.style.position = "";
+          hero.prepend(pend);
+          armLiveImg(pend);
+          liveImgEnded = true; liveImgCreatedAt = since;
+          liveImgEndedAt = Date.now();
+        } else {
+          dropLivePending(); noteLiveEndedRetire();
+          if (lastHeroStatus) setHero(lastHeroStatus);
+        }
+      };
+      liveImgPending = pend; liveImgPendingSince = Date.now();
+      hero.appendChild(pend);
+      pend.src = "live.mjpg";
+      const nf = $("noframe"); if (nf) nf.style.display = "none";
+      return;
+    }
     if (!img || img.dataset.kind !== "live"){
       hero.querySelectorAll("img").forEach(i => i.remove());
       img = document.createElement("img");
       img.dataset.kind = "live"; img.alt = "Live camera view";
-      img.onerror = function(){
-        liveImgFailed = true; liveImgFailedAt = Date.now();
-        // Fall back at once (v1.12.7): waiting for the next
-        // tick would leave the broken picture up for up to
-        // 3s on every live failure. lastHeroStatus is the
-        // status the live img was created from (or a newer
-        // tick's), so the fallback below runs with real
-        // frame state, never a guess.
-        if (lastHeroStatus) setHero(lastHeroStatus);
-      };
-      img.onload = function(){
-        // The stream ended cleanly (chunked 0-chunk): the
-        // response is complete, so this img will never show
-        // another frame — it is frozen from here on. If the
-        // status already says the source is not live, fall
-        // back to the newest still at once, exactly like a
-        // failed load. If the status still says live, record
-        // the end with its time: the next tick retires the
-        // img (v1.12.12) unless the end arrived too early to
-        // trust, and a fresh stream resets the flag.
-        liveImgEnded = true;
-        liveImgEndedAt = Date.now();
-        if (lastHeroStatus && !lastHeroStatus.live){
-          liveImgFailed = true; liveImgFailedAt = Date.now();
-          if (lastHeroStatus) setHero(lastHeroStatus);
-        }
-      };
+      armLiveImg(img);
       liveImgEnded = false;
       liveImgCreatedAt = Date.now();
       liveImgEndedAt = 0;
@@ -1268,6 +1364,7 @@ function setHero(s){
     }
     return;
   }
+  dropLivePending();
   $("chipmode").textContent = s.live_mode === "snapshots"
     ? "Snapshots" : "Latest frame";
   // v1.12.5: a transient gap (RTSP reconnect, stall) makes
