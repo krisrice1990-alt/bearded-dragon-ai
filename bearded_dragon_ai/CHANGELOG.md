@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.12.12 (UNRELEASED — fixes the proven hero recovery bug)
+
+1.12.11 was a local-only experiment (stall fallback) that never
+shipped and is superseded by this version; GitHub goes from
+1.12.10 straight to 1.12.12.
+
+- Hero: a live img whose stream ended cleanly while status still
+  says live now retires to stills, and the next live tick
+  re-creates the stream — instead of sitting frozen forever
+  (the `liveImgEnded` flag was recorded but no branch ever acted
+  on it, and a flapping source kept the dead img indefinitely).
+  Guards: only ends arriving at least 2s after creation count
+  (a `load` firing on the first part cannot retire a healthy
+  stream), and three ended retires inside 60s park the hero on
+  stills for 60s before the next live attempt (a proxy that ends
+  every stream cannot flap live/stills every few seconds).
+- Honest limit: this fixes stuck-black AFTER a clean stream end.
+  It does not fix a stream that never decodes a single part
+  (the unproven ingress-boundary hypothesis) — that case never
+  fires `load`, so there is no end flag to act on. The
+  investigation build (1.12.10-investigate) is still how that
+  case gets proven or killed.
+
 ## 1.12.10 (2026-10-25) — Learn on its own (rebased onto 1.12.9)
 
 The full Learn cycle is in this version — trigger, package,

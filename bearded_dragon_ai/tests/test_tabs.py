@@ -264,7 +264,11 @@ class TestTabScript(unittest.TestCase):
         script = _page_script()
         self.assertIn("liveImgFailed", script)
         self.assertIn("img.onerror", script)
-        self.assertIn("if (s.live && !liveImgFailed)", script)
+        self.assertIn("liveEndedActionable()", script)
+        self.assertIn("liveEndedBackoffUntil", script)
+        self.assertIn(
+            "!liveEndedActionable() && liveDeadMs <= LIVE_DEAD_MS",
+            script)
         self.assertIn("teachLiveFailed", script)
         self.assertIn("LIVE_RETRY_MS", script)
 

@@ -1176,13 +1176,44 @@ let frameImgFailed = false;
 // while the status still said live). LIVE_DEAD_MS is 90s:
 // past any single reconnect gap (backoff cap 60s), so a
 // transient gap can never trigger it — only a source that
-// stays dead. A fresh live img resets the end flag; the live
-// branch never re-creates an img on the flag alone, so a
-// `load` that fires early (first part, if a browser does
-// that) cannot spin the stream into a reload loop.
+// stays dead. A fresh live img resets the end flag.
+// v1.12.12: the gap in that design was a clean end WHILE the
+// status still says live: the end flag was recorded but no
+// branch ever acted on it, so a completed response's frozen
+// img stayed up until the source happened to stay dead for
+// 90s — and a flapping source (live true/false inside 90s,
+// exactly what a reconnect cycle produces) kept it forever.
+// An ended img now retires to stills and the next live tick
+// re-creates the stream. Two guards keep this from spinning:
+// (1) only an end that arrives at least 2s after creation
+// counts — a `load` firing on the first part (if a browser
+// does that) cannot retire a healthy stream; (2) three ended
+// retires inside 60s park the hero on stills for 60s before
+// the next live attempt, so a proxy that ends every stream
+// cannot flap live/stills every few seconds.
 const LIVE_DEAD_MS = 90000;
+const LIVE_ENDED_MIN_AGE_MS = 2000;
+const LIVE_ENDED_MAX_RETIRES = 3;
+const LIVE_ENDED_WINDOW_MS = 60000;
+const LIVE_ENDED_BACKOFF_MS = 60000;
 let liveImgEnded = false;
+let liveImgCreatedAt = 0;
+let liveImgEndedAt = 0;
+let liveEndedRetires = [];
+let liveEndedBackoffUntil = 0;
 let liveFalseSince = 0;
+function liveEndedActionable(){
+  return liveImgEnded && liveImgCreatedAt > 0 && liveImgEndedAt > 0 &&
+    (liveImgEndedAt - liveImgCreatedAt >= LIVE_ENDED_MIN_AGE_MS);
+}
+function noteLiveEndedRetire(){
+  const now = Date.now();
+  liveEndedRetires = liveEndedRetires.filter(
+    t => now - t < LIVE_ENDED_WINDOW_MS);
+  liveEndedRetires.push(now);
+  if (liveEndedRetires.length >= LIVE_ENDED_MAX_RETIRES)
+    liveEndedBackoffUntil = now + LIVE_ENDED_BACKOFF_MS;
+}
 function setHero(s){
   lastHeroStatus = s;
   if (s.live) liveFalseSince = 0;
@@ -1192,7 +1223,8 @@ function setHero(s){
   let img = hero.querySelector("img");
   if (liveImgFailed && Date.now() - liveImgFailedAt > LIVE_RETRY_MS)
     liveImgFailed = false;
-  if (s.live && !liveImgFailed){
+  if (s.live && !liveImgFailed &&
+      Date.now() >= liveEndedBackoffUntil && !liveEndedActionable()){
     $("chipmode").textContent = s.live_source === "rtsp"
       ? "● LIVE · RTSP stream"
       : s.live_source === "ha"
@@ -1217,17 +1249,20 @@ function setHero(s){
         // another frame — it is frozen from here on. If the
         // status already says the source is not live, fall
         // back to the newest still at once, exactly like a
-        // failed load. If the status still says live, just
-        // record the end: the tick's dead-duration check
-        // retires the img once the source is confirmed dead,
-        // and a fresh stream (retry) resets the flag.
+        // failed load. If the status still says live, record
+        // the end with its time: the next tick retires the
+        // img (v1.12.12) unless the end arrived too early to
+        // trust, and a fresh stream resets the flag.
         liveImgEnded = true;
+        liveImgEndedAt = Date.now();
         if (lastHeroStatus && !lastHeroStatus.live){
           liveImgFailed = true; liveImgFailedAt = Date.now();
           if (lastHeroStatus) setHero(lastHeroStatus);
         }
       };
       liveImgEnded = false;
+      liveImgCreatedAt = Date.now();
+      liveImgEndedAt = 0;
       img.src = "live.mjpg"; hero.prepend(img);
       const nf = $("noframe"); if (nf) nf.style.display = "none";
     }
@@ -1249,9 +1284,18 @@ function setHero(s){
   // frame from a completed response, and it retires to the
   // newest still below. A gap shorter than that keeps the img
   // (the stream may still resume).
+  // v1.12.12: an ended img never counts as "kept through a
+  // gap" — a completed response cannot resume, so keeping it
+  // is exactly the stuck-black failure. It retires below
+  // (counted for the backoff), and the next live tick
+  // re-creates the stream.
   const liveDeadMs = liveFalseSince ? Date.now() - liveFalseSince : 0;
-  if (img && img.dataset.kind === "live" && !liveImgFailed && liveDeadMs <= LIVE_DEAD_MS) return;
-  if (img && img.dataset.kind === "live"){ img.remove(); img = null; }
+  if (img && img.dataset.kind === "live" && !liveImgFailed &&
+      !liveEndedActionable() && liveDeadMs <= LIVE_DEAD_MS) return;
+  if (img && img.dataset.kind === "live"){
+    if (liveEndedActionable()) noteLiveEndedRetire();
+    img.remove(); img = null;
+  }
   if (!s.has_frame){
     // No frame at all: say so in plain words. The "Waiting
     // for the first frame…" box is in the served page; make
