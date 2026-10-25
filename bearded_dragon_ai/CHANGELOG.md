@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.12.2 (2026-10-25)
+
+- Panel tab bar (owner's screenshot of v1.12.0 on his phone):
+  the top bar (Live / Presence / Teach / Zones / Settings) is
+  a real tab bar now — tapping a tab shows ONLY that section,
+  right under the bar. Navigation change only: every section
+  and all its content is kept, no setting renamed or removed,
+  no detection change. The camera status pill stays in the
+  header above the bar, visible on every tab, and the active
+  tab is highlighted and survives the 3-second status refresh
+  (the choice is also remembered across a page reload). The
+  bar sticks to the top while a long tab scrolls. No new
+  dependencies, plain show/hide.
+- Settings is NOT on the front page at all (owner's correction:
+  "I don't want it to be on front page"). The front page is
+  the viewing stuff only — Live, Presence, Teach, Zones. The
+  served page has no settings section; the Settings view is
+  built on demand the first time the Settings tab is tapped,
+  and a tap pulls a fresh status tick so the menus (starting
+  with Camera & scanning) fill in at once. Off its tab the
+  view is hidden — never a section to scroll to.
+- Status pill shows the CURRENT frame state (owner's 14:32
+  log: the pill said "Camera unreachable" while frames were
+  starting to flow). The pill used to repeat the last
+  detection cycle's verdict, and a cycle can be up to 60s
+  old in backoff. Now a flowing live stream (the reader's
+  own fresh window, checked on every status tick) or a fresh
+  still frame (within the longest gap between cycles) reads
+  "Camera OK" even when the last cycle failed; the pill only
+  says unreachable when there is no live stream and no fresh
+  frame. A frozen picture still reads "Frozen frame", and
+  never tried yet still reads "Waiting". Hovering the pill
+  shows the source and the last frame time. Panel status
+  only — no detection change.
+  Version is 1.12.2, not 1.12.1, because 1.12.1 (the
+  three-mode schema fix) is already pushed and live — reusing
+  its number would ship a different build under a version the
+  owner may already have installed.
+
 ## 1.12.1 (2026-10-25)
 
 - Fix: the shipped 1.12.0 config.yaml schema listed only two

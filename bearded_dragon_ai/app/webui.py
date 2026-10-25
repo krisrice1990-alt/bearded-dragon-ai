@@ -526,12 +526,25 @@ _PAGE_HTML = r"""
      it shows as an empty pill outline (seen in the 1.10.1
      preview, where no update checker runs). */
   .verpill[hidden] { display: none; }
-  .jumpnav { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
-  .jumpnav a { display: inline-flex; align-items: center; min-height: 44px;
+  /* Tabs (v1.12.2): the top bar is a real tab bar — one
+     section visible at a time, right under the bar. It
+     sticks to the top while the tab's content scrolls, so
+     Settings is always one tap away, never a scroll down
+     the page. The active tab is solid primary colour. */
+  .tabbar { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px;
+        position: sticky; top: 0; z-index: 10;
+        background: var(--primary-background-color);
+        padding: 8px 0; }
+  .tabbar .tabbtn { display: inline-flex; align-items: center; min-height: 44px;
         padding: 8px 14px; border-radius: 999px; font-size: 13px; font-weight: 600;
         border: 1px solid var(--divider-color);
         background: var(--card-background-color);
-        color: var(--primary-color); text-decoration: none; }
+        color: var(--primary-color); cursor: pointer; font-family: inherit; }
+  .tabbar .tabbtn.active { background: var(--primary-color);
+        border-color: var(--primary-color); color: #fff; }
+  /* A hidden tab pane never shows, whatever the theme
+     sets for display (same [hidden] lesson as .verpill). */
+  .tabpane[hidden] { display: none; }
   .herochips { position: absolute; right: 12px; bottom: 12px; display: flex;
         gap: 8px; flex-wrap: wrap; justify-content: flex-end;
         max-width: 70%; pointer-events: none; }
@@ -839,12 +852,8 @@ _PAGE_HTML = r"""
     <div class="subtitle">Pet Life — Spike</div></div>
     <div class="headpills"><span id="versionpill" class="verpill" hidden></span><span id="camstate" class="badge"><span class="dot"></span>…</span></div>
   </header>
-  <nav class="jumpnav" aria-label="Sections"><a href="#hero">Live</a><a href="#sec-presence">Presence</a><a href="#sec-teach">Teach</a><a href="#sec-zones">Zones</a><a href="#sec-settings">Settings</a></nav>
-  <h2 id="sec-settings">Settings</h2>
-  <div class="panelbox">
-    <div id="settings"><span class="sub">…</span></div>
-    <div id="savemsg"></div>
-  </div>
+  <nav class="tabbar" id="tabbar" role="tablist" aria-label="Sections"><button type="button" class="tabbtn active" id="tabbtn-live" role="tab" aria-selected="true" aria-controls="tab-live" data-tab="live">Live</button><button type="button" class="tabbtn" id="tabbtn-presence" role="tab" aria-selected="false" aria-controls="tab-presence" data-tab="presence">Presence</button><button type="button" class="tabbtn" id="tabbtn-teach" role="tab" aria-selected="false" aria-controls="tab-teach" data-tab="teach">Teach</button><button type="button" class="tabbtn" id="tabbtn-zones" role="tab" aria-selected="false" aria-controls="tab-zones" data-tab="zones">Zones</button><button type="button" class="tabbtn" id="tabbtn-settings" role="tab" aria-selected="false" aria-controls="tab-settings" data-tab="settings">Settings</button></nav>
+  <section class="tabpane" id="tab-live" role="tabpanel" aria-labelledby="tabbtn-live">
   <div class="artbanner"><img src="art/hero.jpg" alt="Spike, the bearded dragon"></div>
   <div class="hero" id="hero">
     <div class="noframe" id="noframe">Waiting for the first frame…</div>
@@ -860,9 +869,6 @@ _PAGE_HTML = r"""
 
   <h2>Today at a glance</h2>
   <div class="tiles" id="today"><span class="sub">…</span></div>
-
-  <h2 id="sec-presence">Presence</h2>
-  <div class="cards" id="cards"></div>
 
   <h2>Events</h2>
   <div class="panelbox" id="events"><span class="sub">No presence changes yet.</span></div>
@@ -897,8 +903,14 @@ _PAGE_HTML = r"""
     <div id="feeding"><span class="sub">…</span></div>
     <div class="reportrow"><input id="feednote" type="text" placeholder="Fed Spike — e.g. 5 crickets" style="flex:1"><button id="logfeed" type="button" class="savebtn">Log feeding</button><span class="sub" id="feedmsg"></span></div>
   </div>
+  </section>
 
+  <section class="tabpane" id="tab-presence" role="tabpanel" aria-labelledby="tabbtn-presence" hidden>
+  <h2 id="sec-presence">Presence</h2>
+  <div class="cards" id="cards"></div>
+  </section>
 
+  <section class="tabpane" id="tab-teach" role="tabpanel" aria-labelledby="tabbtn-teach" hidden>
   <h2 id="sec-teach">Teach the AI</h2>
   <div class="panelbox">
     <div id="teachlive"></div>
@@ -913,12 +925,15 @@ _PAGE_HTML = r"""
     <div id="learning"><span class="sub">…</span></div>
     <div class="reportrow"><a id="learningreport" class="savebtn outline" href="api/learning-report" download="animal-detector-learning-report.txt">Download learning report</a><span class="sub">Hand this to Muse — it is the AI's feedback on what it is getting wrong and what it still needs to learn.</span></div>
   </div>
+  </section>
 
+  <section class="tabpane" id="tab-zones" role="tabpanel" aria-labelledby="tabbtn-zones" hidden>
   <h2 id="sec-zones">Zones</h2>
   <div class="panelbox">
     <div id="zones"><span class="sub">…</span></div>
     <div id="zonesmsg"></div>
   </div>
+  </section>
 
 
   <p class="foot">This page shows what the detector sees. Its controls
@@ -934,6 +949,83 @@ _PAGE_HTML = r"""
 </div>
 <script>
 const $ = id => document.getElementById(id);
+// Tabs (v1.12.2): the top bar is a real tab bar — one section
+// visible at a time, right under the bar. The header (with the
+// camera status pill #camstate) sits above the bar and is never
+// hidden, so the pill stays visible on every tab. The 3-second
+// tick only re-renders the sections' contents (render()); it
+// never calls showTab, so the selected tab survives every
+// refresh. The choice also survives a page reload via
+// sessionStorage (guarded: a browser without it must not
+// break the page). An unknown tab name falls back to Live.
+// Settings is NOT on the front page at all (owner's ruling):
+// the served page has no settings section — the Settings view
+// is built on demand by ensureSettingsPane() the first time
+// the Settings tab is tapped, and renderSettings() does
+// nothing until that pane exists. Once built it stays in the
+// DOM, hidden like any other tab when it is not active —
+// never a section to scroll to on the front page.
+// --- tabs begin ---
+const TABS = ["live", "presence", "teach", "zones", "settings"];
+let activeTab = "live";
+try {
+  const savedTab = sessionStorage.getItem("ad-tab");
+  if (TABS.indexOf(savedTab) !== -1) activeTab = savedTab;
+} catch (e) { /* sessionStorage unavailable: fall back to Live */ }
+function ensureSettingsPane(){
+  // Build the Settings view with DOM calls (not innerHTML),
+  // so its parts are real elements renderSettings() can fill.
+  if ($("tab-settings")) return;
+  const wrap = document.querySelector(".wrap");
+  const pane = document.createElement("section");
+  pane.className = "tabpane";
+  pane.id = "tab-settings";
+  pane.setAttribute("role", "tabpanel");
+  pane.setAttribute("aria-labelledby", "tabbtn-settings");
+  const heading = document.createElement("h2");
+  heading.id = "sec-settings";
+  heading.textContent = "Settings";
+  const box = document.createElement("div");
+  box.className = "panelbox";
+  const host = document.createElement("div");
+  host.id = "settings";
+  const sub = document.createElement("span");
+  sub.className = "sub";
+  sub.textContent = "…";
+  host.appendChild(sub);
+  const msg = document.createElement("div");
+  msg.id = "savemsg";
+  box.appendChild(host);
+  box.appendChild(msg);
+  pane.appendChild(heading);
+  pane.appendChild(box);
+  const foot = document.querySelector(".foot");
+  if (wrap && foot) wrap.insertBefore(pane, foot);
+  else if (wrap) wrap.appendChild(pane);
+  else document.body.appendChild(pane);
+}
+function showTab(name){
+  if (TABS.indexOf(name) === -1) name = "live";
+  if (name === "settings") ensureSettingsPane();
+  activeTab = name;
+  try { sessionStorage.setItem("ad-tab", name); } catch (e) {}
+  for (const t of TABS){
+    const pane = $("tab-" + t);
+    if (pane) pane.hidden = (t !== name);
+    const btn = document.querySelector('[data-tab="' + t + '"]');
+    if (btn){
+      btn.classList.toggle("active", t === name);
+      btn.setAttribute("aria-selected", t === name ? "true" : "false");
+    }
+  }
+  window.scrollTo(0, 0);
+  // Opening Settings pulls a fresh status tick now, so the
+  // view fills in at once instead of showing "…" until the
+  // next 3-second tick.
+  if (name === "settings") tick();
+}
+showTab(activeTab);
+// --- tabs end ---
 // The form token is MUTABLE (v1.5.5 hotfix): every app
 // restart mints a new one — and every settings save restarts
 // the app — so the page refreshes this from each status tick
@@ -1001,11 +1093,29 @@ function renderCameraChoice(s){
     }
   };
 }
+// Live-stream retry (v1.12.2): a failed <img> load never
+// retries on its own. The hero img is created once, the
+// first time the stream is live — so one failed load (a
+// 503 from /live.mjpg because the request hit the
+// connecting window before the first frame, or any
+// transient drop) left the hero broken forever while
+// frames flowed: the owner's Live tab showed no picture
+// at 14:46 although the worker had frames since 14:32.
+// The error handler records the failure; the hero then
+// shows the newest still frame instead of the broken
+// picture, and after LIVE_RETRY_MS the stream is tried
+// again (the flag clears, the live branch re-creates the
+// img). Same pattern on the Teach live card below.
+const LIVE_RETRY_MS = 5000;
+let liveImgFailed = false;
+let liveImgFailedAt = 0;
 function setHero(s){
   const hero = $("hero");
   $("chipcam").textContent = s.camera_entity;
   let img = hero.querySelector("img");
-  if (s.live){
+  if (liveImgFailed && Date.now() - liveImgFailedAt > LIVE_RETRY_MS)
+    liveImgFailed = false;
+  if (s.live && !liveImgFailed){
     $("chipmode").textContent = s.live_source === "rtsp"
       ? "● LIVE · RTSP stream"
       : s.live_source === "ha"
@@ -1014,6 +1124,9 @@ function setHero(s){
       hero.querySelectorAll("img").forEach(i => i.remove());
       img = document.createElement("img");
       img.dataset.kind = "live"; img.alt = "Live camera view";
+      img.onerror = function(){
+        liveImgFailed = true; liveImgFailedAt = Date.now();
+      };
       img.src = "live.mjpg"; hero.prepend(img);
       const nf = $("noframe"); if (nf) nf.style.display = "none";
     }
@@ -1022,7 +1135,14 @@ function setHero(s){
   $("chipmode").textContent = s.live_mode === "snapshots"
     ? "Snapshots" : "Latest frame";
   if (img && img.dataset.kind === "live"){ img.remove(); img = null; }
-  if (!s.has_frame) return;
+  if (!s.has_frame){
+    // No frame at all: say so in plain words. The "Waiting
+    // for the first frame…" box is in the served page; make
+    // sure it is visible here — a previous live img hid it,
+    // and a blank hero with no message looks broken.
+    const nf = $("noframe"); if (nf) nf.style.display = "";
+    return;
+  }
   const nf = $("noframe"); if (nf) nf.style.display = "none";
   if (!img){
     img = document.createElement("img");
@@ -1203,12 +1323,50 @@ function render(s){
           '/info">Install in Home Assistant</a>'
         : '');
   } else { ub.style.display = "none"; }
+  // Status pill (v1.12.2): the pill must show the CURRENT frame
+  // state, not the last detection cycle's verdict. The worker
+  // only runs a cycle every scan_interval (up to 60s apart in
+  // backoff), so camera_ok can still say "failed" long after
+  // the stream recovered — while the live view already shows
+  // frames (the owner's 14:32 log: pill "unreachable" while
+  // frames started flowing seconds later). The live source's
+  // ok() is evaluated fresh on every status call (the reader
+  // thread's own 10s fresh window), so s.live is the live
+  // signal: frames flowing right now. A fresh still frame
+  // (snapshots, or a recent cycle) counts too — fresh means
+  // within the worker's longest gap between cycles (60s
+  // backoff cap) or three scan intervals, whichever is
+  // longer, so a slow-but-healthy scan rhythm never reads as
+  // down. Only when there is no live stream and no fresh
+  // frame does the pill say unreachable. A frozen picture
+  // stays "Frozen frame": the camera is reachable, the
+  // image is not moving.
+  const scanMs = (s.settings && s.settings.scan_interval
+    ? Number(s.settings.scan_interval) : 10) * 1000;
+  const freshStillMs = Math.max(60000, 3 * scanMs);
+  const frameAgeMs = s.frame_at
+    ? Date.now() - new Date(s.frame_at).getTime() : Infinity;
+  const frameFresh = s.has_frame && isFinite(frameAgeMs) &&
+    frameAgeMs <= freshStillMs;
   const cam = $("camstate");
-  if (s.camera_ok === null){ cam.innerHTML = '<span class="dot"></span>Waiting'; cam.className = "badge"; }
+  if (s.stale && s.has_frame){ cam.innerHTML = '<span class="dot"></span>Frozen frame'; cam.className = "badge warn"; }
+  else if (s.live || frameFresh){ cam.innerHTML = '<span class="dot"></span>Camera OK'; cam.className = "badge"; }
+  else if (s.camera_ok === null){ cam.innerHTML = '<span class="dot"></span>Waiting'; cam.className = "badge"; }
   else if (!s.camera_ok){ cam.innerHTML = '<span class="dot"></span>Camera unreachable'; cam.className = "badge bad"; }
-  else if (s.stale){ cam.innerHTML = '<span class="dot"></span>Frozen frame'; cam.className = "badge warn"; }
   else { cam.innerHTML = '<span class="dot"></span>Camera OK'; cam.className = "badge"; }
-  cam.title = s.camera_error || "";
+  // Tooltip: the live state in plain words — source, last
+  // frame time, and the error when there is one. The pill
+  // itself stays one short phrase. The source label is
+  // host-only / entity id by construction, never a URL.
+  const _last = s.frame_at
+    ? new Date(s.frame_at).toLocaleTimeString() : "";
+  cam.title = [
+    s.source_label || (s.source_mode === "home_assistant_camera" ||
+      s.source_mode === "home_assistant_auto"
+      ? "Home Assistant camera" : "RTSP stream"),
+    _last ? "last frame " + _last : "no frame yet",
+    s.camera_error || ""
+  ].filter(Boolean).join(" · ");
   // Version pill (v1.9.6, Figma header): the running
   // add-on's version from the update check, when the
   // check has actually reported one — never guessed.
@@ -1717,13 +1875,18 @@ async function recoverSave(msg, pairs){
       "check the setting before trying again."; }
 }
 function renderSettings(s){
+  // Settings lives behind its tab (v1.12.2): until the owner
+  // taps Settings, its pane does not exist — the tick must
+  // not build it, and must not throw on the missing host.
+  const host = $("settings");
+  if (!host) return;
   const st = s.settings || {};
   const form = s.settings_form || {};
   if (!form.enabled || !form.fields || !form.fields.length){
     const stKeys = Object.keys(st).sort();
     const fmtVal = v => Array.isArray(v) ? v.join(", ")
       : (v === null || v === undefined ? "—" : String(v));
-    $("settings").innerHTML = stKeys.length ? stKeys.map(k =>
+    host.innerHTML = stKeys.length ? stKeys.map(k =>
       '<div class="kv"><span class="kk">' + esc(k.replace(/_/g, " ")) + '</span>' +
       '<span class="vv">' + esc(fmtVal(st[k])) + '</span></div>').join("")
       : '<span class="sub">No settings to show.</span>';
@@ -1815,7 +1978,7 @@ function renderSettings(s){
   }
   parts.push('<input type="hidden" name="token" value="' + esc(FORM_TOKEN) + '">');
   parts.push('<button type="submit" class="savebtn">Save settings</button></form>');
-  $("settings").innerHTML = parts.join("");
+  host.innerHTML = parts.join("");
   document.querySelectorAll("[data-menu-toggle]").forEach(btn => {
     btn.addEventListener("click", () => {
       const body = btn.parentElement
@@ -2874,6 +3037,13 @@ async function tick(){
 tick();
 const copyBtn = $("copyreport");
 if (copyBtn) copyBtn.addEventListener("click", copyReport);
+// Tabs (v1.12.2): the bar's buttons switch sections —
+// plain show/hide, no navigation, no page reload.
+document.querySelectorAll("[data-tab]").forEach(function(btn){
+  btn.addEventListener("click", function(){
+    showTab(btn.getAttribute("data-tab"));
+  });
+});
 const diagBtn = $("rundiag");
 if (diagBtn) diagBtn.addEventListener("click", runDiagnostics);
 const connBtn = $("testconn");

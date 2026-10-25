@@ -457,8 +457,8 @@ class TestPanelFigmaLook(PanelStateCase):
 class TestPanelHaRedesign(PanelStateCase):
     """HA-native redesign (v1.10.1, presentation only): the
     approved Stage 2 design — HA theme variables instead of
-    the hard-coded dark palette, flat 12px cards, jump row,
-    Settings at the top (v1.11.0), Diagnostics / Behaviour history /
+    the hard-coded dark palette, flat 12px cards, tab bar
+    (v1.12.2 — was a jump row), Settings at the top (v1.11.0), Diagnostics / Behaviour history /
     Feeding after System, a proper camera status row, HA-blue
     primary buttons, a small art banner, and the mobile
     stacking rules. No section, setting, button or field is
@@ -486,34 +486,49 @@ class TestPanelHaRedesign(PanelStateCase):
         return body.decode("utf-8")
 
     def test_jump_row_links_to_sections(self):
+        # v1.12.2: the jump row is a real tab bar now — five
+        # buttons, one per section, each wired to its pane
+        # (data-tab matches the pane id); no anchor links.
+        # Settings is the exception: its button is in the bar
+        # but its pane is NOT in the served page at all — it is
+        # built on demand when the tab is tapped (owner's "not
+        # on the front page"), so there is no tab-settings id
+        # here to find.
         text = self._page()
-        self.assertIn('<nav class="jumpnav"', text)
-        for href, target in (
-                ("#hero", 'id="hero"'),
-                ("#sec-presence", 'id="sec-presence"'),
-                ("#sec-teach", 'id="sec-teach"'),
-                ("#sec-zones", 'id="sec-zones"'),
-                ("#sec-settings", 'id="sec-settings"')):
-            self.assertIn(f'href="{href}"', text)
-            self.assertIn(target, text)
+        self.assertIn('<nav class="tabbar" id="tabbar"', text)
+        self.assertNotIn('class="jumpnav"', text)
+        self.assertNotIn('href="#hero"', text)
+        for name in ("live", "presence", "teach", "zones", "settings"):
+            self.assertIn(f'data-tab="{name}"', text)
+            self.assertIn(
+                f'aria-controls="tab-{name}"', text)
+        for name in ("live", "presence", "teach", "zones"):
+            self.assertIn(f'id="tab-{name}"', text)
+        self.assertNotIn('id="tab-settings"', text)
+        self.assertNotIn('id="sec-settings"', text)
+        self.assertNotIn('id="settings"', text)
 
     def test_section_order(self):
         text = self._page()
         found = re.findall(r"<h2[^>]*>([^<]+)</h2>", text)
+        # v1.12.2: the headings are grouped into tab panes, so
+        # DOM order follows tab order — Live's sections first
+        # (Today, Events, Audio, Snapshots, System,
+        # Diagnostics, Behaviour, Feeding), then Presence,
+        # Teach (+ Learning), Zones. Settings is NOT a heading
+        # on this page at all any more (owner's "not on the
+        # front page"): it opens as its own view behind the
+        # Settings tab. No other heading is added, removed or
+        # renamed — only grouped.
         self.assertEqual(found, [
-            "Settings", "Today at a glance", "Presence", "Events",
+            "Today at a glance", "Events",
             "Audio & handling", "Snapshots",
             "System", "Diagnostics", "Behaviour history", "Feeding",
+            "Presence",
             "Teach the AI", "Learning progress", "Zones"])
-        # Settings is first, right after the jump row and
-        # before the live-view hero (v1.11.0: the owner's
-        # "settings on the top"); the Audio & handling
-        # section sits after Events, before Snapshots; the
-        # v1.10.0 sections sit after System, in that order.
-        self.assertLess(text.index('id="sec-settings"'),
-                        text.index('id="hero"'))
-        self.assertLess(text.index(">Settings</h2>"),
-                        text.index(">Teach the AI</h2>"))
+        # The Audio & handling section sits after Events,
+        # before Snapshots; the v1.10.0 sections sit after
+        # System, in that order.
         self.assertLess(text.index(">Audio & handling</h2>"),
                         text.index(">Snapshots</h2>"))
         self.assertLess(text.index("<h2>System</h2>"),
@@ -974,14 +989,14 @@ class TestPanelSettingsForm(PanelStateCase):
                        "feeding_settle_seconds", "model_sha256",
                        "labelmap_path"):
             self.assertNotIn(fenced, flat)
-        # The spot itself: its own section, before Zones — and
-        # Settings is at the very top, before the hero (v1.11.0).
+        # The spot itself: its own section, before Zones.
+        # Settings is not a section on this page at all any
+        # more (v1.12.2, owner's "not on the front page"): it
+        # opens as its own view behind the Settings tab.
         self.assertIn('<h2 id="sec-teach">Teach the AI</h2>', text)
         self.assertIn('<div id="teach">', text)
         self.assertIn('<div class="askspot" id="askspot">', text)
-        self.assertLess(
-            text.index(">Settings</h2>"),
-            text.index(">Teach the AI</h2>"))
+        self.assertNotIn(">Settings</h2>", text)
         self.assertLess(
             text.index(">Teach the AI</h2>"),
             text.index(">Zones</h2>"))

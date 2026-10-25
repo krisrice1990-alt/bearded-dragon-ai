@@ -337,7 +337,7 @@ class TestAudioConfig(unittest.TestCase):
         with open(os.path.join(ADDON, "config.yaml"),
                   encoding="utf-8") as fh:
             data = yaml.safe_load(fh)
-        self.assertEqual(data["version"], "1.12.1")
+        self.assertEqual(data["version"], "1.12.2")
         self.assertEqual(data["name"], "Bearded Dragon Detector")
         self.assertEqual(data["panel_title"], "Bearded Dragon Detector")
         options = data["options"]
@@ -788,20 +788,22 @@ class TestSettingsToTop(unittest.TestCase):
                 timeout=5) as resp:
             return resp.read().decode("utf-8")
 
-    def test_settings_before_live_view_and_after_jump_row(self):
+    def test_settings_not_on_front_page(self):
+        # v1.12.2 (owner's correction: "I don't want it to be
+        # on front page"): the served front page has NO settings
+        # section at all — no settings pane, heading, form host
+        # or save message in the HTML. Settings lives only
+        # behind its button in the top bar; the view is built
+        # when the tab is tapped. The bar itself is still there,
+        # and the live view is still the first thing on it.
         text = self.page()
-        jump_end = text.index("</nav>")
-        settings_at = text.index('id="sec-settings"')
-        hero_at = text.index('id="hero"')
-        zones_at = text.index('id="sec-zones"')
-        teach_at = text.index('id="sec-teach"')
-        self.assertLess(jump_end, settings_at)
-        self.assertLess(settings_at, hero_at)
-        # No longer at the bottom after Zones / Teach.
-        self.assertLess(settings_at, zones_at)
-        self.assertLess(settings_at, teach_at)
-        # The jump row still links to it.
-        self.assertIn('href="#sec-settings"', text)
+        for marker in ('id="tab-settings"', 'id="sec-settings"',
+                       'id="settings"', 'id="savemsg"'):
+            self.assertNotIn(marker, text)
+        self.assertIn('data-tab="settings"', text)
+        self.assertIn('id="tabbtn-settings"', text)
+        self.assertLess(text.index("</nav>"),
+                        text.index('id="hero"'))
 
     def test_audio_section_present(self):
         text = self.page()
