@@ -1,4 +1,4 @@
-"""Animal Detector - generic camera animal detection for Home Assistant.
+"""Bearded Dragon Detector - generic camera animal detection for Home Assistant.
 
 Detection only: trained on the owner's own labeled camera photos, the
 add-on detects the animal in full frames and publishes presence to Home

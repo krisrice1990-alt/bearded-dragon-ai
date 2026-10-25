@@ -1,5 +1,116 @@
 # Changelog
 
+## 1.11.0 (2026-10-25)
+
+- RTSP-only (owner's call: "everything from the stream
+  URL"): the add-on uses ONLY the live stream URL for the
+  picture, detection, and audio. One shared ffmpeg session
+  (app/rtsp_source.py) opens the camera's RTSP stream once
+  and demuxes it into detection frames (MJPEG, 2 fps, 640
+  wide), the panel live view, and the audio track — the
+  camera pays one of its two stream slots. The Home
+  Assistant MJPEG stream and camera_proxy snapshot paths
+  are removed from the running worker (app/hastream.py,
+  app/liveview.py, and requirements-live.txt are deleted;
+  OpenCV is gone entirely), and `live_stream_url` is back
+  in Settings (Camera & scanning, masked, blank = keep).
+  An RTSP failure is reported and retried with backoff,
+  never silently fallen back from; a blank URL means no
+  source — the panel says so and detection waits. ffmpeg
+  is installed in the Docker image. Honest caveats: an
+  audio-only RTSP session is still an RTSP session, and
+  whether the C200 counts one RTSP session as one stream
+  slot is the design's assumption — if video 500s return
+  while the add-on runs, the RTSP session is the first
+  suspect; and a real stream has not been heard by this
+  code yet — the audio path is verified by tests against
+  generated media, not by a live camera.
+- Noise / handling detection (owner's call: "listen for
+  noise when she put him in and out of the cage"): the
+  add-on hears the camera's microphone over the same RTSP
+  stream and measures how loud the room is (short-window
+  RMS against an adjustable threshold) — it never records
+  or stores audio, it measures loudness and discards the
+  samples. A loudness spike PLUS Spike's presence changing
+  and staying changed around the same time is logged as a
+  "possible handling" (put back in / taken out) — never a
+  certainty, and the panel and reports say so plainly;
+  a loudness spike with no presence change is logged as
+  "heard a noise", not a handling. Handling events go into
+  the activity timeline and the daily history, show in the
+  panel (Audio & handling section: last noise level, last
+  handling event with its time), and fire a "handling"
+  notification event that can be switched on or off in
+  Notifications — default ON, because knowing when it
+  happens is the point of the feature. Listening itself
+  defaults OFF (new `audio_enabled` setting) — hearing a
+  room must be the owner's explicit switch — and
+  `audio_threshold` (RMS 0.01–0.9, default 0.08) sets how
+  loud counts. The audio path was verified by research:
+  Home Assistant's camera_proxy / stream endpoints are
+  MJPEG video only and hand an add-on no audio, and the
+  Tapo integration exposes no audio samples — direct RTSP
+  + ffmpeg is the only workable route, and it needs the
+  camera-account login (a separate credential made in the
+  Tapo app, not the TP-Link login) inside the RTSP URL.
+  40 options (was 38). Honest caveat: sound alone cannot
+  prove a handling — any loud room noise trips the
+  loudness threshold, and only the presence change beside
+  it makes the label "possible handling".
+- Old-hardware performance (owner's call: "make the app
+  run better on the older models"): the HA box is a
+  2-core Core 2 Duo with no AVX and an AMD R7 240 GPU
+  whose VA-API H.264 decode works on the host. ffmpeg
+  now decodes on the GPU (-hwaccel vaapi) when the
+  container can see it — config.yaml maps /dev/dri
+  through, and the image installs the Mesa VA-API drivers
+  — and falls back to CPU decode on its own when the GPU
+  path fails (the failure is logged, the full report's
+  Camera section says which decode is in use, and a
+  failed VA-API attempt never retries in a loop). Either
+  way the decode runs on one thread (-threads 1): 2 fps
+  at 640 wide needs no more, and the other core stays
+  free for detection + HA. The v1 model stays the
+  default on this box (the v3 640px model is heavier).
+  Honest caveat: VA-API cannot be proven here — no GPU
+  and no live HA in the build environment — so the first
+  run on Felisha is the real test: if the report says
+  "Video decode: CPU (VA-API failed, fell back to CPU)",
+  the /dev/dri mapping or the driver is not reaching the
+  container. If this add-on ever moves to a host with no
+  GPU, delete the devices block in config.yaml or the
+  add-on will not start.
+- Renamed (owner's call): "Animal Detector" is now
+  "Bearded Dragon Detector" everywhere the owner sees it
+  — add-on name, panel title, report titles, notification
+  titles, MQTT device name. The slug
+  (`bearded_dragon_ai`), the GitHub repo name, and every
+  code identifier and option key are unchanged.
+- Settings to the top (owner's call): the whole Settings
+  section now sits at the top of the panel page, right
+  after the header and jump row and before the live-view
+  hero. Presentation only — the 5 menus are unchanged,
+  and everything below keeps its order.
+- Lessons list collapsed by default (owner's call): the
+  "Lessons you've given" list no longer stretches the
+  page — it shows a header row with the count, tap to
+  expand or collapse. The lessons themselves are training
+  data and are NOT deleted.
+- NOT in this build — v3 model switch (owner's call:
+  "Use v3"): blocked, no v3 .onnx file exists anywhere
+  this build can reach — it lives only on the owner's
+  Kaggle (account krisrice420, private notebook "Animal
+  Detector Train"), no release asset, full SHA unrecorded
+  (only `e5ec4b0b…aab`). The detector keeps the v1 pin
+  (v1.0.0 asset, SHA 147e7f86…). Route when the file
+  arrives: the owner downloads best.onnx +
+  run_summary.json from the notebook's Output on Kaggle
+  and uploads them here; the SHA is verified (must start
+  e5ec4b0b), v3 is published as its own versioned release
+  asset (never overwriting v1.0.0), and the v1+v3 toggle
+  with a switch in Settings is a separate later update —
+  it is not folded into this build.
+
 ## 1.10.4 (2026-10-25)
 
 - Frigate removed entirely: the Home Assistant camera is

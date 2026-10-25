@@ -1,4 +1,4 @@
-"""Zone / session activity tracking for the Animal Detector add-on.
+"""Zone / session activity tracking for the Bearded Dragon Detector add-on.
 
 This module turns the detector's per-scan results into *zone-time
 estimates*: how long the animal spent in a configured basking, feed,

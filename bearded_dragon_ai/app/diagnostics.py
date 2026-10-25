@@ -246,6 +246,41 @@ def run_checks(state: dict) -> list[dict]:
         checks.append(_check(
             "activity", "Behaviour history", "warn",
             "Activity database state is unknown in this run."))
+
+    # Audio / handling (v1.11.0). Off is fine — listening is
+    # the owner's explicit switch, never a fault. On but not
+    # hearing anything, or errored, is worth saying plainly.
+    if state.get("audio_enabled") is not True:
+        checks.append(_check(
+            "audio", "Audio listening", "ok",
+            "Audio listening is off — the camera's microphone "
+            "is not being heard. Turn it on in Settings (Camera "
+            "& scanning) to hear handling noises."))
+    elif state.get("audio_status") == "listening":
+        checks.append(_check(
+            "audio", "Audio listening", "ok",
+            "Listening to the camera's microphone (RTSP audio "
+            "only). Loudness is measured and the samples are "
+            "discarded — no audio is recorded or stored."))
+    elif state.get("audio_status") == "error":
+        checks.append(_check(
+            "audio", "Audio listening", "fail",
+            "Audio listening is on but not working: "
+            + str(state.get("audio_error")
+                  or "unknown audio error")
+            + ". Handling noises are not being heard."))
+    elif state.get("audio_status") == "no_url":
+        checks.append(_check(
+            "audio", "Audio listening", "fail",
+            "Audio listening is on but no audio RTSP URL is "
+            "set — paste the camera's RTSP URL in Settings "
+            "(Camera & scanning)."))
+    else:
+        checks.append(_check(
+            "audio", "Audio listening", "warn",
+            "Audio listening is on but no audio has arrived yet "
+            "— the camera's RTSP audio stream may still be "
+            "connecting."))
     return checks
 
 

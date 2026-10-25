@@ -18,6 +18,7 @@ KNOWN_NOTIFY_EVENTS = (
     "hiding_long",
     "activity_unusual",
     "feeding_possible",
+    "handling_possible",
     "crash",
 )
 LOG_LEVELS = ("debug", "info", "warning", "error")
@@ -63,16 +64,26 @@ DEFAULTS = {
     # config.yaml's ingress_port.
     "panel_enabled": True,
     "panel_port": 8099,
-    # Optional live view override (app/liveview.py): the full RTSP
-    # URL of the camera, credentials included, for the panel's live
-    # MJPEG view — an advanced override for a smoother picture
-    # only. View-only — detection never uses it. Empty (the
-    # default) = the live view uses the camera the app already
-    # watches through Home Assistant (app/hastream.py), with an
-    # honest stills fallback when that stream does not answer.
-    # Masked in the add-on form (schema: password) and never
-    # logged or exposed by the panel.
+    # Live stream URL (v1.11.0, RTSP-only): the full RTSP URL
+    # of the camera, credentials included — the ONLY source
+    # for the picture AND detection AND the audio (see
+    # app/rtsp_source.py). There is no Home Assistant
+    # camera_proxy / MJPEG fallback any more. Empty (the
+    # default) = no source at all: the panel says so and
+    # detection waits. Masked in the add-on form (schema:
+    # password) and never logged or exposed by the panel.
     "live_stream_url": "",
+    # Audio / handling (v1.11.0): listen to the camera's
+    # microphone through the SAME RTSP stream as the picture
+    # (see app/rtsp_source.py) — there is no separate audio
+    # URL. OFF by default: listening in a room must be the
+    # owner's explicit switch. The threshold is short-window
+    # RMS loudness (0.01..0.9). Audio needs live_stream_url
+    # set: Home Assistant's camera_proxy carries video only,
+    # so there is no audio to hear without the RTSP stream,
+    # and the add-on holds no camera credentials of its own.
+    "audio_enabled": False,
+    "audio_threshold": 0.08,
     # Camera (v1.10.4): the Home Assistant camera is the
     # ONLY detection source — one held-open MJPEG stream,
     # then camera_proxy snapshots (app/main.py). There is
@@ -120,7 +131,8 @@ DEFAULTS = {
     "mqtt_password": "",
     "discovery_prefix": "homeassistant",
     "notify_service": "",
-    "notify_events": ["camera_offline", "camera_recovered", "crash"],
+    "notify_events": ["camera_offline", "camera_recovered",
+                      "handling_possible", "crash"],
     # v1.10.0: quiet hours for notifications ("HH:MM", blank =
     # none — both blank or both set, validated below), the
     # cross-frame tracker's grace period, and the continuous
@@ -407,7 +419,35 @@ def validate_config(cfg: dict) -> dict:
 
     cfg["activity_enabled"] = bool(cfg["activity_enabled"])
     cfg["panel_enabled"] = bool(cfg["panel_enabled"])
+    # live_stream_url (v1.11.0, RTSP-only): the ONLY frame
+    # source. Blank means no source (detection waits); set,
+    # it must be an rtsp:// URL — an http/file path here
+    # would be a misconfiguration, not a stream.
+    from audio_listener import valid_rtsp_url
     cfg["live_stream_url"] = str(cfg["live_stream_url"]).strip()
+    if not valid_rtsp_url(cfg["live_stream_url"]):
+        raise ConfigError(
+            "live_stream_url must be an rtsp:// URL, e.g. "
+            "rtsp://user:pass@192.168.1.42:554/stream2")
+
+    # Audio / handling (v1.11.0): threshold is RMS loudness,
+    # and enabling audio without a stream URL is a clean
+    # rejection — silently not listening would be worse than
+    # refusing to start that way.
+    cfg["audio_enabled"] = bool(cfg.get("audio_enabled", False))
+    try:
+        threshold = float(cfg.get("audio_threshold", 0.08))
+    except (TypeError, ValueError):
+        raise ConfigError(
+            "audio_threshold must be a number between 0.01 and 0.9")
+    if not 0.01 <= threshold <= 0.9:
+        raise ConfigError(
+            "audio_threshold must be between 0.01 and 0.9")
+    cfg["audio_threshold"] = threshold
+    if cfg["audio_enabled"] and not cfg["live_stream_url"]:
+        raise ConfigError(
+            "audio_enabled needs live_stream_url: paste the "
+            "camera's RTSP URL first")
 
     if not 30 <= int(cfg["activity_gap_seconds"]) <= 3600:
         raise ConfigError(

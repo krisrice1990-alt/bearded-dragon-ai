@@ -256,11 +256,14 @@ class TestMqttStartupWait(unittest.TestCase):
 
                 def __init__(self, config, ha, detector, publisher,
                              collector, tracker=None, panel=None,
-                             stream=None):
+                             rtsp_source=None):
                     FakeWorker.publisher = publisher
 
                 def run_forever(self):
                     raise KeyboardInterrupt
+
+                def stop_sources(self):
+                    pass
 
             saved = (
                 worker_main.load_config,

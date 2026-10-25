@@ -23,7 +23,7 @@ import urllib.request
 sys.path.insert(
     0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "app")))
 
-from liveview import LiveView  # noqa: E402
+from rtsp_source import RtspSource  # noqa: E402
 from selfconfig import OPTION_KINDS, SelfConfigWriter, settings_fields  # noqa: E402
 from webui import PanelServer, PanelState  # noqa: E402
 
@@ -32,7 +32,15 @@ SNAP_B = "20261024_120510_bearded_dragon.jpg"
 
 
 class FakeLiveSource:
-    """LiveView stand-in: latest()/ok() over a queue of frames."""
+    """Live-source stand-in with the RtspSource face:
+    latest()/ok()/failed()/acquire()/release().
+
+    latest() mirrors the real source: it returns the newest
+    frame and only advances the sequence when a NEW frame
+    arrives (frames are popped from the queue one at a time,
+    then the last one keeps being returned)."""
+
+    source_kind = "rtsp"
 
     def __init__(self, frames=(), ok=True):
         self._frames = list(frames)
@@ -48,6 +56,15 @@ class FakeLiveSource:
 
     def ok(self):
         return self._ok
+
+    def failed(self):
+        return not self._ok
+
+    def acquire(self):
+        return True
+
+    def release(self):
+        pass
 
 
 class PanelStateCase(unittest.TestCase):
@@ -108,6 +125,22 @@ class TestPanelState(PanelStateCase):
         self.assertFalse(classes["cat"]["present"])
         self.assertIsNone(classes["cat"]["confidence"])
         self.assertIsNone(classes["cat"]["last_seen"])
+
+    def test_update_carries_hwaccel(self):
+        # Video decode (v1.11.0, old hardware): the worker
+        # reports which decode the RTSP source uses, and
+        # whether VA-API failed and fell back to CPU.
+        status = self.state.status()
+        self.assertEqual(status["hwaccel"], "cpu")
+        self.assertFalse(status["vaapi_fallback"])
+        self.state.update(hwaccel="vaapi", vaapi_fallback=False)
+        status = self.state.status()
+        self.assertEqual(status["hwaccel"], "vaapi")
+        self.assertFalse(status["vaapi_fallback"])
+        self.state.update(hwaccel="cpu", vaapi_fallback=True)
+        status = self.state.status()
+        self.assertEqual(status["hwaccel"], "cpu")
+        self.assertTrue(status["vaapi_fallback"])
 
     def test_camera_failure_update_keeps_frame(self):
         self.state.update(frame=b"\xff\xd8frame", camera_ok=True)
@@ -179,30 +212,32 @@ class TestPanelState(PanelStateCase):
         self.assertEqual(self.state.live_latest(), (b"\xff\xd8L1", 1))
 
     def test_live_attached_not_ok(self):
+        # RTSP-only (v1.11.0): "live" is the EFFECTIVE flag —
+        # the source is attached but failing, so the page shows
+        # stills, not a feed: live and live_ok are both False.
         self.state.attach_live(FakeLiveSource(ok=False))
         status = self.state.status()
-        self.assertTrue(status["live"])
+        self.assertTrue(status["live_source"] is not None)
+        self.assertFalse(status["live"])
         self.assertFalse(status["live_ok"])
 
     def test_live_stream_url_never_in_status(self):
+        # RTSP-only (v1.11.0): the URL is a credential — the
+        # real RtspSource holds it for ffmpeg only, and the
+        # panel status must never carry it (or its password).
+        # The source is not started here: no ffmpeg spawns.
         url = "rtsp://user:secretpass@192.0.2.10:554/stream1"
-
-        class _Cap:
-            def read(self):
-                return False, None
-
-            def release(self):
-                pass
-
-        live = LiveView(url, capture_factory=lambda u: _Cap(),
-                        encoder=lambda frame: b"JPEG")
-        self.addCleanup(live.stop)
-        self.state.attach_live(live)
+        source = RtspSource(url, audio_enabled=False)
+        self.state.attach_live(source)
         payload = json.dumps(self.state.status())
         self.assertNotIn("secretpass", payload)
         self.assertNotIn(url, payload)
         status = self.state.status()
-        self.assertTrue(status["live"])
+        # The source is attached but never started, so no
+        # frames arrive: live/live_ok are both False — the
+        # URL is still nowhere in the status.
+        self.assertFalse(status["live"])
+        self.assertFalse(status["live_ok"])
 
     def test_missing_directories_are_empty(self):
         state = PanelState(
@@ -236,7 +271,7 @@ class TestPanelHttp(PanelStateCase):
     def test_index_page(self):
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
-        self.assertIn(b"Animal Detector", body)
+        self.assertIn(b"Bearded Dragon Detector", body)
 
     def test_status_json(self):
         self.state.update(
@@ -423,7 +458,7 @@ class TestPanelHaRedesign(PanelStateCase):
     """HA-native redesign (v1.10.1, presentation only): the
     approved Stage 2 design — HA theme variables instead of
     the hard-coded dark palette, flat 12px cards, jump row,
-    Settings at the bottom, Diagnostics / Behaviour history /
+    Settings at the top (v1.11.0), Diagnostics / Behaviour history /
     Feeding after System, a proper camera status row, HA-blue
     primary buttons, a small art banner, and the mobile
     stacking rules. No section, setting, button or field is
@@ -466,15 +501,36 @@ class TestPanelHaRedesign(PanelStateCase):
         text = self._page()
         found = re.findall(r"<h2[^>]*>([^<]+)</h2>", text)
         self.assertEqual(found, [
-            "Today at a glance", "Presence", "Events", "Snapshots",
+            "Settings", "Today at a glance", "Presence", "Events",
+            "Audio & handling", "Snapshots",
             "System", "Diagnostics", "Behaviour history", "Feeding",
-            "Teach the AI", "Learning progress", "Zones", "Settings"])
-        # Settings is last, after Zones; the v1.10.0 sections
-        # sit after System, in that order.
+            "Teach the AI", "Learning progress", "Zones"])
+        # Settings is first, right after the jump row and
+        # before the live-view hero (v1.11.0: the owner's
+        # "settings on the top"); the Audio & handling
+        # section sits after Events, before Snapshots; the
+        # v1.10.0 sections sit after System, in that order.
+        self.assertLess(text.index('id="sec-settings"'),
+                        text.index('id="hero"'))
+        self.assertLess(text.index(">Settings</h2>"),
+                        text.index(">Teach the AI</h2>"))
+        self.assertLess(text.index(">Audio & handling</h2>"),
+                        text.index(">Snapshots</h2>"))
         self.assertLess(text.index("<h2>System</h2>"),
                         text.index("<h2>Diagnostics</h2>"))
-        self.assertLess(text.index(">Zones</h2>"),
-                        text.index(">Settings</h2>"))
+
+    def test_live_stream_url_hint_names_stream_slot(self):
+        # RTSP-only (v1.11.0): where the owner pastes the URL,
+        # the panel says the connection permanently uses one
+        # of the camera's two stream slots. (The hint is built
+        # from concatenated JS strings, so the page holds the
+        # phrases split across lines — and the apostrophe is
+        # backslash-escaped in the served JS — assert the
+        # fragments as served.)
+        text = self._page()
+        self.assertIn("The ONLY source for the picture and", text)
+        self.assertIn("permanently uses one of the camera\\'s two "
+                      "stream", text)
 
     def test_camera_status_row(self):
         text = self._page()
@@ -482,8 +538,7 @@ class TestPanelHaRedesign(PanelStateCase):
         self.assertIn('id="cameradot"', text)
         self.assertIn('id="camerasource"', text)
         self.assertIn(
-            "Camera: Home Assistant — Connecting to Home "
-            "Assistant camera", text)
+            "Camera: RTSP stream — Connecting to RTSP stream", text)
         self.assertNotIn("frigaterediscover", text)
         self.assertNotIn("frigate", text.lower())
         # The dot's colour follows the words in JS: green when
@@ -495,7 +550,7 @@ class TestPanelHaRedesign(PanelStateCase):
         self.assertIn(
             '_cs === "Connected — receiving frames") ? "ok"', text)
         self.assertIn(
-            '_cs === "Connecting to Home Assistant camera"', text)
+            '_cs === "Connecting to RTSP stream"', text)
 
     def test_ha_theme_variables_and_type(self):
         text = self._page()
@@ -676,6 +731,13 @@ def form_values(fields, **overrides):
     for field in fields:
         kind = field["kind"]
         if kind == "bool":
+            # v1.11.0: audio_enabled is the exception — turning
+            # it on with no live stream URL is not a plausible
+            # submit (validate_config rightly refuses audio with
+            # no RTSP source), so it defaults to off (absent)
+            # unless the caller turns it on with a URL.
+            if field["key"] == "audio_enabled":
+                continue
             values[field["key"]] = "on"
         elif kind in ("int", "port"):
             values[field["key"]] = "10"
@@ -833,7 +895,8 @@ class TestPanelSettingsForm(PanelStateCase):
     # from, so pinning it pins the rendered form.
     EXPECTED_GROUPS = [
         ("Camera & scanning",
-         ["camera_entity", "scan_interval", "analysis_width"]),
+         ["camera_entity", "scan_interval", "analysis_width",
+          "live_stream_url", "audio_enabled", "audio_threshold"]),
         ("Snapshots & storage",
          ["snapshot_on_event", "max_snapshots",
           "retention_days_observations", "retention_days_summaries",
@@ -877,14 +940,14 @@ class TestPanelSettingsForm(PanelStateCase):
         # v1.5.4 (owner's placement ruling, superseding Part C's
         # v1.5.3 menu): "Teach the AI" is NOT one of the settings
         # menus — it is its own section on the page, before Zones,
-        # holding the chooser and the ask spot. Since v1.10.1
-        # Settings sits at the very bottom, after Zones.
-        # The settings groups are the remaining five (v1.10.4):
-        # the Detection, Zones & behaviour and AI model menus
-        # are gone and their 12 options are fenced — still in
-        # the add-on options, still used by the detector, just
-        # not editable in the panel. model_path is in no group
-        # at all.
+        # holding the chooser and the ask spot. Since v1.11.0
+        # Settings sits at the very top, before the live-view
+        # hero. The settings groups are the remaining five
+        # (v1.10.4): the Detection, Zones & behaviour and AI
+        # model menus are gone and their 12 options are fenced
+        # — still in the add-on options, still used by the
+        # detector, just not editable in the panel. model_path
+        # is in no group at all.
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
         groups, text = self._groups_from_page(body)
@@ -906,16 +969,16 @@ class TestPanelSettingsForm(PanelStateCase):
                        "labelmap_path"):
             self.assertNotIn(fenced, flat)
         # The spot itself: its own section, before Zones — and
-        # Settings is at the very bottom, after Zones (v1.10.1).
+        # Settings is at the very top, before the hero (v1.11.0).
         self.assertIn('<h2 id="sec-teach">Teach the AI</h2>', text)
         self.assertIn('<div id="teach">', text)
         self.assertIn('<div class="askspot" id="askspot">', text)
         self.assertLess(
+            text.index(">Settings</h2>"),
+            text.index(">Teach the AI</h2>"))
+        self.assertLess(
             text.index(">Teach the AI</h2>"),
             text.index(">Zones</h2>"))
-        self.assertLess(
-            text.index(">Zones</h2>"),
-            text.index(">Settings</h2>"))
 
     def test_chooser_renders_in_teach_spot_not_settings_form(self):
         # Placement pinned at the source (the page is built
@@ -946,12 +1009,14 @@ class TestPanelSettingsForm(PanelStateCase):
         groups, text = self._groups_from_page(body)
         self.assertEqual(groups, self.EXPECTED_GROUPS)
         flat = [key for _title, keys in groups for key in keys]
-        # The app has 38 options (amendment #3, v1.5.3: the
+        # The app has 40 options (amendment #3, v1.5.3: the
         # removed temperature_entity / humidity_entity exist
         # nowhere — no Environment sensors menu; v1.10.4
         # removed camera_source / frigate_url /
-        # frigate_camera). Since v1.5.4
-        # the settings menus group 19 of them exactly once;
+        # frigate_camera; v1.11.0 added audio_enabled /
+        # audio_threshold and brought live_stream_url back
+        # into the Camera & scanning menu). Since v1.5.4
+        # the settings menus group 22 of them exactly once;
         # model_path is the one exception BY DESIGN — it renders
         # exactly once across the page in the bottom Teach the
         # AI spot's chooser, never in a settings menu.
@@ -962,26 +1027,28 @@ class TestPanelSettingsForm(PanelStateCase):
         # typed here. zones_json (v1.7.0) is the same: it is the
         # Zones drawer's storage and renders nowhere in the
         # menus. Since v1.9.4 (the owner's "don't need live view
-        # and panel") panel_enabled and live_stream_url are the
-        # same: the live view already works without a URL and
-        # the panel is the app itself, so neither is a setting
-        # to change from inside the panel — both still live in
-        # the add-on options and survive every save. Since
-        # v1.10.4 (the owner's screenshot ruling) the Detection,
-        # Zones & behaviour and AI model menus are the same:
-        # their 12 keys still live in the add-on options and
-        # the detector keeps using them, but they are not
-        # editable in the panel — the menus are gone, the
-        # values survive every save. The menus therefore
-        # group 19 keys.
-        self.assertEqual(len(OPTION_KINDS), 38)
-        self.assertEqual(len(flat), 19)
-        self.assertEqual(len(set(flat)), 19, "a key is rendered twice")
+        # and panel") panel_enabled is the same: the panel is
+        # the app itself, so it is not a setting to change
+        # from inside the panel — it still lives in the
+        # add-on options and survives every save. Since
+        # v1.11.0 (RTSP-only) live_stream_url is BACK in the
+        # Camera & scanning menu: it is the only source for
+        # picture and detection, so it is editable again.
+        # Since v1.10.4 (the owner's screenshot ruling) the
+        # Detection, Zones & behaviour and AI model menus are
+        # the same: their 12 keys still live in the add-on
+        # options and the detector keeps using them, but they
+        # are not editable in the panel — the menus are gone,
+        # the values survive every save. The menus therefore
+        # group 22 keys.
+        self.assertEqual(len(OPTION_KINDS), 40)
+        self.assertEqual(len(flat), 22)
+        self.assertEqual(len(set(flat)), 22, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
                                  "hide_zone", "feed_zone", "zones_json",
-                                 "panel_enabled", "live_stream_url",
+                                 "panel_enabled",
                                  "motion_threshold", "min_blob_area",
                                  "confidence_threshold",
                                  "moving_motion_threshold",
@@ -1006,7 +1073,6 @@ class TestPanelSettingsForm(PanelStateCase):
         self.assertEqual(
             set(flat) | {"model_path", "basking_zone", "hide_zone",
                          "feed_zone", "zones_json", "panel_enabled",
-                         "live_stream_url",
                          "motion_threshold", "min_blob_area",
                          "confidence_threshold",
                          "moving_motion_threshold",
@@ -1273,9 +1339,9 @@ class TestPanelModelPicker(PanelStateCase):
 class TestPanelEnvOptionsRemoved(PanelStateCase):
     """Amendment #3 (v1.5.3): temperature_entity / humidity_entity
     were removed from the build entirely. The panel's field list
-    is the app's 38 options with no sign of them, and a real panel
+    is the app's 40 options with no sign of them, and a real panel
     save through the real SelfConfigWriter writes exactly those
-    38 keys — the removed ones are not written back."""
+    40 keys — the removed ones are not written back."""
 
     def setUp(self):
         super().setUp()
@@ -1316,7 +1382,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 38)
+        self.assertEqual(len(fields), 40)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -1495,27 +1561,27 @@ class TestPanelTeachSpotSaves(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
 
-    def test_settings_save_without_live_view_keys_preserves_them(self):
+    def test_settings_save_without_panel_enabled_preserves_it(self):
         values = form_values(
             settings_fields(), token=self.state.form_token,
             _form="settings", scan_interval="25",
             camera_entity="camera.terrarium", notify_service="",
             activity_gap_seconds="300")
-        # v1.9.4: the settings form no longer renders the
-        # "Live view & panel" menu at all — the live view
-        # already works without a URL and the panel is the
-        # app itself — so its post carries neither key. The
+        # v1.9.4: the settings form does not render
+        # panel_enabled at all — the panel is the app
+        # itself — so its post carries no such key. The
         # bool trap: an absent bool parses as False, so
         # without the skip the save would DISABLE the panel.
+        # (live_stream_url is NOT in this test any more:
+        # since v1.11.0 it is rendered in the Camera &
+        # scanning menu, so a settings post carries it.)
         del values["panel_enabled"]
-        del values["live_stream_url"]
         code, body = self.post(values)
         self.assertEqual(code, 200)
         self.assertTrue(json.loads(body)["ok"])
         written = self.written_options()
         self.assertEqual(written["scan_interval"], 25)  # it saved
         self.assertTrue(written["panel_enabled"])  # not switched off
-        self.assertEqual(written["live_stream_url"], "")  # intact
 
     def test_settings_save_without_model_path_preserves_it(self):
         values = form_values(
@@ -2094,7 +2160,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 38)
+        self.assertEqual(len(OPTION_KINDS), 40)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",
@@ -2499,9 +2565,12 @@ class TestPanelTeachLive(PanelStateCase):
                 # v1.8.0: no stream address is asked for anywhere —
                 # the live modes are labelled, and the old
                 # "add the camera's stream address" copy is gone.
-                "Live through Home Assistant",
+                "Live through RTSP stream",
                 "Snapshots — the camera's stream didn't answer",
-                "Optional — only for a smoother",
+                # v1.11.0: the "optional stream URL for a
+                # smoother view" copy is gone — the RTSP URL
+                # is the only source now, set in Settings.
+                "the box is drawn on the picture",
                 "draw the box",
                 "Draw a box around him",
                 "frozen frame from the live view",
@@ -2900,6 +2969,42 @@ class TestPanelTeachList(PanelStateCase):
         self.assertEqual(status["lessons"][-1]["stored_name"],
                          "live_20261024-120005.jpg")
 
+    def test_lessons_collapsed_by_default_with_count(self):
+        # v1.11.0: "Lessons you've given" is collapsed by
+        # default — header row with the count, tap to expand.
+        # The rows render only when expanded; the collapsed
+        # state is panel-local and survives the 3s status
+        # tick because the rebuild key includes open/shut.
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        self.assertIn("let lessonsOpen = false;", text)
+        self.assertIn("Lessons you", text)
+        self.assertIn("(' + total + ')'", text)
+        self.assertIn("Collapsed — tap above to see the", text)
+        # Rows exist only in the expanded branch, after the
+        # collapsed placeholder (scoped to renderLessons —
+        # the CSS defines .lessonrow earlier in the page).
+        fn = text[text.index("function renderLessons(s)"):
+                  text.index("// Learning progress")]
+        self.assertLess(fn.index("Collapsed — tap above"),
+                        fn.index("lessonrow"))
+        # Toggle + tick-survival: the key carries open/shut,
+        # the guard skips rebuilds when nothing changed, and
+        # the tap flips the flag and forces a rebuild.
+        self.assertIn("(lessonsOpen ? \"open\" : \"shut\")", text)
+        self.assertIn("if (key === lessonsKey) return;", text)
+        self.assertIn("data-lessons-toggle", text)
+        self.assertIn("lessonsOpen = !lessonsOpen;", text)
+        # Collapsing hides the list only — the lessons data
+        # (verdicts + filed pictures) is untouched.
+        import feedback as feedback_mod
+
+        feedback_mod.record_verdict_bytes(
+            self.JPEG, "live_20261024-120000.jpg", "yes",
+            self.feedback_root)
+        self.assertEqual(self.state.status()["lessons_total"], 1)
+
     def test_lesson_thumbnail_route_and_refusals(self):
         self.frame()
         self.post_answer({"token": self.state.form_token,
@@ -3136,8 +3241,48 @@ class TestWorkerDetectionWiring(PanelStateCase):
         jpeg = buf.getvalue()
 
         class FakeHA:
-            def fetch_snapshot(self, entity_id):
-                return jpeg
+            def notify(self, service, title, message):
+                pass
+
+        class FakeRtspSource:
+            """RtspSource stand-in: always delivers the JPEG."""
+
+            source_kind = "rtsp"
+
+            def __init__(self, frame):
+                self.frame = frame
+                self.status = "listening"
+                self.audio_status = "off"
+                self.last_rms = None
+                self.last_spike_at = None
+                self.last_error = None
+                self._seq = 0
+                self._failed = False
+
+            def latest(self):
+                self._seq += 1
+                return self.frame, self._seq
+
+            def ok(self):
+                return self.frame is not None and not self._failed
+
+            def failed(self):
+                return self._failed
+
+            def acquire(self):
+                return True
+
+            def release(self):
+                pass
+
+            def poll_audio(self):
+                return []
+
+            def start(self):
+                return True
+
+            def stop(self):
+                pass
 
         class FakePublisher:
             def publish_presence(self, *args, **kwargs):
@@ -3149,13 +3294,17 @@ class TestWorkerDetectionWiring(PanelStateCase):
             "uncertainty_low": 0.20,
             "analysis_width": 640,
             "snapshot_dir": self.snaps,
-            # Home Assistant camera only (v1.10.4): frames come
-            # from the held-open stream, then camera_proxy
-            # snapshots (FakeHA.fetch_snapshot).
+            # RTSP only (v1.11.0): frames come from the
+            # shared RTSP source, never from Home Assistant.
+            "live_stream_url":
+                "rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
+            "audio_enabled": False,
+            "audio_threshold": 0.08,
         }
         collector = UncertainFrameCollector(self.uncertain, 10)
         return worker_main.Worker(
-            cfg, FakeHA(), det, FakePublisher(), collector, panel=panel)
+            cfg, FakeHA(), det, FakePublisher(), collector, panel=panel,
+            rtsp_source=FakeRtspSource(jpeg))
 
     def _panel(self):
         feedback_root = os.path.join(self._tmp.name, "feedback")

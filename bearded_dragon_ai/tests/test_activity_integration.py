@@ -98,8 +98,8 @@ class TestActivityConfig(unittest.TestCase):
             self.assertNotIn(key, data["options"])
             self.assertNotIn(key, data["schema"])
             self.assertNotIn(key, OPTION_KINDS)
-        self.assertEqual(len(data["options"]), 38)
-        self.assertEqual(len(OPTION_KINDS), 38)
+        self.assertEqual(len(data["options"]), 40)
+        self.assertEqual(len(OPTION_KINDS), 40)
 
     def test_old_options_file_with_env_keys_still_loads(self):
         # An options.json saved by 1.5.2 still contains the two
@@ -156,12 +156,6 @@ class FakeHA:
     def __init__(self):
         self.notifications = []
         self.env_reads = 0
-        self.fail = False
-
-    def fetch_snapshot(self, entity_id):
-        if self.fail:
-            raise HAError("camera offline (fake)")
-        return synthetic_jpeg()
 
     def get_state(self, entity_id):
         self.env_reads += 1
@@ -169,6 +163,49 @@ class FakeHA:
 
     def notify(self, service, title, message):
         self.notifications.append((service, title, message))
+
+
+class FakeRtspSource:
+    """RtspSource stand-in: always delivers the synthetic JPEG."""
+
+    source_kind = "rtsp"
+
+    def __init__(self):
+        self.frame = synthetic_jpeg()
+        self.status = "listening"
+        self.audio_status = "off"
+        self.last_rms = None
+        self.last_spike_at = None
+        self.last_error = None
+        self._seq = 0
+        self._failed = False
+
+    def latest(self):
+        if self.frame is None:
+            return None, self._seq
+        self._seq += 1
+        return self.frame, self._seq
+
+    def ok(self):
+        return self.frame is not None and not self._failed
+
+    def failed(self):
+        return self._failed
+
+    def acquire(self):
+        return True
+
+    def release(self):
+        pass
+
+    def poll_audio(self):
+        return []
+
+    def start(self):
+        return True
+
+    def stop(self):
+        pass
 
 
 class MutableDetector:
@@ -197,6 +234,10 @@ def worker_config(tmp, **overrides):
         "hide_timeout_minutes": 30,
         "moving_motion_threshold": 0.02,
         "activity_gap_seconds": 300,
+        "live_stream_url":
+            "rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
+        "audio_enabled": False,
+        "audio_threshold": 0.08,
     }
     cfg.update(overrides)
     return cfg
@@ -266,17 +307,16 @@ class TestWorkerActivity(unittest.TestCase):
         det = MutableDetector(detections)
         ha = FakeHA()
         cfg = worker_config(tmp, **cfg_over)
-        # Home Assistant camera only (v1.10.4): frames come
-        # from the held-open stream, then camera_proxy
-        # snapshots (FakeHA.fetch_snapshot). ha.fail drives
-        # the camera-failure test the same way.
+        # RTSP only (v1.11.0): frames come from the shared
+        # RTSP source (FakeRtspSource).
         tracker = None
         if activity:
             tracker = ActivityTracker(
                 cfg, db_path=os.path.join(tmp, "activity.db"))
             self.addCleanup(tracker.close)
         worker = worker_main.Worker(cfg, ha, det, pub, collector,
-                                    tracker=tracker)
+                                    tracker=tracker,
+                                    rtsp_source=FakeRtspSource())
         client.published.clear()
         return worker, client, ha, det, tracker
 
@@ -309,7 +349,8 @@ class TestWorkerActivity(unittest.TestCase):
             self.assertEqual(len(before), 1)
             self.assertEqual(before[0][1], "ON")
             client.published.clear()
-            ha.fail = True
+            worker.rtsp_source._failed = True
+            worker.rtsp_source.frame = None
             summary = worker.run_once()
             self.assertFalse(summary["camera_ok"])
             # No presence publish at all on camera failure.

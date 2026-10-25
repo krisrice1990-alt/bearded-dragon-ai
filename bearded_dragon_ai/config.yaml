@@ -1,12 +1,12 @@
-name: Animal Detector
+name: Bearded Dragon Detector
 description: >-
-  Train-your-own animal detector for Home Assistant. You label photos from
+  Train-your-own bearded dragon detector for Home Assistant. You label photos from
   your own camera, train a model on them, and this add-on detects that
   animal in the camera feed and publishes presence to Home Assistant
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
   any switching. Local only, no cloud, no subscriptions.
-version: "1.10.4"
+version: "1.11.0"
 slug: bearded_dragon_ai
 init: false
 arch:
@@ -19,8 +19,19 @@ hassio_api: true
 homeassistant_api: true
 ingress: true
 ingress_port: 8099
+# VA-API hardware decode (v1.11.0, old hardware): maps the
+# host's GPU into the container so ffmpeg can decode the
+# camera's H.264 stream on the R7 240 instead of the 2 CPU
+# cores. The add-on probes for /dev/dri/renderD128 and falls
+# back to CPU decode on its own when the GPU is not there —
+# but Docker will not START the container at all if a mapped
+# device does not exist on the host, so if this add-on ever
+# moves to a host with no GPU, delete this devices block and
+# the add-on runs CPU-only.
+devices:
+  - /dev/dri:/dev/dri
 panel_icon: mdi:eye
-panel_title: Animal Detector
+panel_title: Bearded Dragon Detector
 map:
   - type: share
     read_only: false
@@ -45,6 +56,8 @@ options:
   snapshot_on_event: true
   panel_enabled: true
   live_stream_url: ""
+  audio_enabled: false
+  audio_threshold: 0.08
   max_snapshots: 200
   retention_days_observations: 14
   retention_days_summaries: 365
@@ -62,6 +75,7 @@ options:
   notify_events:
     - camera_offline
     - camera_recovered
+    - handling_possible
     - crash
   quiet_hours_start: ""
   quiet_hours_end: ""
@@ -87,6 +101,8 @@ schema:
   snapshot_on_event: bool
   panel_enabled: bool
   live_stream_url: password
+  audio_enabled: bool
+  audio_threshold: float(0.01,0.9)
   max_snapshots: int(0,2000)
   retention_days_observations: int(1,365)
   retention_days_summaries: int(30,3650)
