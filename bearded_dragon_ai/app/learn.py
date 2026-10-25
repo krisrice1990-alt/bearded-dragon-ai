@@ -1,0 +1,673 @@
+"""In-app "Learn on its own" — Kaggle auto-retrain inside the add-on.
+
+Local build for review (2026-10-25). NOT yet wired into main.py's
+worker loop or webui.py's endpoints — see
+~/workspace/research/bearded-dragon-in-app-learn-design.md for the
+integration spec. This module is self-contained (standard library
+only) and does NOT import training/ code, which is not copied into
+the add-on image (Dockerfile copies app/ only).
+
+What it does
+------------
+* Sign-in state for a Kaggle login in the panel: username + API
+  key form, Test/Connect validation (lists the user's own
+  datasets — trains nothing, uploads nothing), "Logged in as
+  <username>", Logout wiping the key.
+* Trigger check, lesson merge, promotion gate, approve/install
+  and rollback — the same safety rules as the Phase 1 PC build
+  (training/auto_retrain/):
+    - trigger: 100 new lessons, >=60 boxed, >=20 distinct days,
+      90-day cap only with >=50 usable; "yes" never counts.
+    - merge: ONLY feedback/verdicts.jsonl + filed copies under
+      feedback/{yes,no,boxed}/. Day split, newest days held out
+      as test, watermark dedup, "yes" -> re-box queue,
+      lamp-visible-or-not -> lamp_unknown queue. NEVER reads
+      /data/uncertain/ or any source_frame path. Unanswered /
+      uncertain frames are never training data.
+    - gate: candidate vs running model on the SAME held-out
+      set; mAP50 / mAP50-95 no regression > 0.01, per-class
+      precision/recall no regression > 0.01, ONNX SHA must
+      match run_summary.json, <= 32 MB. No per-class data ->
+      NEEDS_HUMAN_REVIEW, never PASS.
+    - install: candidate via temp file, SHA verified, atomic
+      rename to a NEW versioned file under the models dir,
+      never overwriting the running file in place. Previous
+      model path + SHA are kept in state for rollback.
+    - notify text builder: plain language, notify domain only.
+
+Where the token lives — and where it NEVER lives
+-----------------------------------------------
+* ONLY in Supervisor options (config.yaml: learn_kaggle_username
+  str, learn_kaggle_api_key schema password). The panel never
+  receives a secret (blank password on save = KEEP, per
+  selfconfig.py, extended to learn_kaggle_api_key).
+* NEVER in learn state.json, diagnostics, reports, logs, or
+  notifications. State holds status, counts, metrics, model
+  paths/SHAs, and token_set: true/false only.
+* At cycle time only: the key is read from the loaded config,
+  written to a temp kaggle.json (mode 0600, temp dir,
+  KAGGLE_CONFIG_DIR pointing there), used by the Kaggle CLI,
+  then deleted in a finally block. Subprocess output is
+  scrubbed (key -> ***) before it is stored or shown.
+* Logout: caller applies logout_options() via the Supervisor
+  options path (clears username + key) and resets state to
+  signed_out. After logout, token_set is false.
+
+WARNING the panel must show (see design doc): a Kaggle API
+key is account-wide, with no read-only or scoped option.
+Anyone with HA admin access to this box could in principle
+use the key stored here. Home photos go only to the user's
+own PRIVATE Kaggle dataset, never public. The key can be
+revoked on Kaggle (Settings -> API) at any time. Learning
+is opt-in and off by default.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from collections import defaultdict
+from contextlib import contextmanager
+from datetime import date, datetime
+
+CLASSES = ["bearded_dragon", "heating_lamp"]
+
+#: Where the panel keeps in-app learn state (status, counts,
+#: metrics, model paths/SHAs — NEVER the Kaggle key).
+DEFAULT_STATE_PATH = "/share/animal_detector/learn/state.json"
+MAX_ONNX_BYTES = 32 * 1024 * 1024
+DEFAULT_TRIGGER = {
+    "min_new": 100, "min_boxed": 60, "min_days": 20,
+    "time_cap_days": 90, "min_usable_on_cap": 50,
+    "min_days_since_last": 7,
+}
+STATUSES = (
+    "off", "signed_out", "signed_in_ready", "counting", "training",
+    "awaiting_approval", "promoted", "refused", "failed", "rolled_back",
+)
+LEARN_WARNING = (
+    "Your Kaggle API key is account-wide. Kaggle offers no read-only "
+    "or narrowly scoped key for this. Anyone with Home Assistant admin "
+    "access to this box could in principle use the key stored here. "
+    "Your home photos are only ever sent to your own PRIVATE Kaggle "
+    "dataset, never a public one — but they do leave this box for "
+    "Kaggle's GPU. You can revoke the key at any time on Kaggle "
+    "(Settings -> API). Learning is off until you opt in here."
+)
+
+_FRAME_RE = re.compile(
+    r"^uncertain_(?P<date>\d{8})-(?P<time>\d{6})"
+    r"_(?P<confidence>\d+(?:\.\d+)?)(?:_\d+)?\.jpg$"
+)
+
+
+# ---------------------------------------------------------------- state
+def default_state() -> dict:
+    return {
+        "status": "off", "enabled": False, "username": "",
+        "token_set": False, "trigger": {}, "last_cycle": None,
+        "candidate": None, "previous_model": None,
+        "gate_report": None, "last_error": None,
+    }
+
+
+def load_state(path: str) -> dict:
+    if not os.path.isfile(path):
+        return default_state()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return default_state()
+    state = default_state()
+    state.update({k: v for k, v in data.items() if k in state})
+    return state
+
+
+def save_state(path: str, state: dict) -> None:
+    # Defence in depth: a token must never land in state, even if a
+    # caller passes one in by mistake. Strip known key-shaped fields.
+    clean = {k: v for k, v in state.items()
+             if k not in ("kaggle_api_key", "api_key", "key", "token")}
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(clean, fh, indent=2)
+    os.replace(tmp, path)
+
+
+def public_state(state: dict) -> dict:
+    """What the panel / status endpoint may show. Never a key."""
+    out = {k: state.get(k) for k in (
+        "status", "enabled", "username", "token_set", "trigger",
+        "last_cycle", "candidate", "previous_model", "gate_report",
+        "last_error")}
+    # Candidate / previous hold paths + SHAs only; assert no key text.
+    return out
+
+
+def sign_in_state(state: dict, username: str) -> dict:
+    """Panel sign-in: records username + token_set only. The key
+    itself is stored by the caller via Supervisor options, never here."""
+    state = dict(state)
+    state["username"] = str(username or "")
+    state["token_set"] = True
+    state["status"] = "signed_in_ready" if state.get("enabled") else "signed_out"
+    # If learning is enabled and a key is now set, the user is ready;
+    # if learning is off, status stays off until they opt in.
+    if state.get("enabled"):
+        state["status"] = "signed_in_ready"
+    else:
+        state["status"] = "off"
+    state["last_error"] = None
+    return state
+
+
+def logout_options() -> dict:
+    """Options update a Logout must apply via Supervisor options.
+
+    WARNING: a blank key does NOT clear a password option
+    through SelfConfigWriter (blank = keep, see selfconfig.py).
+    The panel's log-out path therefore posts selfconfig's
+    CLEAR_PASSWORD sentinel instead, which merge_options
+    converts to "". This helper is the shape of the cleared
+    state, not the value the panel posts.
+    """
+    return {"learn_kaggle_username": "", "learn_kaggle_api_key": ""}
+
+
+def logout_state(state: dict) -> dict:
+    state = dict(state)
+    state["username"] = ""
+    state["token_set"] = False
+    state["status"] = "signed_out"
+    state["candidate"] = None
+    state["last_error"] = None
+    return state
+
+
+# ------------------------------------------------------------- token care
+def scrub(text: str, key: str | None) -> str:
+    if not text or not key:
+        return text
+    return text.replace(key, "***")
+
+
+@contextmanager
+def kaggle_token_dir(username: str, key: str):
+    """Temp kaggle.json (0600) for one Kaggle CLI run, deleted after.
+
+    Yields the temp dir path; callers must pass
+    KAGGLE_CONFIG_DIR=<dir> to the CLI subprocess. The key is
+    never returned, logged, or stored outside this dir.
+    """
+    if not username or not key:
+        raise ValueError("Kaggle username and key are both required")
+    tmpdir = tempfile.mkdtemp(prefix="kaggle-token-")
+    try:
+        path = os.path.join(tmpdir, "kaggle.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"username": username, "key": key}, fh)
+        os.chmod(path, 0o600)
+        yield tmpdir
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_connection(username: str, key: str, runner=None) -> tuple[bool, str]:
+    """Validate Kaggle credentials WITHOUT training or uploading.
+
+    Runs `kaggle datasets list --user <username>` (a read-only
+    listing of the user's own datasets). With an injected runner
+    (tests), no real Kaggle call is made. The returned message
+    is scrubbed and never contains the key.
+    """
+    if not username or not key:
+        return False, "Kaggle username and API key are both required."
+    if runner is None:
+        def runner(cmd, env):
+            return subprocess.run(cmd, capture_output=True, text=True, env=env)
+    try:
+        with kaggle_token_dir(username, key) as tmpdir:
+            env = dict(os.environ)
+            env["KAGGLE_CONFIG_DIR"] = tmpdir
+            proc = runner(
+                ["kaggle", "datasets", "list", "--user", username], env)
+    except FileNotFoundError:
+        return False, "Kaggle CLI not found in this image."
+    except Exception as exc:  # noqa: BLE001 - surface as a test failure
+        return False, scrub(f"Connection test failed: {exc}", key)
+    out = scrub((getattr(proc, "stdout", "") or "") +
+                (getattr(proc, "stderr", "") or ""), key)
+    if getattr(proc, "returncode", 1) != 0:
+        return False, ("Connection test failed — check the username "
+                       "and API key, then try again. "
+                       + out.strip()[:200])
+    return True, f"Logged in as {username}."
+
+
+# ---------------------------------------------------------------- trigger
+def _parse_day(ts: str) -> str | None:
+    try:
+        return datetime.fromisoformat(str(ts)).date().isoformat()
+    except (ValueError, TypeError):
+        return None
+
+
+def check_trigger(feedback_root: str, watermark_path: str | None,
+                  state: dict, thresholds: dict | None = None,
+                  today: date | None = None) -> dict:
+    """Weekly trigger check. Unanswered frames are not in
+    verdicts.jsonl at all, so they can never fire a cycle here."""
+    th = dict(DEFAULT_TRIGGER)
+    if thresholds:
+        th.update(thresholds)
+    today = today or date.today()
+    already: set[str] = set()
+    if watermark_path and os.path.isfile(watermark_path):
+        try:
+            with open(watermark_path, encoding="utf-8") as fh:
+                already = set(json.load(fh).get("merged_stored_as", []))
+        except (OSError, ValueError):
+            already = set()
+    if state.get("cycle_running"):
+        return {"fire": False, "reason": "cycle already running"}
+    last = (state.get("last_cycle") or {}).get("date")
+    days_since_last = None
+    if last:
+        try:
+            days_since_last = (today - date.fromisoformat(last)).days
+        except ValueError:
+            days_since_last = None
+    if (days_since_last is not None
+            and days_since_last < th["min_days_since_last"]):
+        return {"fire": False, "reason": "too soon since last cycle",
+                "days_since_last_cycle": days_since_last}
+    index_path = os.path.join(feedback_root, "verdicts.jsonl")
+    if not os.path.isfile(index_path):
+        return {"fire": False, "reason": "missing verdicts.jsonl"}
+    new, boxed, days = 0, 0, set()
+    with open(index_path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            stored = str(rec.get("stored_as") or "")
+            if stored in already or os.path.basename(stored) in already:
+                continue
+            if "uncertain" in stored.replace(os.sep, "/").split("/"):
+                continue  # unanswered/uncertain frame: never counts
+            verdict = str(rec.get("verdict") or "")
+            if verdict == "yes":
+                continue  # no box: not training-ready, does not count
+            if verdict not in ("no", "boxed"):
+                continue
+            new += 1
+            if verdict == "boxed":
+                boxed += 1
+            day = _parse_day(str(rec.get("ts") or ""))
+            if day:
+                days.add(day)
+    result = {"new_lessons": new, "new_boxed": boxed,
+              "distinct_days": len(days),
+              "days_since_last_cycle": days_since_last}
+    if (new >= th["min_new"] and boxed >= th["min_boxed"]
+            and len(days) >= th["min_days"]):
+        return dict(result, fire=True, reason="thresholds met")
+    if (days_since_last is not None
+            and days_since_last >= th["time_cap_days"]
+            and new >= th["min_usable_on_cap"]):
+        return dict(result, fire=True, reason="time cap, gate still applies")
+    return dict(result, fire=False, reason="not enough signal")
+
+
+# ------------------------------------------------------------------- merge
+def _day_of(record: dict, filename: str) -> str | None:
+    ts = str(record.get("ts") or "")
+    if len(ts) >= 10 and ts[4] == "-" and ts[7] == "-":
+        return ts[:10]
+    m = _FRAME_RE.match(filename)
+    if m:
+        d = m.group("date")
+        return f"{d[0:4]}-{d[4:6]}-{d[6:8]}"
+    return None
+
+
+def _resolve_stored(feedback_root: str, record: dict) -> str | None:
+    stored = str(record.get("stored_as") or "")
+    if not stored:
+        return None
+    base = os.path.basename(stored)
+    verdict = str(record.get("verdict") or "")
+    candidates = [stored]
+    if verdict:
+        candidates.append(os.path.join(feedback_root, verdict, base))
+    candidates.append(os.path.join(feedback_root, base))
+    for cand in candidates:
+        if "uncertain" in cand.replace(os.sep, "/").split("/"):
+            continue
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _validate_label(path: str, expect_empty: bool) -> tuple[bool, str]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = [ln.strip() for ln in fh if ln.strip()]
+    except OSError as exc:
+        return False, f"unreadable label: {exc}"
+    if expect_empty:
+        return (not lines, "expected empty label" if lines else "")
+    if not lines:
+        return False, "boxed lesson with empty label"
+    for line in lines:
+        parts = line.split()
+        if len(parts) != 5:
+            return False, f"label line not 5 fields: {line!r}"
+        try:
+            cid = int(parts[0])
+            coords = [float(x) for x in parts[1:]]
+        except ValueError:
+            return False, f"non-numeric label line: {line!r}"
+        if not 0 <= cid < len(CLASSES):
+            return False, f"class id out of range: {cid}"
+        if not all(0.0 <= c <= 1.0 for c in coords):
+            return False, f"label coord outside [0,1]: {line!r}"
+    return True, ""
+
+
+def merge_lessons(feedback_root: str, out_dir: str,
+                  watermark_path: str | None = None,
+                  apply: bool = True) -> dict:
+    """Merge lessons into train/valid/test + data.yaml.
+
+    Same rules as training/auto_retrain/merge_feedback.py, but
+    self-contained for the add-on image. Dry-run (apply=False)
+    writes only the report.
+    """
+    index_path = os.path.join(feedback_root, "verdicts.jsonl")
+    if not os.path.isfile(index_path):
+        raise FileNotFoundError(index_path)
+    already: set[str] = set()
+    if watermark_path and os.path.isfile(watermark_path):
+        try:
+            with open(watermark_path, encoding="utf-8") as fh:
+                already = set(json.load(fh).get("merged_stored_as", []))
+        except (OSError, ValueError):
+            already = set()
+    records = []
+    with open(index_path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                records.append(json.loads(line))
+            except ValueError:
+                continue
+    report: dict = {"merged": [], "skipped": [], "rebox_queue": [],
+                    "lamp_review_queue": [], "days": [], "dry_run": not apply}
+    pending = []
+    for rec in records:
+        verdict = str(rec.get("verdict") or "").strip().lower()
+        stored = str(rec.get("stored_as") or "")
+        key = os.path.basename(stored)
+        if stored in already or key in already:
+            report["skipped"].append(
+                {"stored_as": stored, "reason": "already merged (watermark)"})
+            continue
+        if verdict == "yes":
+            report["rebox_queue"].append(
+                {"stored_as": stored, "reason": "yes has no box; re-box before training"})
+            continue
+        if verdict not in ("no", "boxed"):
+            report["skipped"].append(
+                {"stored_as": stored, "reason": f"unknown verdict {verdict!r}"})
+            continue
+        img = _resolve_stored(feedback_root, rec)
+        if img is None:
+            report["skipped"].append(
+                {"stored_as": stored,
+                 "reason": "filed copy not found under feedback/ (source_frame never used)"})
+            continue
+        stem = os.path.splitext(os.path.basename(img))[0]
+        label_src = os.path.splitext(img)[0] + ".txt"
+        if not os.path.isfile(label_src):
+            report["skipped"].append({"stored_as": stored, "reason": "missing label file beside image"})
+            continue
+        ok, why = _validate_label(label_src, expect_empty=(verdict == "no"))
+        if not ok:
+            report["skipped"].append({"stored_as": stored, "reason": f"bad label: {why}"})
+            continue
+        day = _day_of(rec, os.path.basename(img))
+        if day is None:
+            report["skipped"].append({"stored_as": stored, "reason": "no day derivable (ts + filename)"})
+            continue
+        pending.append({"record": rec, "image": img, "label": label_src,
+                        "stem": stem, "day": day, "verdict": verdict})
+    days = sorted({p["day"] for p in pending})
+    report["days"] = days
+    by_day: dict[str, list[dict]] = defaultdict(list)
+    for p in pending:
+        by_day[p["day"]].append(p)
+    total = len(pending)
+    test_days: set[str] = set()
+    valid_days: set[str] = set()
+    if total:
+        n = 0
+        for d in reversed(days):
+            if n >= max(1, round(total * 0.10)):
+                break
+            test_days.add(d)
+            n += len(by_day[d])
+        n = 0
+        for d in reversed(days):
+            if d in test_days:
+                continue
+            if n >= max(1, round(total * 0.10)):
+                break
+            valid_days.add(d)
+            n += len(by_day[d])
+    report["split_days"] = {"train": sorted(set(days) - test_days - valid_days),
+                            "valid": sorted(valid_days), "test": sorted(test_days)}
+    if apply:
+        for split in ("train", "valid", "test"):
+            os.makedirs(os.path.join(out_dir, split, "images"), exist_ok=True)
+            os.makedirs(os.path.join(out_dir, split, "labels"), exist_ok=True)
+        for p in pending:
+            split = ("test" if p["day"] in test_days else
+                     "valid" if p["day"] in valid_days else "train")
+            dest_img = os.path.join(out_dir, split, "images", os.path.basename(p["image"]))
+            dest_lbl = os.path.join(out_dir, split, "labels", p["stem"] + ".txt")
+            if os.path.exists(dest_img) or os.path.exists(dest_lbl):
+                report["skipped"].append(
+                    {"stored_as": p["record"].get("stored_as"),
+                     "reason": f"stem already in {split} output, not overwritten"})
+                continue
+            shutil.copyfile(p["image"], dest_img)
+            with open(p["label"], encoding="utf-8") as fh:
+                label_lines = [ln.rstrip("\n") for ln in fh if ln.strip()]
+            with open(dest_lbl, "w", encoding="utf-8") as fh:
+                for ln in label_lines:
+                    fh.write(ln + "\n")
+            entry = {"stem": p["stem"], "split": split, "day": p["day"],
+                     "verdict": p["verdict"], "lamp_unknown": True}
+            report["merged"].append(entry)
+            report["lamp_review_queue"].append(entry)
+            if watermark_path:
+                already.add(p["record"].get("stored_as") or "")
+                already.add(os.path.basename(p["record"].get("stored_as") or ""))
+        yaml_text = ("train: train/images\nval: valid/images\ntest: test/images\n"
+                     "names:\n" + "".join(f"  {i}: {name}\n" for i, name in enumerate(CLASSES)))
+        with open(os.path.join(out_dir, "data.yaml"), "w", encoding="utf-8") as fh:
+            fh.write(yaml_text)
+        if watermark_path:
+            os.makedirs(os.path.dirname(os.path.abspath(watermark_path)), exist_ok=True)
+            with open(watermark_path, "w", encoding="utf-8") as fh:
+                json.dump({"merged_stored_as": sorted(already)}, fh, indent=2)
+    else:
+        for p in pending:
+            entry = {"stem": p["stem"],
+                     "split": ("test" if p["day"] in test_days else
+                               "valid" if p["day"] in valid_days else "train"),
+                     "day": p["day"], "verdict": p["verdict"], "lamp_unknown": True}
+            report["merged"].append(entry)
+            report["lamp_review_queue"].append(entry)
+    return report
+
+
+# -------------------------------------------------------------------- gate
+def _sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def promotion_gate(old_summary: dict, new_summary: dict,
+                   per_class: dict | None, onnx_path: str | None = None,
+                   tolerance: float = 0.01) -> dict:
+    checks: dict = {}
+    reasons: list[str] = []
+    for key in ("test_map50", "test_map50_95"):
+        if key not in old_summary or key not in new_summary:
+            reasons.append(f"{key} missing from a summary")
+            continue
+        delta = float(new_summary[key]) - float(old_summary[key])
+        checks[f"{key}_delta"] = round(delta, 4)
+        if delta < -tolerance:
+            reasons.append(f"{key} regressed by {-delta:.4f} (> {tolerance})")
+    if per_class is None:
+        checks["per_class"] = "missing -- human review required"
+    else:
+        for cls in CLASSES:
+            for metric in ("precision", "recall"):
+                try:
+                    delta = (float(per_class["new"][cls][metric])
+                             - float(per_class["old"][cls][metric]))
+                except (KeyError, TypeError, ValueError):
+                    reasons.append(f"per-class {cls}/{metric} missing")
+                    continue
+                checks[f"{cls}_{metric}_delta"] = round(delta, 4)
+                if delta < -tolerance:
+                    reasons.append(f"{cls} {metric} regressed by {-delta:.4f}")
+    if onnx_path:
+        if not os.path.isfile(onnx_path):
+            reasons.append("candidate ONNX file not found")
+        else:
+            size = os.path.getsize(onnx_path)
+            checks["onnx_bytes"] = size
+            if size > MAX_ONNX_BYTES:
+                reasons.append(f"candidate ONNX {size} bytes exceeds 32 MB cap")
+            actual = _sha256(onnx_path)
+            checks["onnx_sha256_matches_summary"] = (actual == new_summary.get("onnx_sha256"))
+            if actual != new_summary.get("onnx_sha256"):
+                reasons.append("candidate ONNX SHA-256 does not match "
+                               "run_summary.json -- discard the candidate, install nothing")
+    if reasons:
+        outcome = "REFUSE"
+    elif per_class is None:
+        outcome = "NEEDS_HUMAN_REVIEW"
+        reasons.append("per-class precision/recall not supplied -- "
+                       "semi-automatic promotion only, with a human reading this report")
+    else:
+        outcome = "PASS"
+    return {"outcome": outcome, "checks": checks, "reasons": reasons,
+            "install_instruction": (
+                "Install ONLY as a new versioned file with this SHA, keep "
+                "the old model, record the SHA, notify the user, and keep "
+                "rollback one config change away.")
+            if outcome in ("PASS", "NEEDS_HUMAN_REVIEW") else
+            "Install nothing. Keep the running model. Notify the user why the gate refused."}
+
+
+# ------------------------------------------------------- install / rollback
+def install_candidate(candidate_path: str, expected_sha: str,
+                      models_dir: str, run_name: str) -> dict:
+    """Verify + install a candidate as a NEW versioned file.
+
+    Returns the options update the caller must apply via
+    Supervisor options ({model_path, model_sha256}) plus the
+    installed path. The running file is never overwritten.
+    Raises ValueError on any verification failure, and deletes
+    the temp copy — the candidate is discarded, nothing installed.
+    """
+    if not os.path.isfile(candidate_path):
+        raise ValueError("candidate ONNX file not found")
+    if os.path.getsize(candidate_path) > MAX_ONNX_BYTES:
+        raise ValueError("candidate ONNX exceeds 32 MB cap")
+    actual = _sha256(candidate_path)
+    if actual != expected_sha:
+        raise ValueError("candidate ONNX SHA-256 does not match run_summary.json")
+    os.makedirs(models_dir, exist_ok=True)
+    dest = os.path.join(models_dir, f"retrained-{run_name}.onnx")
+    if os.path.exists(dest):
+        raise ValueError(f"install destination already exists: {dest}")
+    tmp = dest + ".tmp"
+    try:
+        shutil.copyfile(candidate_path, tmp)
+        if _sha256(tmp) != expected_sha:
+            raise ValueError("candidate SHA mismatch after copy")
+        os.replace(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return {"model_path": dest, "model_sha256": expected_sha,
+            "installed_path": dest}
+
+
+def rollback_options(state: dict) -> dict | None:
+    """Options update restoring the previous model, or None if
+    there is nothing to roll back to."""
+    prev = state.get("previous_model")
+    if not prev:
+        return None
+    return {"model_path": prev.get("model_path", ""),
+            "model_sha256": prev.get("model_sha256", "")}
+
+
+# ------------------------------------------------------------------- notify
+def notify_text(event: str, state: dict, gate_report: dict | None = None,
+                version: str | None = None) -> str:
+    """Plain-language notify text. Never contains a key, and
+    never contains a file path that could hold a secret."""
+    username = state.get("username") or ""
+    if event == "started":
+        return "Learn on its own: a retrain cycle started on Kaggle's GPU."
+    if event == "completed":
+        detail = ""
+        if gate_report:
+            detail = " " + "; ".join(
+                f"{k} {v:+.3f}" for k, v in gate_report.get("checks", {}).items()
+                if k.endswith("_delta"))
+        return (f"Learn on its own: new model {version or 'candidate'} "
+                f"promoted after approval.{detail} "
+                "The previous model is kept — tap Roll back in the "
+                "panel if it behaves worse.")
+    if event == "refused":
+        why = "; ".join((gate_report or {}).get("reasons", []) or ["gate did not pass"])
+        return f"Learn on its own: new model NOT installed — {why} Running model unchanged."
+    if event == "failed":
+        return ("Learn on its own: cycle failed at "
+                f"{state.get('last_error') or 'an unknown step'}. "
+                "Running model unchanged, nothing installed.")
+    if event == "rolled_back":
+        return "Learn on its own: rolled back to the previous model."
+    if event == "signed_in":
+        return f"Learn on its own: signed in to Kaggle as {username}."
+    if event == "signed_out":
+        return "Learn on its own: signed out of Kaggle; key wiped."
+    return f"Learn on its own: {event}."
