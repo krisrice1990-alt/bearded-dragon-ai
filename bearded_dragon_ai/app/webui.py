@@ -306,6 +306,23 @@ _SNAP_NAME = re.compile(
 _MODEL_SUFFIXES = (".onnx", ".ncnn.param")
 
 
+#: Live MJPEG stream (v1.12.5): how long the stream may go
+#: without a NEW frame before it re-sends the last one, and
+#: how long a stalled viewer may block a write. The worker's
+#: reader stalls on every RTSP reconnect (backoff up to 60s
+#: plus the connect wait), and during that gap _stream_live
+#: used to write nothing at all — an idle connection a proxy
+#: (Ingress) or a phone browser is free to kill, and the
+#: page then had to rebuild the stream from scratch. A
+#: keepalive part every 2s of silence keeps bytes flowing
+#: through any gap (the part is the newest real frame, never
+#: an invented one). The send timeout bounds a viewer that
+#: stopped draining: without it one wedged phone held its
+#: handler thread forever.
+_LIVE_KEEPALIVE_S = 2.0
+_LIVE_SEND_TIMEOUT_S = 30.0
+
+
 #: Full app report (v1.9.0). Settings whose values are secrets:
 #: the report prints "set" / "not set" for these, never the
 #: value — the same two keys app/main.py masks before the panel
@@ -1091,6 +1108,16 @@ function setHero(s){
   }
   $("chipmode").textContent = s.live_mode === "snapshots"
     ? "Snapshots" : "Latest frame";
+  // v1.12.5: a transient gap (RTSP reconnect, stall) makes
+  // live false for a tick or two — that must NOT tear the
+  // live stream down. A live img that has not itself failed
+  // stays: the server keeps it fed through gaps (re-sending
+  // the last frame) and ends the stream only when the source
+  // truly fails, which fires onerror and lands below with
+  // the img removed. Only a failed img falls back to stills.
+  // The chip above already says the feed is stale while it
+  // lasts, so keeping the picture is honest, not a fake feed.
+  if (img && img.dataset.kind === "live" && !liveImgFailed) return;
   if (img && img.dataset.kind === "live"){ img.remove(); img = null; }
   if (!s.has_frame){
     // No frame at all: say so in plain words. The "Waiting
@@ -2128,7 +2155,16 @@ function renderTeachLive(s){
   if (teachLiveFailed &&
       Date.now() - teachLiveFailedAt > LIVE_RETRY_MS)
     teachLiveFailed = false;
-  const mode = (s.live && !teachLiveFailed) ? "live"
+  // v1.12.5: like the hero, the Teach live card must not
+  // tear its stream down on a transient gap — once it is
+  // showing the live stream it stays live until the img
+  // itself fails (or there is no source at all). The server
+  // keeps the stream fed through gaps; only a truly dead
+  // source ends it, which fires onerror and flips the card
+  // to its snapshots picture.
+  const stayingLive = teachLiveMode.indexOf("live:") === 0 &&
+    !teachLiveFailed && s.live_mode !== "none";
+  const mode = ((s.live && !teachLiveFailed) || stayingLive) ? "live"
     : (s.live_mode === "snapshots" || teachLiveFailed
       ? "snapshots" : "nolive");
   const key = mode + ":" + (s.live_source || "");
@@ -5042,6 +5078,27 @@ def _make_handler(state: PanelState):
             live source mid-request, and the in-flight request
             must keep its old source and never release the new
             one.
+
+            Keepalive (v1.12.5): the reader stalls on every
+            RTSP reconnect — backoff up to 60s plus the
+            connect wait — and this loop used to write
+            nothing at all during the gap, so an idle
+            connection was free to be killed by a proxy
+            (Ingress) or the phone browser, and the page
+            then rebuilt the stream from scratch, over and
+            over. Now a gap longer than _LIVE_KEEPALIVE_S
+            re-sends the last frame, so bytes keep flowing
+            through any gap and the stream stays up; the
+            part is the newest real frame, never an invented
+            one, and the page's own labels already say the
+            feed is stale while it lasts. A send timeout
+            (_LIVE_SEND_TIMEOUT_S) bounds a viewer that
+            stopped draining, so one wedged phone cannot
+            hold its handler thread forever — a timed-out
+            write ends the stream like a closed one. A
+            source that truly fails (failed()) still ends
+            the stream at once, so the page falls back to
+            stills and says so; nothing here fakes a feed.
             """
             source = state.acquire_live_source()
             if source is None:
@@ -5087,37 +5144,68 @@ def _make_handler(state: PanelState):
                     "Content-Type",
                     "multipart/x-mixed-replace; boundary=frame")
                 self.send_header("Cache-Control", "no-store")
+                # Close-delimited stream: the browser only
+                # knows the stream ended when this connection
+                # closes, so keep-alive must be off for it —
+                # without this, breaking out of the loop below
+                # (source failed, viewer gone) left the
+                # connection open and the picture frozen on
+                # its last frame forever, the page never
+                # falling back to stills. With it, ending the
+                # stream actually ends it: the img fires
+                # onerror and the retry path runs.
+                self.send_header("Connection", "close")
                 self.end_headers()
-                last_seq = 0
-                if first_data is not None:
-                    last_seq = first_seq
+                self.close_connection = True
+                # A long-lived write: bound how long a stalled
+                # viewer can wedge this handler thread. The
+                # timeout bites on writes only — this handler
+                # reads nothing after the request line.
+                try:
+                    self.connection.settimeout(_LIVE_SEND_TIMEOUT_S)
+                except OSError:
+                    pass
+
+                def _part(data: bytes) -> None:
                     self.wfile.write(
                         b"--frame\r\n"
                         b"Content-Type: image/jpeg\r\n"
                         b"Content-Length: "
-                        + str(len(first_data)).encode("ascii")
-                        + b"\r\n\r\n" + first_data + b"\r\n")
+                        + str(len(data)).encode("ascii")
+                        + b"\r\n\r\n" + data + b"\r\n")
                     self.wfile.flush()
+
                 try:
+                    last_seq = 0
+                    last_write_at = None
+                    if first_data is not None:
+                        last_seq = first_seq
+                        _part(first_data)
+                        last_write_at = time.monotonic()
                     while not getattr(
                             self.server, "_panel_stopping", False):
                         if source.failed():
                             break  # the page falls back to stills
                         data, seq = source.latest()
+                        now = time.monotonic()
                         if data is not None and seq != last_seq:
                             last_seq = seq
-                            self.wfile.write(
-                                b"--frame\r\n"
-                                b"Content-Type: image/jpeg\r\n"
-                                b"Content-Length: "
-                                + str(len(data)).encode("ascii")
-                                + b"\r\n\r\n" + data + b"\r\n")
-                            self.wfile.flush()
+                            _part(data)
+                            last_write_at = now
+                        elif (data is not None
+                              and last_write_at is not None
+                              and now - last_write_at >= _LIVE_KEEPALIVE_S):
+                            # No new frame for a while (reconnect
+                            # gap, stall): re-send the last one so
+                            # the connection never sits idle.
+                            _part(data)
+                            last_write_at = now
                         else:
                             time.sleep(0.05)
                 except (BrokenPipeError, ConnectionResetError,
-                        ConnectionAbortedError):
-                    pass  # the viewer closed the page; nothing to do
+                        ConnectionAbortedError, TimeoutError):
+                    pass  # the viewer closed the page, or
+                    # stopped draining it; nothing to do
             finally:
                 release = getattr(source, "release", None)
                 if release is not None:

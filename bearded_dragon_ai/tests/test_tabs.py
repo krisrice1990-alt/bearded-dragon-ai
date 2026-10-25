@@ -417,12 +417,13 @@ class FakeEl {
   }
   removeEventListener() {}
   click() { (this._handlers.click || []).forEach(fn => fn.call(this)); }
-  appendChild(c) { this.children.push(c); return c; }
-  prepend(c) { this.children.unshift(c); return c; }
+  appendChild(c) { this.children.push(c); c.parentElement = this; return c; }
+  prepend(c) { this.children.unshift(c); c.parentElement = this; return c; }
   insertBefore(c, ref) {
     const i = ref ? this.children.indexOf(ref) : -1;
     if (i === -1) this.children.push(c);
     else this.children.splice(i, 0, c);
+    c.parentElement = this;
     return c;
   }
   removeChild(c) {
@@ -430,12 +431,33 @@ class FakeEl {
     if (i !== -1) this.children.splice(i, 1);
     return c;
   }
-  remove() {}
+  // remove() detaches from the parent, like a browser — the
+  // live-view code removes imgs this way (v1.12.5: whether
+  // the hero keeps its live img through a transient gap is
+  // only observable when remove() actually removes it).
+  remove() {
+    if (this.parentElement) this.parentElement.removeChild(this);
+    this.parentElement = null;
+  }
   focus() {}
   blur() {}
   scrollIntoView() {}
-  querySelector() { return null; }
-  querySelectorAll() { return []; }
+  // querySelector(All) for "img": the live-view code finds
+  // the hero's current picture this way (v1.12.5: the hero
+  // keeps its live img, so the query must find it — a stub
+  // that always returns null would make every tick rebuild
+  // the img and hide the behaviour under test). Anything
+  // else still returns null / [], as before.
+  querySelector(sel) {
+    if (sel === "img")
+      return this.children.find(c => c.tagName === "IMG") || null;
+    return null;
+  }
+  querySelectorAll(sel) {
+    if (sel === "img")
+      return this.children.filter(c => c.tagName === "IMG");
+    return [];
+  }
   getContext() { return null; }
   getBoundingClientRect() {
     return { left: 0, top: 0, width: 100, height: 100 };
@@ -653,6 +675,25 @@ vm.createContext(sandbox);
   // Teach card shows the same stream.
   check(el("teachlive").innerHTML.indexOf("live.mjpg") !== -1,
         "teach card shows the live stream while it flows");
+  // Live stream stays up through a transient gap (v1.12.5):
+  // the reader stalls (reconnect), live flickers false for a
+  // tick — the hero must keep the SAME live img, not tear it
+  // down and rebuild it, the chip must say the feed is stale,
+  // and the Teach card must stay on the stream too.
+  const liveEl = heroImg();
+  pillCase(Object.assign({}, liveSt, {live: false, live_ok: false,
+            live_mode: "snapshots", frame_at: recent3}));
+  check(heroImg() === liveEl && heroImg().dataset.kind === "live" &&
+        heroImg().src === "live.mjpg",
+        "hero keeps the live stream through a transient gap");
+  check(el("chipmode").textContent.indexOf("LIVE") === -1,
+        "chip says the feed is stale while the gap lasts");
+  check(el("teachlive").innerHTML.indexOf("live.mjpg") !== -1,
+        "teach card keeps the live stream through a transient gap");
+  // Frames resume: the same img keeps streaming, not a rebuild.
+  pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
+  check(heroImg() === liveEl,
+        "hero keeps the same live img when frames resume");
   // The load fails (a 503 from the connecting window):
   // the hero must fall back to the newest still frame,
   // and the Teach card to its snapshots picture — not sit

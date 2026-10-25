@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.12.5 (2026-10-25)
+
+- Live stream stays up (owner: "We need it live stream" —
+  no switch to refreshing stills). The panel picture
+  (/live.mjpg through Ingress) dropped in and out, over and
+  over, while the detector feed itself was steady. Three
+  defects, all in the stream path:
+  - The server went completely silent during any frame gap
+    (RTSP reconnect: backoff up to 60s plus the connect
+    wait), so an idle connection was free to be killed by a
+    proxy or the phone browser. A gap longer than 2s now
+    re-sends the last frame, so bytes keep flowing through
+    any gap. The part is the newest real frame, never an
+    invented one, and the page's own labels already say the
+    feed is stale while it lasts.
+  - The page tore its own live picture down on any tick
+    where the stream flickered not-live (frames stale 10s
+    into a gap) and rebuilt it when frames resumed — the
+    stream was killed from the browser side on every
+    transient gap. The hero and the Teach live card now keep
+    their live picture through a transient gap; only the
+    picture's own failure falls back to stills.
+  - Ending the stream never actually ended it: HTTP/1.1
+    keep-alive kept the connection open after the handler
+    broke out, so the picture froze on its last frame
+    forever instead of falling back. The stream now closes
+    its connection when it ends (source truly failed, viewer
+    gone, send timed out), so the page sees the end at once
+    and its retry path runs.
+  - A viewer that stops draining no longer wedges its
+    handler thread forever: a 30s send timeout ends the
+    stream like a closed one.
+  Honest failure stays: a truly dead source still ends the
+  stream at once and the page falls back to stills and says
+  so. Still a real live MJPEG stream — no stills as the live
+  view. The "error" failure flag itself was checked and is
+  NOT a drop cause: it is only true when the source thread
+  is dead (terminal), never transiently during a reconnect.
+
 ## 1.12.4 (2026-10-25)
 
 - VA-API decode toggle (owner's add-on log: every restart spent
