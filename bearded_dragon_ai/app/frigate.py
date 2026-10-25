@@ -1,28 +1,31 @@
-"""Frigate frame source (v1.9.5).
+"""Frigate frame source (v1.9.5; Frigate-only detection v1.9.9).
 
 Frigate already holds one RTSP stream open for the camera it
 watches, and serves the newest frame from it at
 ``GET {base}/api/{camera}/latest.jpg`` — no new connection to
-the camera at all. That is exactly what the owner's Tapo C200
-needs: the camera allows only 2 concurrent streams, and every
-Home Assistant snapshot opens another stream session, so the
-proxy 500s once the slots are taken. A Frigate frame costs the
-camera nothing — that is why it is the FIRST frame source
-when frigate_camera is configured, ahead of the held-open
-stream and the camera_proxy snapshot (app/main.py
-Worker._fetch_frame). A blank frigate_url means the Home
-Assistant add-on default, app/config.py. A bad answer is an
-error, never a faked frame: non-200, a transport failure, or
-bytes that are not a JPEG all raise FrigateError and the cycle
-counts as a camera failure, exactly like a failed snapshot.
+the camera at all. That endpoint is Frigate's documented
+snapshot endpoint (the Home Assistant Frigate integration's
+image entities fetch from it too), current in the Frigate
+0.14 the project supports. Detection uses Frigate ONLY:
+since v1.9.9 the worker never falls back to a Home Assistant
+snapshot or MJPEG stream — when Frigate cannot serve a valid
+frame, the cycle counts as a camera failure and the panel
+says so, instead of silently showing another camera's picture
+as Spike. A bad answer is an error, never a faked frame:
+non-200, a transport failure, or bytes that are not a JPEG
+all raise FrigateError (with a ``kind`` so the worker can
+report the failure plainly: unavailable, invalid frame,
+auth, or camera not found).
 
-  1.9.9): when no camera name is configured, the add-on
-  discovers Frigate itself — GET {base}/api/config on the
-  known Frigate add-on addresses, in order, and adopts the
-  camera automatically when Frigate has exactly one. Several
-  cameras: it records the list and does NOT guess (a wrong
-  camera's frames as Spike would be worse than no Frigate
-  at all). No Frigate answering: nothing changes.
+Auto-detect (v1.9.9): when no camera name is configured, the
+add-on discovers Frigate itself — GET {base}/api/config on
+the known Frigate add-on addresses, in order, and adopts the
+camera automatically when Frigate has exactly one. With
+several cameras, match_camera() matches the Frigate names
+against the Home Assistant enclosure camera's entity id and
+friendly name; exactly one credible match is adopted, and
+several matches are never guessed. No Frigate answering:
+detection waits and keeps retrying discovery.
 
 No authentication: Frigate's API serves latest.jpg without a
 login on the local network by design, and this module talks to
@@ -63,7 +66,19 @@ CANDIDATE_BASE_URLS = (
 
 
 class FrigateError(Exception):
-    """Frigate did not return a usable frame."""
+    """Frigate did not return a usable frame.
+
+    ``kind`` names the failure so the worker can report it
+    plainly instead of guessing from the message text:
+    "unavailable" (no answer, timeout, or an HTTP 5xx/other
+    non-200), "invalid_frame" (bytes that are not a JPEG),
+    "auth" (HTTP 401/403 — Frigate refusing the request),
+    "not_found" (HTTP 404 — no such camera in Frigate).
+    """
+
+    def __init__(self, message: str, kind: str = "unavailable"):
+        super().__init__(message)
+        self.kind = kind
 
 
 def fetch_latest_jpeg(base_url: str, camera: str,
@@ -86,18 +101,36 @@ def fetch_latest_jpeg(base_url: str, camera: str,
             status = resp.status
             body = resp.read()
     except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise FrigateError(
+                f"Frigate latest.jpg for {name!r} returned HTTP "
+                f"{exc.code} (not allowed)",
+                kind="auth") from exc
+        if exc.code == 404:
+            raise FrigateError(
+                f"Frigate has no camera {name!r} (HTTP 404)",
+                kind="not_found") from exc
         raise FrigateError(
             f"Frigate latest.jpg for {name!r} returned HTTP {exc.code}"
         ) from exc
     except Exception as exc:  # URLError, timeout, connection reset, ...
         raise FrigateError(
             f"Frigate request for {name!r} failed: {exc}") from exc
+    if status == 401 or status == 403:
+        raise FrigateError(
+            f"Frigate latest.jpg for {name!r} returned HTTP {status} "
+            "(not allowed)", kind="auth")
+    if status == 404:
+        raise FrigateError(
+            f"Frigate has no camera {name!r} (HTTP 404)",
+            kind="not_found")
     if status != 200:
         raise FrigateError(
             f"Frigate latest.jpg for {name!r} returned HTTP {status}")
     if len(body) < 100 or not body.startswith(b"\xff\xd8"):
         raise FrigateError(
-            f"Frigate latest.jpg for {name!r} did not return a JPEG image")
+            f"Frigate latest.jpg for {name!r} did not return a JPEG image",
+            kind="invalid_frame")
     return body
 
 
@@ -121,6 +154,10 @@ def discover_cameras(base_url: str, timeout: int = 3) -> list[str]:
             status = resp.status
             body = resp.read()
     except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise FrigateError(
+                f"Frigate config at {base!r} returned HTTP {exc.code} "
+                "(not allowed)", kind="auth") from exc
         raise FrigateError(
             f"Frigate config at {base!r} returned HTTP {exc.code}"
         ) from exc
@@ -171,6 +208,80 @@ def auto_detect(configured_url: str | None = None,
         except FrigateError:
             continue
     return None, []
+
+
+def _normalize_name(value: str) -> str:
+    """A camera name reduced to lowercase letters and digits.
+
+    "camera.terrarium", "Terrarium", "terrarium_hd" and
+    "Terrarium Cam" all reduce to comparable forms, so a
+    Frigate camera name can be matched against a Home
+    Assistant entity id or friendly name without assuming
+    the two systems spell it the same way. An entity id is
+    NEVER assumed to equal a Frigate camera name — this is
+    only a comparison, and a match still has to be unique.
+    """
+    return "".join(ch for ch in str(value or "").lower()
+                   if ch.isalnum())
+
+
+def match_camera(names: list[str],
+                 entity_labels: list[tuple[str, str | None]]
+                 ) -> tuple[str | None, list[str]]:
+    """Match Frigate camera names to the enclosure camera.
+
+    ``names`` are the cameras Frigate lists; ``entity_labels``
+    are (entity_id, friendly_name) pairs for the Home
+    Assistant cameras, best-effort (a missing friendly name
+    is None). Returns (matched_name, matched_names):
+
+    - a STRONG match is a Frigate name whose normalized form
+      equals the normalized entity slug (the part after
+      "camera.") or the normalized friendly name. Exactly one
+      strong match is adopted; several strong matches are
+      ambiguous and none is adopted.
+    - with no strong match, a WEAK match is a name where one
+      normalized form contains the other (the shorter side at
+      least 4 characters, so "cam" cannot match everything).
+      Exactly one weak match is adopted; several are
+      ambiguous.
+    - no match at all returns (None, []) — the caller then
+      shows every discovered name and asks for a pick.
+
+    Never raises, never guesses: ambiguity always returns
+    None with the list of names that matched, so the panel
+    can ask instead of the worker picking a wrong camera.
+    """
+    labels: set[str] = set()
+    for entity_id, friendly in entity_labels or []:
+        slug = str(entity_id or "").split(".", 1)[-1]
+        for value in (slug, friendly):
+            norm = _normalize_name(value)
+            if len(norm) >= 3:
+                labels.add(norm)
+    if not labels:
+        return None, []
+    strong: list[str] = []
+    weak: list[str] = []
+    for name in names or []:
+        norm = _normalize_name(name)
+        if not norm:
+            continue
+        if norm in labels:
+            strong.append(name)
+            continue
+        for label in labels:
+            shorter = min(len(norm), len(label))
+            if shorter >= 4 and (norm in label or label in norm):
+                weak.append(name)
+                break
+    if len(strong) == 1:
+        return strong[0], strong
+    if len(strong) > 1:
+        return None, strong
+    if len(weak) == 1:
+        return weak[0], weak
+    return None, weak
 
 
 # A frame counts as "live" if one arrived within this window

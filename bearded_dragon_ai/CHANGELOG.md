@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.9.10 (2026-10-24)
+
+- Changed: Frigate-only detection — Frigate is now the ONLY
+  source of frames for AI detection. The Home Assistant
+  snapshot and held-open MJPEG stream fallbacks are gone from
+  the detection path entirely: when Frigate cannot serve a
+  valid frame, the cycle counts as a camera failure, presence
+  is not published from a missing frame, and detection waits
+  and retries with bounded backoff (10s -> 20s -> 30s ...
+  capped at 60s, reset on the next good frame) instead of
+  silently switching to another camera. This replaces the
+  1.9.9 behaviour, which fell back to the Home Assistant
+  stream when Frigate was not found — so the panel just
+  stayed on that stream and never said Frigate was missing.
+- Added: camera matching in auto-detect — with several
+  Frigate cameras, the add-on now matches the Frigate names
+  against the enclosure camera's Home Assistant entity id
+  and friendly name (exact match first, then a unique
+  contains-match) and adopts exactly one credible match;
+  several matches are still never guessed. A Frigate with
+  no cameras is "Camera not found", not a fallback.
+- Added: Frigate connection status, visible on the panel
+  home as "Camera source: Frigate only — <status>", in the
+  full and learning reports, and in status(): Discovering
+  Frigate, Connecting to Frigate, Connected — receiving
+  frames, Frigate unavailable — retrying, Camera not found,
+  Multiple possible cameras — selection required, Invalid
+  frame received, Authentication or permission error — plus
+  the selected camera, last frame time, consecutive failed
+  frames, and last error. The panel live view stays a
+  separate picture (labelled "Live through Frigate" or
+  "Live through Home Assistant") and never feeds detection.
+- Added: a "Retry Frigate discovery" button on the panel
+  home (POST /frigate/rediscover, token-guarded like the
+  model download) that re-runs discovery now instead of
+  waiting for the next automatic retry, and says what it
+  found. Frigate errors are classified (unavailable /
+  invalid frame / auth / not found) so the status names the
+  problem, and identical repeated fetch failures log once
+  per error instead of every scan.
+- Tests: TODO tests OK (skipped=4), config check ALL PASS
+  (version 1.9.10, options==schema 36, every option in
+  DEFAULTS, validate_config passes).
+
 ## 1.9.9 (2026-10-24)
 
 - Added: Frigate auto-detect — the add-on now finds Frigate

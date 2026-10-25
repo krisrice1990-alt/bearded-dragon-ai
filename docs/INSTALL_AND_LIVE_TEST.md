@@ -241,8 +241,8 @@ add-on has more options in `config.yaml` / `config.py` (for example
 snapshot and retention settings, and `notify_service` / `notify_events`
 — used for the crash notification, and for activity events when
 activity tracking is on). None of them need changing
-to run profile #1 with the model. The motion settings only matter for
-the fallback mode described in Troubleshooting.
+to run profile #1 with the model. The motion settings only matter
+when the add-on runs in motion-only mode (no model file).
 
 Click **Save** on the Configuration tab.
 
@@ -466,10 +466,12 @@ nothing that cycle** (`Camera down ≠ animal absent`).
 
 **Pass if:**
 
-- [ ] The add-on log shows lines like
-      `camera fetch failed: camera_proxy for camera.terrarium returned HTTP …`
-      or `camera camera.terrarium not found (HTTP 404)…`
-      (exact wording depends on how the camera was disconnected)
+- [ ] The add-on log shows a line like
+      `camera fetch failed: Frigate latest.jpg for 'terrarium' returned HTTP …`
+      (exact wording depends on how Frigate was disconnected), and
+      the panel home says "Camera source: Frigate only — Frigate
+      unavailable — retrying" — detection waits for Frigate and
+      does not switch to another camera source.
 - [ ] The presence sensor does **NOT flip to `off` because of the
       outage**. It holds its last published state (`on`), and
       `last_seen` stops advancing — the sensor has gone stale, not
@@ -661,7 +663,7 @@ temporarily if `info` does not show enough.
 |---|---|---|
 | **Model hash mismatch.** Log warns the model detector is unavailable with a SHA-256 mismatch, then `detector mode:` is motion, not model. Entities (if any) are for a `motion` class, not `bearded_dragon` | `detector.py` checks the file at `model_path` against `model_sha256` before loading (`_verify_model_sha256()`). The file on disk is not the file the hash belongs to — a partial copy, the wrong file (for example `best.pt` instead of `best.onnx`), or a hash pasted from a different run. `make_detector()` then honestly falls back to motion instead of pretending the model is running | 1. Re-download the model from the project release (https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.0.0/bearded_dragon.onnx), copy it to `/share/animal_detector/bearded_dragon.onnx`, and confirm the copied size (~12 MB). 2. Set `model_sha256` to exactly `147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688e58700d71d6d` for the v1 file — no spaces, no line breaks. 3. If you are deliberately using a *different* model, either set its correct hash or clear `model_sha256` (blank = no check). 4. Restart the add-on and confirm `detector mode: model` |
 | **MQTT auth failure / add-on stops at startup.** Log: `MQTT unavailable: …` and the add-on exits. Variants: `no MQTT broker configured (Supervisor service not found and mqtt_host is empty)`; `MQTT credentials missing: authenticated connections only — refusing to connect to the broker anonymously`; or `MQTT connect failed with code …` after connecting | `resolve_mqtt_settings()` in `mqtt_pub.py` requires host **and** username **and** password, Supervisor service first, `mqtt_*` options as fallback. Anonymous MQTT is a configuration error by design. A connect-failure code usually means the broker was reached but the login was rejected | 1. Confirm the **Mosquitto broker** add-on is installed *and started*, and the **MQTT integration** is set up (Step 1.1). 2. If you filled in `mqtt_*` options by hand, re-check them for typos; `mqtt_password` must be the broker user's password, and that user must exist (HA user or a Mosquitto `logins:` entry). 3. Confirm the add-on and the MQTT integration point at the *same* broker. 4. If you turned on `mqtt_use_tls`, confirm the broker actually offers TLS on the port you set (usually 8883) — TLS to a plain 1883 port will fail. 5. Restart Mosquitto, then restart this add-on |
-| **Camera_proxy failure.** Log repeats `camera fetch failed: …`. Presence and `last_seen` stop updating; presence does **not** go to a fresh `off` | `ha_api.py` `fetch_snapshot()` pulls `GET /core/api/camera_proxy/<entity>`. HTTP 404 raises "camera … not found — check `camera_entity`". Other HTTP codes, timeouts, or a non-JPEG reply raise a `CameraError`. `main.py` catches this, publishes nothing that cycle — by design, so a dead camera never reads as an absent animal | 1. Check the exact `camera_entity` value against **Developer tools → States** — one wrong character gives a 404. 2. Open the camera in Home Assistant yourself: if HA cannot show a still image, the fault is the camera/integration, not this add-on — fix that first (camera power, network, integration reload). 3. Confirm the camera entity is not `unavailable`/`disabled` in HA. 4. When the camera recovers in HA, this add-on recovers by itself on the next scan (≤ `scan_interval` seconds) — no restart needed |
+| **Frigate failure (camera down).** Log shows one `camera fetch failed: Frigate …` warning per distinct error (repeats are debug, not warnings). Presence and `last_seen` stop updating; presence does **not** go to a fresh `off`. The panel home says "Camera source: Frigate only — Frigate unavailable — retrying" (or the specific status: Discovering Frigate / Camera not found / Invalid frame received / Authentication or permission error) | Detection takes frames from Frigate ONLY (`GET {base}/api/{camera}/latest.jpg`, `app/frigate.py`). There is no Home Assistant snapshot or stream fallback — when Frigate cannot serve a valid frame the cycle counts as a camera failure and `main.py` publishes nothing that cycle, by design, so a dead camera never reads as an absent animal. Recovery is automatic: the worker retries with bounded backoff and re-discovers Frigate if it appears later | 1. Check the panel home's Frigate status line first — it names the problem. 2. Check Frigate is installed *and started* (the old-CPU variant on this host: `http://ccab4aaf-frigate-oldcpu:5000`) and that its config lists the camera — a Frigate with no cameras reports "Camera not found". 3. If Frigate lists several cameras, set `frigate_camera` to the enclosure camera's name (or tap "Retry Frigate discovery" after fixing Frigate's config). 4. When Frigate recovers, this add-on recovers by itself on the next scan (≤ `scan_interval` seconds, plus backoff) — no restart needed |
 | Log says `detector mode: motion` or `motion (model unavailable)`, but the hash is fine | The model file was not found, or ONNX Runtime could not load it. `make_detector()` falls back to motion and says so | Check `model_path` is exactly `/share/animal_detector/bearded_dragon.onnx`, the file is really at that path (not a sub-folder), and re-read the warning line above the mode line — it names the exact reason (for example `model file not found: …`) |
 | Entities never appear in Home Assistant at all | Discovery never arrived: MQTT problem (above), wrong `discovery_prefix`, or the MQTT integration is not connected to this broker | Do Check 3 in Section 2. Confirm `discovery_prefix` is `homeassistant` (the MQTT integration's default). Restart the add-on while listening to `homeassistant/#` — you should see the `…/config` messages |
 | Entities show the wrong classes (`class_0`, or only `motion`) | Labelmap not loaded: `Worker` in `main.py` warns `model has no class names … publishing as class_0 — set labelmap_path` | Check `labelmap_path` is exactly `/share/animal_detector/bearded_dragon.txt`, the file exists there, and its content is the two lines from Step 1.2. Restart the add-on |
@@ -744,9 +746,13 @@ integrity check is actually protecting you.
 
 - No `ports:` and no Ingress in `bearded_dragon_ai/config.yaml` — there
   is nothing to browse to, and that is correct.
-- The add-on never holds camera credentials; frames come through
-  Home Assistant's authenticated `camera_proxy` with the Supervisor
-  token (code: `app/ha_api.py`).
+- The add-on never holds camera credentials; detection frames
+  come from Frigate's `latest.jpg` over the local network
+  (code: `app/frigate.py`), with no login — Frigate serves it
+  without one by design. The panel's live view may still show
+  a Home Assistant stream picture when Frigate is not adopted
+  yet, but that picture is labelled as such and never feeds
+  detection.
 - Service calls are notify-only in code, enforced by a test
   (`tests/test_security_surface.py`). If you ever see this add-on try
   to call a `switch`, `light`, or `climate` service, that is a bug to

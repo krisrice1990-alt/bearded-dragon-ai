@@ -65,7 +65,9 @@ module exists, in the narrowest shape that delivers it:
   camera's stream slots are taken; a mid-run adoption swaps
   it in safely (a request already streaming keeps the source
   it acquired). Still view-only: detection never uses either
-  stream. status() carries live_source ("ha" / "rtsp" /
+  stream — detection takes its frames from Frigate alone
+  (Frigate-only since v1.9.10) and never reads the live view,
+  whichever source the panel is showing. status() carries live_source ("ha" / "rtsp" /
   "frigate" / None) and live_mode ("live" / "snapshots" /
   "none") so the page can label which picture it is showing;
   the v1.7.1 detection overlay (solid / dashed-maybe /
@@ -616,9 +618,9 @@ _PAGE_HTML = r"""
   .reportrow .savebtn { margin-top: 0; }
   #savemsg { margin-top: 10px; font-size: 13.5px; }
   #savemsg.ok { color: var(--mint); } #savemsg.err { color: #f0a3a3; }
-  #teachmsg, #askmsg, #dlmsg { margin-top: 10px; font-size: 13.5px; }
-  #teachmsg.ok, #askmsg.ok, #dlmsg.ok { color: var(--mint); }
-  #teachmsg.err, #askmsg.err, #dlmsg.err { color: #f0a3a3; }
+  #teachmsg, #askmsg, #dlmsg, #frigatemsg { margin-top: 10px; font-size: 13.5px; }
+  #teachmsg.ok, #askmsg.ok, #dlmsg.ok, #frigatemsg.ok { color: var(--mint); }
+  #teachmsg.err, #askmsg.err, #dlmsg.err, #frigatemsg.err { color: #f0a3a3; }
   .askspot { border-top: 1px solid #1d2a21; margin-top: 14px;
         padding-top: 12px; }
   .asktitle { font-size: 17px; font-weight: 700; margin: 2px 0 8px; }
@@ -755,6 +757,7 @@ _PAGE_HTML = r"""
     <div class="herochips" id="herochips"></div>
   </div>
   <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
+  <div class="reportrow"><span class="sub" id="frigatesource">Camera source: Frigate only — Discovering Frigate</span><button id="frigaterediscover" type="button" class="savebtn">Retry Frigate discovery</button><span class="sub" id="frigatemsg"></span></div>
 
   <h2>Today at a glance</h2>
   <div class="tiles" id="today"><span class="sub">…</span></div>
@@ -1023,6 +1026,27 @@ function render(s){
       ? "Snapshots — the camera's stream didn't answer, showing " +
         "the newest pictures instead"
       : (s.frame_at ? "Frame " + ageText(s.frame_at) + " · " + new Date(s.frame_at).toLocaleTimeString() : "");
+  // Camera source (v1.9.10): Frigate only, always — the one
+  // line that says what detection is actually using, so the
+  // owner can see what auto-detect found without digging
+  // out the full report. The live view above is a separate
+  // picture (its source is the "Live through …" line) and
+  // never feeds detection.
+  const fs = $("frigatesource");
+  if (fs){
+    let t = "Camera source: Frigate only — " +
+      (s.frigate_status || "Discovering Frigate");
+    if (s.frigate_camera) t += " · " + s.frigate_camera;
+    if (s.frigate_last_frame_at){
+      t += " · last frame " +
+        new Date(s.frigate_last_frame_at).toLocaleTimeString();
+    }
+    if (s.frigate_failures){
+      t += " · " + s.frigate_failures + " failed frame" +
+        (s.frigate_failures === 1 ? "" : "s") + " in a row";
+    }
+    fs.textContent = t;
+  }
   setHero(s);
   renderHeroDetections(s);
   renderHeroChips(s);
@@ -1195,9 +1219,9 @@ function fieldHtmlFor(f, st){
       '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
       esc(v === null || v === undefined ? "" : v) + '">' +
       (k === "frigate_url"
-        ? '<div class="hint">Optional &mdash; Frigate&rsquo;s address. Leave blank to check the usual Frigate add-on addresses automatically. Set it to check that address first.</div>'
+        ? '<div class="hint">Advanced override &mdash; Frigate&rsquo;s address. Leave blank for automatic discovery (the add-on checks the usual Frigate add-on addresses). Set it to check that address first. Frigate is the only detection source &mdash; these two settings never switch detection to anything else.</div>'
         : k === "frigate_camera"
-        ? '<div class="hint">Optional &mdash; the camera&rsquo;s name in Frigate. Set it and Frigate becomes the first frame source; leave it blank and the add-on looks for Frigate itself &mdash; it uses the camera automatically when Frigate has exactly one, and asks you to pick when there are several.</div>'
+        ? '<div class="hint">Advanced override &mdash; the camera&rsquo;s name in Frigate. Leave it blank and the add-on discovers Frigate itself &mdash; it uses the camera automatically when Frigate has exactly one, or when exactly one name matches the enclosure camera, and asks you to pick when there are several. Set it to use that camera and skip discovery.</div>'
         : "") + '</div>';
   }
 }
@@ -2455,6 +2479,33 @@ async function tick(){
 tick();
 const copyBtn = $("copyreport");
 if (copyBtn) copyBtn.addEventListener("click", copyReport);
+// Retry Frigate discovery (v1.9.10): one tap re-runs the
+// worker's discovery probe now instead of waiting for the
+// next automatic retry, and says what it found. Same
+// token-guarded POST shape as the model download button.
+const frigBtn = $("frigaterediscover");
+if (frigBtn) frigBtn.addEventListener("click", async () => {
+  const msg = $("frigatemsg");
+  frigBtn.disabled = true;
+  if (msg){ msg.className = ""; msg.textContent = "Looking for Frigate…"; }
+  try {
+    const r = await fetch("frigate/rediscover", {method: "POST",
+      body: new URLSearchParams({token: FORM_TOKEN})});
+    const out = await r.json();
+    if (msg){
+      msg.className = out.ok ? "ok" : "err";
+      msg.textContent = out.message || "";
+    }
+    tick();
+  } catch (e) {
+    if (msg){
+      msg.className = "err";
+      msg.textContent = "Could not reach the panel — try again.";
+    }
+  } finally {
+    frigBtn.disabled = false;
+  }
+});
 setInterval(tick, 3000);
 </script>
 </body>
@@ -2555,6 +2606,24 @@ class PanelState:
         self._frigate_camera = ""
         self._frigate_url = ""
         self._frigate_probed = False
+        # Frigate-only status (v1.9.10): the worker's plain-
+        # words connection status, when the last good frame
+        # arrived, how many frame fetches failed in a row,
+        # and the last failure — the panel home's "Camera
+        # source: Frigate only" line and the full report are
+        # built from these, so the owner can see what
+        # auto-detect found without digging out a report.
+        self._frigate_status = "Discovering Frigate"
+        self._frigate_last_frame_at: str | None = None
+        self._frigate_failures = 0
+        self._frigate_last_error: str | None = None
+        # Retry Frigate discovery (v1.9.10): main() wires the
+        # worker's rediscover_frigate() in after the worker
+        # is built (the panel is constructed first, so the
+        # callback cannot arrive in the constructor). None
+        # means the panel offers no retry — the button then
+        # says so instead of pretending to work.
+        self._on_frigate_rediscover = None
         self._stale = False
         self._failures_today = 0
         self._meta: dict = {}
@@ -2844,8 +2913,38 @@ class PanelState:
     # outcome (v1.9.9): "not passed" keeps the last reported
     # outcome, while an explicit value (every worker cycle
     # passes one) sets it — including an empty discovered
-    # list, which means "probed, nothing found".
+    # list, which means "probed, nothing found", and a zero
+    # failure count, which means "receiving frames".
     _FRIGATE_UNSET = object()
+
+    def set_frigate_rediscover(self, callback) -> None:
+        """Wire the worker's rediscover_frigate() in (v1.9.10).
+
+        main() calls this after the worker is built — the
+        panel is constructed first, so the callback cannot
+        arrive in the constructor. The callback returns
+        (ok, message); the panel's POST /frigate/rediscover
+        handler reports exactly that back to the page.
+        """
+        self._on_frigate_rediscover = callback
+
+    def rediscover_frigate(self) -> tuple[bool, str]:
+        """Re-run Frigate discovery now (POST /frigate/rediscover).
+
+        One tap in the panel: the worker probes again
+        immediately instead of waiting for the next automatic
+        retry. No worker wired (a panel without one) means
+        no discovery to run — the button then says so.
+        """
+        callback = self._on_frigate_rediscover
+        if callback is None:
+            return (False,
+                    "Frigate discovery is not available on this "
+                    "panel — restart the add-on and try again.")
+        try:
+            return callback()
+        except Exception as exc:
+            return (False, f"Frigate discovery failed: {exc}")
 
     @staticmethod
     def _norm_detection(item) -> dict:
@@ -2867,7 +2966,11 @@ class PanelState:
                frigate_discovered=_FRIGATE_UNSET,
                frigate_camera=_FRIGATE_UNSET,
                frigate_url=_FRIGATE_UNSET,
-               frigate_probed=_FRIGATE_UNSET) -> None:
+               frigate_probed=_FRIGATE_UNSET,
+               frigate_status=_FRIGATE_UNSET,
+               frigate_last_frame_at=_FRIGATE_UNSET,
+               frigate_failures=_FRIGATE_UNSET,
+               frigate_last_error=_FRIGATE_UNSET) -> None:
         with self._lock:
             if frame is not None:
                 self._frame = frame
@@ -2901,6 +3004,16 @@ class PanelState:
                 self._frigate_url = str(frigate_url or "")
             if frigate_probed is not PanelState._FRIGATE_UNSET:
                 self._frigate_probed = bool(frigate_probed)
+            if frigate_status is not PanelState._FRIGATE_UNSET:
+                self._frigate_status = str(
+                    frigate_status or "Discovering Frigate")
+            if frigate_last_frame_at is not PanelState._FRIGATE_UNSET:
+                self._frigate_last_frame_at = (
+                    frigate_last_frame_at or None)
+            if frigate_failures is not PanelState._FRIGATE_UNSET:
+                self._frigate_failures = int(frigate_failures or 0)
+            if frigate_last_error is not PanelState._FRIGATE_UNSET:
+                self._frigate_last_error = frigate_last_error or None
             det_passed = detections is not PanelState._DETECTIONS_UNSET
             cand_passed = candidate is not PanelState._CANDIDATE_UNSET
             if det_passed:
@@ -3079,12 +3192,24 @@ class PanelState:
         # camera was auto-detected, which cameras a probe
         # found, the effective camera/URL, and whether a probe
         # has happened at all. The URL is a plain setting,
-        # never a secret.
+        # never a secret. Frigate-only status (v1.9.10):
+        # detection_source is always "Frigate only" — there
+        # is no other detection source — and frigate_status
+        # is the worker's plain-words connection state, with
+        # the last frame time, consecutive failures, and last
+        # error alongside it. The live view is a separate
+        # picture (live_source below) and never feeds
+        # detection.
+        base["detection_source"] = "Frigate only"
         base["frigate_auto"] = self._frigate_auto
         base["frigate_discovered"] = list(self._frigate_discovered)
         base["frigate_camera"] = self._frigate_camera
         base["frigate_url"] = self._frigate_url
         base["frigate_probed"] = self._frigate_probed
+        base["frigate_status"] = self._frigate_status
+        base["frigate_last_frame_at"] = self._frigate_last_frame_at
+        base["frigate_failures"] = self._frigate_failures
+        base["frigate_last_error"] = self._frigate_last_error
         # Live source labelling (v1.8.0): which source the page
         # should show, and in which mode. "live" is the EFFECTIVE
         # flag the page's stream surfaces key off: for an RTSP
@@ -3151,6 +3276,37 @@ class PanelState:
         return base
 
     @staticmethod
+    def _frigate_status_lines(st: dict) -> list[str]:
+        """The Frigate-only status block, for both reports.
+
+        Detection source (always "Frigate only"), the
+        worker's plain-words connection status, the selected
+        camera, the last good frame time, consecutive failed
+        frames, and the last failure — so a report handed to
+        Muse shows exactly what auto-detect found and why
+        detection is or is not running, with no digging.
+        """
+        lines = [
+            "Detection source: Frigate only",
+            "Frigate status: " + str(
+                st.get("frigate_status") or "Discovering Frigate"),
+        ]
+        if st.get("frigate_camera"):
+            lines.append("Frigate camera: " + str(st["frigate_camera"]))
+        if st.get("frigate_url"):
+            lines.append("Frigate URL: " + str(st["frigate_url"]))
+        if st.get("frigate_last_frame_at"):
+            lines.append("Last Frigate frame: "
+                         + str(st["frigate_last_frame_at"]))
+        if st.get("frigate_failures"):
+            lines.append("Consecutive failed Frigate frames: "
+                         + str(st["frigate_failures"]))
+        if st.get("frigate_last_error"):
+            lines.append("Frigate last error: "
+                         + str(st["frigate_last_error"]))
+        return lines
+
+    @staticmethod
     def _frigate_report_line(st: dict, settings: dict) -> str:
         """One plain line on the Frigate auto-detect outcome.
 
@@ -3172,11 +3328,12 @@ class PanelState:
         if _fauto and _fcam:
             return ("Frigate: auto-detected camera " + _fcam
                     + (f" at {_furl}" if _furl else "")
-                    + " — Frigate is the first frame source")
+                    + " — Frigate is the only detection source")
         if _configured_cam:
             return ("Frigate: using configured camera "
                     + _configured_cam
-                    + (f" at {_furl}" if _furl else ""))
+                    + (f" at {_furl}" if _furl else "")
+                    + " — Frigate is the only detection source")
         if _fprobed and _fdiscovered:
             return ("Frigate: found "
                     + (f"at {_furl} " if _furl else "")
@@ -3281,6 +3438,8 @@ class PanelState:
         _fe = st.get("frame_entity")
         line("Frame source: " + (f"{_fs} ({_fe})" if _fs else "none yet"))
         line(self._frigate_report_line(st, settings))
+        for _fl in self._frigate_status_lines(st):
+            line(_fl)
 
         section("Presence")
         tracked = st.get("classes") or []
@@ -3513,6 +3672,8 @@ class PanelState:
         _fe = st.get("frame_entity")
         line("Frame source: " + (f"{_fs} ({_fe})" if _fs else "none yet"))
         line(self._frigate_report_line(st, st.get("settings") or {}))
+        for _fl in self._frigate_status_lines(st):
+            line(_fl)
 
         section("Learning")
         ask = self.ask_status()
@@ -3938,11 +4099,14 @@ def _make_handler(state: PanelState):
             self._send(405, b"read-only panel", "text/plain")
 
         def do_POST(self):  # noqa: N802 (handler API name)
-            # The three writes the panel accepts (owner rule
-            # changes, v1.5.2 + v1.5.4): the settings form, one
-            # verdict on one uncertain frame, and the pinned
-            # model download. Every other POST — and every other
-            # verb below — keeps the blanket rejection.
+            # The four writes the panel accepts (owner rule
+            # changes, v1.5.2 + v1.5.4 + v1.9.10): the settings
+            # form, one verdict on one uncertain frame, the
+            # pinned model download, and the Frigate
+            # re-discovery retry (which only re-runs the
+            # worker's discovery probe — it writes nothing).
+            # Every other POST — and every other verb below —
+            # keeps the blanket rejection.
             path = urlparse(self.path).path
             if path == "/settings":
                 self._save_settings()
@@ -3950,6 +4114,8 @@ def _make_handler(state: PanelState):
                 self._answer()
             elif path == "/model/download":
                 self._download_model()
+            elif path == "/frigate/rediscover":
+                self._rediscover_frigate()
             else:
                 self._reject()
 
@@ -4046,6 +4212,23 @@ def _make_handler(state: PanelState):
             ok, message = state.save_settings(submitted)
             self._send_json(
                 200 if ok else 400, {"ok": ok, "message": message})
+
+        def _rediscover_frigate(self):
+            """POST /frigate/rediscover (v1.9.10): the fourth write.
+
+            Token-guarded exactly like /settings. There is NO
+            user input to validate beyond the token — the call
+            only re-runs the worker's Frigate discovery probe
+            now, and reports what it found. The worker owns
+            the outcome; the panel only relays the (ok,
+            message) pair. A panel with no worker wired
+            answers honestly that discovery is unavailable.
+            """
+            form = self._read_form()
+            if form is None or not self._token_ok(form):
+                return
+            ok, message = state.rediscover_frigate()
+            self._send_json(200, {"ok": ok, "message": message})
 
         def _download_model(self):
             """POST /model/download (v1.5.4): the third write.
