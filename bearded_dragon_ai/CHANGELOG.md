@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.9.7 (2026-10-24)
+
+- Added: a "Learning progress" section in the panel, and a
+  downloadable learning report (GET /api/learning-report) —
+  the AI's feedback to Muse. It reads out whether the AI is
+  actually detecting with its model right now (AI model on,
+  with the model file and SHA, or motion only), what it is
+  seeing and with what confidence, plus how its learning is
+  going: lessons given (yes / no / boxed), frames still
+  waiting for an answer, the newest lessons, and what it is
+  getting wrong — the "no" verdicts, where it said Spike and
+  was corrected. The report says plainly that lessons are
+  training data for the next model and never change the
+  running detector. Kris hands the download to Muse, and
+  Muse uses it to help the AI learn.
+- Tests: 434 tests OK (skipped=4), config check ALL PASS
+  (version 1.9.7, options==schema 36, every option in
+  DEFAULTS, validate_config passes).
+
 ## 1.9.6 (2026-10-24)
 
 - Changed: the panel home wears the full Figma panel look.

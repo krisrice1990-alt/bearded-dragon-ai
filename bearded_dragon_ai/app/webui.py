@@ -766,6 +766,12 @@ _PAGE_HTML = r"""
     <div id="teach"><span class="sub">…</span></div>
   </div>
 
+  <h2>Learning progress</h2>
+  <div class="panelbox">
+    <div id="learning"><span class="sub">…</span></div>
+    <div class="reportrow"><a id="learningreport" class="savebtn" href="api/learning-report" download="animal-detector-learning-report.txt">Download learning report</a><span class="sub">Hand this to Muse — it is the AI's feedback on what it is getting wrong and what it still needs to learn.</span></div>
+  </div>
+
   <h2>Zones</h2>
   <div class="panelbox">
     <div id="zones"><span class="sub">…</span></div>
@@ -1066,6 +1072,7 @@ function render(s){
   renderAsk(s);
   renderTeachList(s);
   renderLessons(s);
+  renderLearning(s);
   renderZones(s);
 }
 async function copyReport(){
@@ -1837,6 +1844,45 @@ function renderLessons(s){
       '</div></div></div>').join("");
   }
   $("lessons").innerHTML = html;
+}
+// Learning progress (v1.9.7): a readout of whether the AI
+// is actually detecting, and how its learning is going —
+// lessons given, frames still waiting. Rendered from the
+// status tick (mode, ai_status, classes, ask, lessons_total);
+// the full text report is the Download link beside it, which
+// Kris hands to Muse as the AI's feedback on what it is
+// getting wrong and what it still needs to learn.
+let learningKey = "";
+function renderLearning(s){
+  const ai = s.ai_status || {};
+  const ask = s.ask || {};
+  const classes = Array.isArray(s.classes) ? s.classes : [];
+  const key = [s.mode, ai.ai_on,
+    classes.map(c => c.name + ":" + c.present + ":" + c.confidence).join(","),
+    ask.yes, ask.no, ask.boxed, ask.awaiting,
+    s.lessons_total].join("|");
+  if (key === learningKey) return;
+  learningKey = key;
+  let html = "";
+  if (ai.ai_on){
+    html += '<div>AI detection is <b>on</b> — model'
+      + (ai.model_path ? ' ' + esc(ai.model_path) : '') + '.</div>';
+    const seen = classes.filter(c => c.present === true);
+    html += seen.length
+      ? '<div class="sub">Seeing now: ' + seen.map(c =>
+          esc(c.name) + (typeof c.confidence === "number"
+            ? " (" + c.confidence.toFixed(2) + ")" : "")).join(", ")
+        + '.</div>'
+      : '<div class="sub">Not seeing Spike right now.</div>';
+  } else {
+    html += '<div>AI detection is <b>off</b> — motion only, no model. '
+      + 'Nothing here is the AI recognising Spike.</div>';
+  }
+  html += '<div class="sub">Lessons given: ' + (s.lessons_total || 0)
+    + ' (yes ' + (ask.yes || 0) + ', no ' + (ask.no || 0)
+    + ', boxed ' + (ask.boxed || 0) + ') — frames waiting for your '
+    + 'answer: ' + (ask.awaiting || 0) + '.</div>';
+  $("learning").innerHTML = html;
 }
 // Draw the box (v1.6.0): the third answer. Drawing happens on
 // a STILL — for a live question the current live frame is
@@ -3240,6 +3286,143 @@ class PanelState:
             line("None noted.")
         return "\n".join(out) + "\n"
 
+    def learning_report(self) -> str:
+        """Plain-text learning report (v1.9.7).
+
+        The AI's feedback to Muse: a readout and download of
+        (1) whether the AI is actually detecting with its model
+        right now, and (2) how its learning is going — lessons
+        given, frames still waiting, and what it is getting
+        wrong. Kris hands this to Muse, and Muse uses it to help
+        the AI learn (more lessons of a kind, a retrain, a
+        threshold change). So it is built ONLY from what
+        status() already reports plus the feedback store
+        (ask_status + lessons_status) — counts, never invented
+        progress — and it says plainly that lessons are training
+        data for the NEXT model: they never change the running
+        detector, a new model has to be trained from them and
+        installed before the AI gets any better. No secret value
+        ever appears: no settings are printed at all, only the
+        model file path and its hash.
+        """
+        st = self.status()
+        out: list[str] = []
+
+        def line(text: str = "") -> None:
+            out.append(text)
+
+        def section(title: str) -> None:
+            line()
+            line(title)
+            line("-" * len(title))
+
+        line("Animal Detector — learning report")
+        line("Generated: "
+             + datetime.now().astimezone().isoformat())
+        update = st.get("update") or {}
+        line("Add-on version: " + str(
+            update.get("current")
+            or "unknown (no update check result)"))
+        line("Panel started: " + str(st.get("started_at") or "unknown"))
+
+        section("Detection")
+        ai = st.get("ai_status") or {}
+        line("Mode: " + str(st.get("mode") or "unknown")
+             + (" (AI model on)" if ai.get("ai_on")
+                else " (motion only)"))
+        model_path = str(ai.get("model_path") or "").strip()
+        if model_path:
+            line("Model file: " + model_path)
+            digest = _sha256_file(model_path)
+            line("Model SHA-256 on disk: "
+                 + (digest or "unavailable (cannot read the file)"))
+            line("Pinned model SHA-256: " + EXPECTED_SHA256)
+            if digest:
+                line("Model matches the pinned download: "
+                     + ("yes" if digest == EXPECTED_SHA256
+                        else "no — a different model is configured"))
+        else:
+            line("Model file: none configured (motion only)")
+            line("No AI model configured — detection is motion "
+                 "only, so nothing here is the AI recognising Spike.")
+        classes = ai.get("classes")
+        line("Classes: " + (", ".join(classes) if classes
+                             else "unavailable (labelmap cannot be read)"))
+        tracked = st.get("classes") or []
+        if not tracked:
+            line("No classes tracked.")
+        for cls in tracked:
+            present = cls.get("present")
+            state = ("seen" if present is True
+                     else "not seen" if present is False else "unknown")
+            conf = cls.get("confidence")
+            text = f"{cls.get('name')}: {state}"
+            if isinstance(conf, (int, float)):
+                text += f" (confidence {conf:.2f})"
+            if cls.get("last_seen"):
+                text += f", last seen {cls.get('last_seen')}"
+            line(text)
+        camera_ok = st.get("camera_ok")
+        line("Camera OK: " + ("yes" if camera_ok is True
+                              else "no" if camera_ok is False
+                              else "unknown"))
+        _fs = st.get("frame_source")
+        _fe = st.get("frame_entity")
+        line("Frame source: " + (f"{_fs} ({_fe})" if _fs else "none yet"))
+
+        section("Learning")
+        ask = self.ask_status()
+        lessons, total = self.lessons_status()
+        line(f"Lessons given: {total}")
+        line(f"Yes: {ask.get('yes', 0)}")
+        line(f"No: {ask.get('no', 0)}")
+        line(f"Boxed: {ask.get('boxed', 0)}")
+        line("Frames waiting for your answer: "
+             f"{ask.get('awaiting', 0)}")
+        nxt = ask.get("next")
+        if nxt:
+            line("Newest frame waiting: "
+                 + str(nxt.get("filename") or "")
+                 + (f" at {nxt.get('timestamp')}"
+                    if nxt.get("timestamp") else "")
+                 + (f" (confidence {nxt.get('confidence')})"
+                    if nxt.get("confidence") is not None else ""))
+        if not total:
+            line("No lessons yet — answers you give in the Teach "
+                 "the AI spot will show up here.")
+        else:
+            line("Newest lessons:")
+            for lesson in lessons[:10]:
+                text = ("  " + str(lesson.get("ts") or "unknown time")
+                        + ": " + str(lesson.get("verdict"))
+                        + " — " + str(lesson.get("stored_name")))
+                if lesson.get("source_frame"):
+                    text += (" (from "
+                             + str(lesson.get("source_frame")) + ")")
+                line(text)
+
+        section("What the AI is telling Muse")
+        no_lessons = [l for l in lessons
+                      if l.get("verdict") == "no"]
+        line("Times corrected (said Spike, was wrong): "
+             f"{ask.get('no', 0)}")
+        for lesson in no_lessons[:10]:
+            line("  " + str(lesson.get("ts") or "unknown time")
+                 + ": " + str(lesson.get("stored_name")))
+        line("Frames it is unsure about (waiting for your answer): "
+             f"{ask.get('awaiting', 0)}")
+        if not ask.get("boxed", 0):
+            line("No boxed lessons yet — a drawn box is the "
+                 "strongest training example the AI can get.")
+        line()
+        line("These lessons are training data for the next model. "
+             "They never change the running detector — a new model "
+             "has to be trained from them and installed before the "
+             "AI gets any better. Hand this report to Muse: it is "
+             "the AI's feedback on what it is getting wrong and "
+             "what it still needs to learn.")
+        return "\n".join(out) + "\n"
+
     def _resolved_zones(self) -> list:
         """The Zones drawer's zone list (Zones v2, v1.7.0):
         zones_json parsed when it holds a list, else the
@@ -3453,6 +3636,18 @@ def _make_handler(state: PanelState):
                 # "Copy full report" button, never posted anywhere.
                 self._send(200, state.full_report().encode("utf-8"),
                            "text/plain; charset=utf-8")
+            elif path == "/api/learning-report":
+                # Learning progress report (v1.9.7): the AI's
+                # feedback to Muse — plain text, downloaded by
+                # the panel's "Download learning report" link.
+                # Same Ingress-authenticated channel as
+                # /api/report; never posted anywhere.
+                self._send(200, state.learning_report().encode("utf-8"),
+                           "text/plain; charset=utf-8",
+                           extra_headers={
+                               "Content-Disposition":
+                                   "attachment; filename="
+                                   "\"animal-detector-learning-report.txt\""})
             elif path == "/frame.jpg":
                 data = state.frame()
                 if data is None:
