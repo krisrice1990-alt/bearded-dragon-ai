@@ -799,7 +799,7 @@ class TestPackaging1120(unittest.TestCase):
         with open(os.path.join(addon, "config.yaml"),
                   encoding="utf-8") as fh:
             cfg = yaml.safe_load(fh)
-        self.assertEqual(str(cfg["version"]), "1.12.0")
+        self.assertEqual(str(cfg["version"]), "1.12.1")
         self.assertEqual(set(cfg["options"]), set(cfg["schema"]))
         self.assertEqual(len(cfg["options"]), 41)
         self.assertIn("source_mode", cfg["options"])
@@ -807,6 +807,42 @@ class TestPackaging1120(unittest.TestCase):
         self.assertIn("direct_rtsp", str(cfg["schema"]["source_mode"]))
         self.assertIn("home_assistant_camera",
                       str(cfg["schema"]["source_mode"]))
+        self.assertIn("home_assistant_auto",
+                      str(cfg["schema"]["source_mode"]))
+
+    def test_yaml_schema_lists_match_code_choices(self):
+        # REGRESSION (v1.12.1): the shipped 1.12.0 config.yaml
+        # listed only two source modes while the code and the
+        # panel offered three — the Supervisor enforces the
+        # YAML schema on save, so picking auto in the panel
+        # passed the panel's own check and then got rejected
+        # by the Supervisor. The suite was green because every
+        # check used SOURCE_MODES and none read the YAML list.
+        # This test pins it: every list(...) schema entry in
+        # config.yaml must equal the code's choices exactly.
+        import yaml
+
+        from config import SOURCE_MODES
+        from selfconfig import FIELD_CHOICES
+
+        addon = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), ".."))
+        with open(os.path.join(addon, "config.yaml"),
+                  encoding="utf-8") as fh:
+            cfg = yaml.safe_load(fh)
+        schema = cfg["schema"]
+        for key, spec in schema.items():
+            spec = str(spec)
+            if not spec.startswith("list(") or not spec.endswith(")"):
+                continue
+            listed = spec[len("list("):-1].split("|")
+            kind = OPTION_KINDS[key]
+            self.assertIn(kind, FIELD_CHOICES, key)
+            self.assertEqual(listed, list(FIELD_CHOICES[kind]), key)
+        # And the headline case, directly against SOURCE_MODES:
+        self.assertEqual(
+            str(schema["source_mode"]),
+            "list(" + "|".join(SOURCE_MODES) + ")")
 
     def test_every_option_in_defaults(self):
         import yaml

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.12.1 (2026-10-25)
+
+- Fix: the shipped 1.12.0 config.yaml schema listed only two
+  source modes (`direct_rtsp|home_assistant_camera`) while
+  the code and the panel offered three — the Home Assistant
+  Supervisor enforces the schema on save, so picking
+  "Home Assistant camera (auto-detect)" in the panel passed
+  the panel's own check and then got rejected by the
+  Supervisor. The schema now lists all three modes
+  (`direct_rtsp|home_assistant_camera|home_assistant_auto`).
+  Nothing else changes — same source logic, same model, no
+  new option. Regression test added: every `list(...)`
+  schema entry in config.yaml must equal the code's choices
+  exactly (the suite was green while the shipped schema and
+  the code disagreed, because every check used SOURCE_MODES
+  and none read the YAML list).
+
 ## 1.12.0 (2026-10-25)
 
 - Explicit inference-source choice (outside review of 1.10.4
