@@ -17,5 +17,14 @@
 #  - ncnn      : the inference engine for this path (app/ncnn_detector.py).
 #  - paho-mqtt : identical pin to requirements.txt (pure-Python wheel,
 #                architecture-independent).
+#
+# NOTE (v1.12.8): the Kaggle CLI is deliberately NOT in this file.
+# One of its transitive dependencies (PyYAML) ships no armv7l wheel
+# and no pure-Python wheel, so pip on armv7 would have to build it
+# from source with a compiler this image does not carry, and the
+# whole image build would fail. armv7 therefore keeps reporting
+# "Kaggle CLI not found in this image" for Test login until a
+# different validation path exists for that architecture. The
+# amd64/aarch64 and legacy-CPU sets both carry kaggle==2.2.5.
 paho-mqtt==2.1.0
 ncnn==1.0.20261020

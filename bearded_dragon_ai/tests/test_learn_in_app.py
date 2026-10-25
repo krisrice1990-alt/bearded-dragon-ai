@@ -205,5 +205,29 @@ class TestTriggerMergeGate(unittest.TestCase):
             self.assertNotIn("kaggle_api_key", text)
 
 
+class TestKaggleCliPackaging(unittest.TestCase):
+    """v1.12.8: the Kaggle CLI must ship in the image sets that
+    can install it, so Test login stops reporting it missing.
+    armv7 deliberately omits it (PyYAML has no armv7l wheel) —
+    that omission is documented, not an accident, so it is
+    asserted too."""
+
+    def _read(self, name):
+        root = os.path.abspath(os.path.join(
+            os.path.dirname(__file__), ".."))
+        with open(os.path.join(root, name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_kaggle_pin_in_main_and_legacy_sets(self):
+        for name in ("requirements.txt",
+                     "requirements-legacy-cpu.txt"):
+            self.assertIn("kaggle==2.2.5", self._read(name), name)
+
+    def test_kaggle_absent_from_armv7_set(self):
+        text = self._read("requirements-armv7.txt")
+        pins = [line.split("#", 1)[0].strip() for line in text.splitlines()]
+        self.assertNotIn("kaggle==2.2.5", pins)
+
+
 if __name__ == "__main__":
     unittest.main()

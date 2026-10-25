@@ -22,7 +22,12 @@
 #                  numpy 1.x line the runtime was built against.
 #  - Pillow / paho-mqtt : identical pins to requirements.txt — neither
 #                  has any AVX2 dependency.
+#  - kaggle      : identical pin to requirements.txt (v1.12.8) — the
+#                  Kaggle CLI for the panel's Test login and future
+#                  Learn cycles. Pure-Python wheel, no AVX2
+#                  dependency, so the legacy-CPU path keeps it.
 paho-mqtt==2.1.0
 Pillow==11.1.0
 numpy==1.26.4
 onnxruntime==1.17.3
+kaggle==2.2.5

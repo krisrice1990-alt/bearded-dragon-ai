@@ -561,7 +561,11 @@ class TestPanelHaRedesign(PanelStateCase):
             "System", "Diagnostics",
             "Presence", "Today at a glance", "Events",
             "Behaviour history", "Feeding",
-            "Teach the AI", "Learning progress",
+            # v1.12.8: the Snapshots gallery also lives in the
+            # Teach tab (teachsnaps), right after Teach the AI,
+            # so snapshots can be taught on without going back
+            # to Live. The Live gallery stays where it was.
+            "Teach the AI", "Snapshots", "Learning progress",
             # In-app Kaggle login section, in the Teach tab
             # after Learning progress, before Zones.
             "Sign in to Kaggle", "Zones"])

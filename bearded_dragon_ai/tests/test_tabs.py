@@ -74,7 +74,7 @@ PANE_CONTENT = {
     "live": ["hero", "audio", "snaps", "system", "diagnostics"],
     "presence": ["cards", "today", "events", "behaviour", "feeding"],
     "teach": ["teachlive", "askspot", "teachlist", "lessons",
-              "teach", "learning"],
+              "teach", "teachsnaps", "learning"],
     "zones": ["zones"],
 }
 

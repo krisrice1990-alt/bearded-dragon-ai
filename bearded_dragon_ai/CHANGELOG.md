@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.12.8 (2026-10-25)
+
+Kaggle CLI inside the add-on image, so the panel's Test login
+can actually run instead of reporting "Kaggle CLI not found
+in this image" (the v1.12.6 gap: sign-in saved fine, but the
+test had no CLI to run).
+
+- `kaggle==2.2.5` added to requirements.txt and
+  requirements-legacy-cpu.txt (pure-Python wheel, Python
+  >= 3.11 — verified install + `kaggle datasets list` run).
+- Snapshots gallery in the Teach tab too (owner request):
+  the same motion snapshots as Live, with the same Teach
+  buttons, rendered into the Teach tab right after Teach
+  the AI — so a snapshot can be taught on without going
+  back to Live. The Live gallery stays where it was.
+- Deliberately NOT in requirements-armv7.txt: one transitive
+  dependency (PyYAML) ships no armv7l wheel and no
+  pure-Python wheel, so pip on armv7 would need a compiler
+  this image does not carry. armv7 keeps the CLI-not-found
+  message until a different validation path exists there.
+- Honest limit, unchanged from v1.12.6: the Test login check
+  is a dataset listing, which Kaggle serves even with a
+  credentials file present but unproven — it proves the CLI
+  can reach Kaggle, it does not strongly prove the key
+  itself. Paste the key exactly as it appears in
+  kaggle.json. The weekly trigger loop, cycle/approval
+  panel endpoints, and watchdog gap are still not in this
+  version.
 ## 1.12.7
 
 - Hero picture fixed: the hero ("Latest frame the detector saw")

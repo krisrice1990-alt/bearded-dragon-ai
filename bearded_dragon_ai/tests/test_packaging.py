@@ -67,6 +67,12 @@ KNOWN_WHEELS = {
         "manylinux wheels (cp312, x86_64 + aarch64); "
         "NO musllinux wheel — glibc base required"
     ),
+    ("kaggle", "2.2.5"): (
+        "pure-Python wheel (py3-none-any) — pip-verified: "
+        "installed in a Python 3.12 venv 2026-10-25 and "
+        "`kaggle --version` reports Kaggle CLI 2.2.5; "
+        "PyPI JSON confirms requires_python >= 3.11"
+    ),
 }
 # Packages with no wheel for musl at all: fatal on an Alpine base.
 NO_MUSL_WHEEL = {"onnxruntime"}

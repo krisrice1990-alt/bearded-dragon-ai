@@ -951,6 +951,10 @@ _PAGE_HTML = r"""
     <div id="teach"><span class="sub">…</span></div>
   </div>
 
+  <h2>Snapshots</h2>
+  <div class="snaps" id="teachsnaps"><span class="sub">None yet.</span></div>
+  <p class="sub">The same motion snapshots as the Live tab — tap Teach on any picture to teach on it right here, without going back to Live.</p>
+
   <h2>Learning progress</h2>
   <div class="panelbox">
     <div id="learning"><span class="sub">…</span></div>
@@ -1526,12 +1530,20 @@ function render(s){
   const key = s.snapshots.join(",");
   if (key !== lastSnaps){
     lastSnaps = key;
-    $("snaps").innerHTML = s.snapshots.length ? s.snapshots.map(n =>
+    // v1.12.8: the same gallery renders in the Teach tab too
+    // (teachsnaps), so snapshots can be taught on without
+    // going back to Live. One HTML string feeds both
+    // containers; the Teach-button binding below is
+    // document-wide, so it picks up both galleries' buttons.
+    const snapsHtml = s.snapshots.length ? s.snapshots.map(n =>
       '<div class="snap"><img src="snapshots/' + encodeURIComponent(n) + '" alt="">' +
       '<div class="cap">' + esc(snapCaption(n)) + '</div>' +
       '<button type="button" class="teachbtn" data-snapteach="' +
       esc(n) + '">Teach</button></div>').join("")
       : '<span class="sub">None yet.</span>';
+    $("snaps").innerHTML = snapsHtml;
+    const teachSnaps = $("teachsnaps");
+    if (teachSnaps) teachSnaps.innerHTML = snapsHtml;
     // Teach from ANY snapshot (v1.9.0): every snapshot's Teach
     // button focuses the same ask on that snapshot — the
     // lesson files as a copy, the snapshot stays.
