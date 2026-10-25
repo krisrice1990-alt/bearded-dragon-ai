@@ -223,10 +223,117 @@ class TestKaggleCliPackaging(unittest.TestCase):
                      "requirements-legacy-cpu.txt"):
             self.assertIn("kaggle==2.2.5", self._read(name), name)
 
-    def test_kaggle_absent_from_armv7_set(self):
+    def test_kaggle_in_armv7_set_with_pyyaml_pin(self):
+        # v1.12.9, correcting v1.12.8: the CLI is no longer
+        # omitted from armv7 — PyYAML builds pure-Python from
+        # its sdist without a compiler, so the armv7 build
+        # does not fail on it. PyYAML is pinned to guard
+        # against a future build-backend change.
         text = self._read("requirements-armv7.txt")
         pins = [line.split("#", 1)[0].strip() for line in text.splitlines()]
-        self.assertNotIn("kaggle==2.2.5", pins)
+        self.assertIn("kaggle==2.2.5", pins)
+        self.assertIn("PyYAML==6.0.3", pins)
+
+
+class TestDailyTrigger(unittest.TestCase):
+    """v1.12.9: the worker's daily trigger check — enabled +
+    signed in only, at most once a day, fire only on thresholds,
+    and firing only records 'triggered' (nothing trains,
+    uploads, or installs from this check)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.fb = make_feedback(self._tmp.name, days=2, boxed_per_day=2,
+                                no_per_day=0, yes=0)
+        self.state_path = os.path.join(self._tmp.name, "learn", "state.json")
+        self.config = {
+            "learn_enabled": True,
+            "learn_kaggle_username": "krisrice420",
+            "learn_kaggle_api_key": KEY,
+            "learn_trigger_min_new": 2,
+            "learn_trigger_min_boxed": 1,
+            "learn_trigger_min_days": 1,
+            "learn_time_cap_days": 90,
+        }
+
+    def test_fires_and_records_triggered_once_per_day(self):
+        from datetime import date
+        today = date(2026, 10, 25)
+        out = learn.daily_trigger_check(self.config, self.fb,
+                                        self.state_path, today=today)
+        self.assertTrue(out["checked"])
+        self.assertTrue(out["fire"])
+        self.assertEqual(out["new_lessons"], 4)
+        self.assertEqual(out["new_boxed"], 4)
+        state = learn.load_state(self.state_path)
+        self.assertEqual(state["status"], "triggered")
+        self.assertEqual(state["last_trigger_check"], "2026-10-25")
+        self.assertEqual(state["trigger"]["new_lessons"], 4)
+        again = learn.daily_trigger_check(self.config, self.fb,
+                                          self.state_path, today=today)
+        self.assertFalse(again["checked"])
+        self.assertEqual(again["reason"], "already checked today")
+
+    def test_off_or_unsigned_in_never_checks(self):
+        from datetime import date
+        today = date(2026, 10, 25)
+        off = dict(self.config, learn_enabled=False)
+        self.assertEqual(
+            learn.daily_trigger_check(off, self.fb, self.state_path,
+                                      today=today)["checked"], False)
+        unsigned = dict(self.config, learn_kaggle_api_key="")
+        self.assertEqual(
+            learn.daily_trigger_check(unsigned, self.fb, self.state_path,
+                                      today=today)["checked"], False)
+        self.assertFalse(os.path.isfile(self.state_path))
+
+    def test_below_threshold_checks_but_does_not_fire(self):
+        from datetime import date
+        today = date(2026, 10, 25)
+        strict = dict(self.config, learn_trigger_min_new=100)
+        out = learn.daily_trigger_check(strict, self.fb, self.state_path,
+                                        today=today)
+        self.assertTrue(out["checked"])
+        self.assertFalse(out["fire"])
+        self.assertEqual(learn.load_state(self.state_path)["status"], "off")
+
+
+class TestStatusProbeFallback(unittest.TestCase):
+    """v1.12.9 armv7: when the CLI binary is missing, Test
+    login falls back to the stdlib status probe — 401 means
+    the key was rejected, any other code means accepted.
+    Injected probe only; no network in tests."""
+
+    def _missing_runner(self, cmd, env):
+        raise FileNotFoundError("no kaggle binary")
+
+    def test_probe_401_rejects_key(self):
+        ok, msg = learn.test_connection(
+            "krisrice420", KEY, runner=self._missing_runner,
+            api_probe=lambda u, k: 401)
+        self.assertFalse(ok)
+        self.assertIn("rejected", msg)
+        self.assertNotIn(KEY, msg)
+
+    def test_probe_non_401_accepts(self):
+        ok, msg = learn.test_connection(
+            "krisrice420", KEY, runner=self._missing_runner,
+            api_probe=lambda u, k: 404)
+        self.assertTrue(ok)
+        self.assertIn("krisrice420", msg)
+        self.assertNotIn(KEY, msg)
+
+    def test_probe_failure_is_connection_failure(self):
+        def boom(u, k):
+            raise ConnectionError("network down")
+
+        ok, msg = learn.test_connection(
+            "krisrice420", KEY, runner=self._missing_runner,
+            api_probe=boom)
+        self.assertFalse(ok)
+        self.assertIn("Could not reach Kaggle", msg)
+        self.assertNotIn(KEY, msg)
 
 
 if __name__ == "__main__":

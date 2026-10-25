@@ -6,7 +6,7 @@ description: >-
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
   any switching. Local only, no cloud, no subscriptions.
-version: "1.12.9"
+version: "1.12.10"
 slug: bearded_dragon_ai
 init: false
 arch:
@@ -19,6 +19,15 @@ hassio_api: true
 homeassistant_api: true
 ingress: true
 ingress_port: 8099
+# Watchdog (audit H1, v1.12.9): Supervisor probes this URL
+# against the CONTAINER IP + container port (not a host port,
+# so no host port mapping is needed — the panel already listens
+# on 0.0.0.0:8099). Any response below 300 counts as healthy.
+# Two conditions: this URL defined AND the owner switches
+# Watchdog on, on the add-on's Info page. Requires the panel
+# on (the default): with panel_enabled=false nothing listens
+# on 8099 and the probe would fail permanently.
+watchdog: "http://[HOST]:[PORT:8099]/health"
 # VA-API hardware decode (v1.11.0, old hardware): the add-on
 # probes for /dev/dri/renderD128 and uses it for ffmpeg decode
 # when it is there, falling back to CPU decode on its own when

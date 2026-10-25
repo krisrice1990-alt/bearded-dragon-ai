@@ -1,5 +1,90 @@
 # Changelog
 
+## 1.12.10 (2026-10-25) — Learn on its own (rebased onto 1.12.9)
+
+The full Learn cycle is in this version — trigger, package,
+train, gate, approve/rollback — built on top of 1.12.9 (the
+other guy's live-stream fix), after he pushed 1.12.9 first.
+No real Kaggle run has proven the cycle yet, so the first
+cycle still has to be supervised with manual approval.
+
+- Worker daily trigger check (`learn.daily_trigger_check`,
+  called from the worker loop, never from detection): runs
+  only when learning is enabled AND signed in (username +
+  key in the worker's own config — the panel never holds the
+  real key, so it cannot run this check), at most once per
+  calendar day. On fire it only records "triggered" + the
+  trigger counts in the learn state; the panel shows it.
+- Teach tab cycle buttons (all form-token guarded):
+  Prepare package (stages a local train/valid/test +
+  data.yaml package from filed lessons via the existing
+  merge rules — boxed + no only, yes goes to the re-box
+  queue, unanswered/uncertain never counts — and advances
+  the watermark), Approve new model (installs a trained
+  candidate via SHA-verified new versioned file + Settings
+  writer restart; refuses with no candidate), Reject
+  candidate (installs nothing), Roll back model (restores
+  the previous model via the Settings writer path).
+- Watchdog (audit H1): config.yaml now defines
+  `watchdog: "http://[HOST]:[PORT:8099]/health"` and the
+  panel serves bare `GET /health` → `ok` (no state, no auth,
+  nothing to leak). Supervisor probes the container IP +
+  container port, so no host ports mapping is needed — but
+  two conditions the owner must know: the Watchdog toggle
+  on the add-on's Info page must be switched on (defining
+  the URL alone does not turn it on), and the panel must
+  stay on (with panel_enabled=false nothing listens on
+  8099 and the probe would fail permanently). One limit
+  stays: if a restart itself is refused, the add-on keeps
+  running on old settings — watchdog only recovers a
+  container that actually went down.
+- Train cycle (the middle of Learn, built but NOT yet
+  proven on a real Kaggle run — the first supervised cycle
+  is still required before any auto-promote): a new
+  `app/kaggle_cycle.py` orchestrator + `app/kaggle_train.py`
+  script kernel + `app/evaluate.py` ONNX evaluator. The
+  cycle syncs ONE cumulative private dataset (download
+  current, overlay new lessons without overwriting a stem,
+  re-validate, version — and it polls until the new version
+  is live before pushing, because kernel metadata has no
+  version field), pushes a script kernel (GPU, fresh slug
+  per cycle, max 2 attempts — attempt 2 is a full retrain),
+  polls to COMPLETE, downloads exactly best.onnx +
+  run_summary.json, and verifies SHA, 32 MB cap, and the
+  staged data.yaml hash before the gate. The gate compares
+  kernel ONNX numbers against the running ONNX numbers on
+  the SAME packaged test split (same spec, same threshold,
+  same stems — both sides apply the same 200-image
+  subsample cap), via the existing promotion gate: PASS or
+  NEEDS_HUMAN_REVIEW lands in "awaiting approval" for the
+  panel Approve button; REFUSE installs nothing. A "Start
+  retrain" button in the Teach tab triggers the worker's
+  background cycle (the panel never holds the real key, so
+  it cannot run the cycle itself). If no private dataset
+  exists yet, the cycle fails cleanly telling the owner to
+  seed it from the PC route first — it never trains on
+  lessons alone.
+- Honest limits, still open: no real Kaggle GPU run has
+  proven this cycle end to end (kernel mount timing, GPU
+  quota, and evaluator agreement on real model outputs are
+  all unverified until the first supervised run); the
+  armv7 image build itself has not been run here either
+  (the sdist pure-PyYAML build is proven by build logic,
+  not by an armv7 build) — that build test is owed before
+  the armv7 CLI is described as proven.
+- armv7 (v1.12.9, correcting v1.12.8): kaggle==2.2.5 +
+  PyYAML==6.0.3 pinned in requirements-armv7.txt — pip
+  falls back to the PyYAML sdist and builds it pure-Python
+  with no compiler, so the armv7 build does not fail on it.
+  And Test login no longer dead-ends on a missing CLI: it
+  falls back to a stdlib Kaggle status probe (a GET on a
+  slug that cannot exist, Basic auth) where 401 means the
+  key was rejected and any other code means accepted —
+  a stronger check than the CLI list, which passes with a
+  fake key. Caveat, stated in code: the valid-key half is
+  inference from dummy-key 401s, not an observation with a
+  real key — confirm once with a real key in the panel.
+
 ## 1.12.9
 
 - Live stream fixed at the source: the live video now streams

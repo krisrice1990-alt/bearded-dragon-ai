@@ -994,6 +994,14 @@ _PAGE_HTML = r"""
     <p id="learn-login-status"><span class="sub">Not signed in to Kaggle.</span></p>
     <p class="sub" id="learn-status-text">Learning is off.</p>
     <p class="sub">Test login checks the username and key you typed — it trains nothing and uploads nothing, and it saves nothing. Sign in saves them, then the app restarts to apply it, like a Settings save.</p>
+    <div class="reportrow">
+      <button type="button" id="learn-prepare" class="savebtn">Prepare package</button>
+      <button type="button" id="learn-start" class="savebtn">Start retrain</button>
+      <button type="button" id="learn-approve" class="savebtn">Approve new model</button>
+      <button type="button" id="learn-reject" class="savebtn outline">Reject candidate</button>
+      <button type="button" id="learn-rollback" class="savebtn outline">Roll back model</button>
+    </div>
+    <p class="sub">Prepare package stages a local training package from the lessons you have taught — it uploads nothing. Approve installs a trained candidate (it refuses until training from the panel exists). Roll back restores the previous model.</p>
     <p class="sub" id="learnmsg"></p>
   </div>
   </section>
@@ -3272,11 +3280,27 @@ async function loadLearn(){
       statusEl.innerHTML = '<span class="sub">Not signed in to Kaggle.</span>';
     }
     if (textEl){
-      textEl.textContent = s.enabled
-        ? "Learning is on — lessons package at threshold, Kaggle trains, and you approve each new model here."
-        : (s.token_set
-           ? "Signed in, but learning is off — turn it on separately. Signing in alone starts no training."
-           : "Learning is off.");
+      // Cycle states (v1.12.9) outrank the generic on/off line:
+      // the owner needs to see where a cycle stands at a glance.
+      const cycleText = {
+        triggered: "New lessons reached the retrain threshold — tap Prepare package to stage them.",
+        prepared: "Package staged from your lessons — training from the panel is still being built, so nothing has been uploaded or trained yet.",
+        training: "A retrain cycle is training on Kaggle's GPU — detection keeps running.",
+        awaiting_approval: "A new model finished training and passed the gate — tap Approve new model to install it, or Reject candidate to keep the running model.",
+        promoted: "A new model was promoted after approval — tap Roll back model if it behaves worse.",
+        refused: "The last candidate was rejected — the running model stays.",
+        failed: "The last cycle failed — check the status and try again.",
+        rolled_back: "Rolled back to the previous model.",
+      };
+      if (s.status && cycleText[s.status]){
+        textEl.textContent = cycleText[s.status];
+      } else {
+        textEl.textContent = s.enabled
+          ? "Learning is on — lessons package at threshold, Kaggle trains, and you approve each new model here."
+          : (s.token_set
+             ? "Signed in, but learning is off — turn it on separately. Signing in alone starts no training."
+             : "Learning is off.");
+      }
     }
   } catch (e) { /* panel still loading: leave the placeholder */ }
 }
@@ -3311,6 +3335,35 @@ if (learnLogoutBtn) learnLogoutBtn.addEventListener("click", async () => {
   const out = await learnPost("api/learn/logout", new URLSearchParams(), $("learnmsg"));
   if (out.ok) setTimeout(loadLearn, 3000);
 });
+// Learn cycle controls (v1.12.9): Prepare stages a local
+// package (no restart, no Kaggle call); Approve/Roll back
+// change the model via the Settings writer path (restart,
+// like a Settings save); Reject installs nothing.
+const learnPrepareBtn = $("learn-prepare");
+if (learnPrepareBtn) learnPrepareBtn.addEventListener("click", async () => {
+  await learnPost("api/learn/prepare", new URLSearchParams(), $("learnmsg"));
+  loadLearn();
+});
+const learnApproveBtn = $("learn-approve");
+if (learnApproveBtn) learnApproveBtn.addEventListener("click", async () => {
+  const out = await learnPost("api/learn/approve", new URLSearchParams(), $("learnmsg"));
+  if (out.ok) setTimeout(loadLearn, 3000); else loadLearn();
+});
+const learnStartBtn = $("learn-start");
+if (learnStartBtn) learnStartBtn.addEventListener("click", async () => {
+  await learnPost("api/learn/start", new URLSearchParams(), $("learnmsg"));
+  loadLearn();
+});
+const learnRejectBtn = $("learn-reject");
+if (learnRejectBtn) learnRejectBtn.addEventListener("click", async () => {
+  await learnPost("api/learn/reject", new URLSearchParams(), $("learnmsg"));
+  loadLearn();
+});
+const learnRollbackBtn = $("learn-rollback");
+if (learnRollbackBtn) learnRollbackBtn.addEventListener("click", async () => {
+  const out = await learnPost("api/learn/rollback", new URLSearchParams(), $("learnmsg"));
+  if (out.ok) setTimeout(loadLearn, 3000); else loadLearn();
+});
 loadLearn();
 setInterval(tick, 3000);
 </script>
@@ -3331,7 +3384,7 @@ class PanelState:
                  crash_log_dir: str = "", activity_summary=None,
                  tracker=None, diagnostics_provider=None,
                  test_connection=None, learn_state_path: str = "",
-                 learn_test_runner=None):
+                 learn_test_runner=None, learn_cycle_starter=None):
         # "What to look for" chooser (v1.5.3): the folder the panel
         # scans, display-only, for model files the owner can pick
         # as model_path (main.py passes /share/animal_detector).
@@ -3373,6 +3426,7 @@ class PanelState:
         self._learn_state_path = (learn_state_path
                                   or learn.DEFAULT_STATE_PATH)
         self._learn_test_runner = learn_test_runner
+        self._learn_cycle_starter = learn_cycle_starter
         self._diagnostics_last: dict | None = None
         # Frame-source history (v1.10.0, rebased v1.10.4):
         # every frame-source change the worker records,
@@ -3767,7 +3821,8 @@ class PanelState:
             status = "signed_out"
         elif enabled:
             status = (state.get("status") if state.get("status")
-                      in ("training", "awaiting_approval", "promoted",
+                      in ("triggered", "prepared", "training",
+                          "awaiting_approval", "promoted",
                           "refused", "failed", "rolled_back")
                       else "signed_in_ready")
         else:
@@ -3829,6 +3884,135 @@ class PanelState:
                       "The app is restarting to apply it, "
                       "like a Settings save.")
 
+    # -- Learn cycle controls (v1.12.9) -------------------------
+    # Token-guarded like sign-in, but these do NOT go through
+    # on_save (no restart) except approve/rollback, which change
+    # model_path/model_sha256 via the Settings writer path
+    # (deferred restart, like a Settings save). The panel
+    # never holds the real Kaggle key (masked "set"), so no
+    # cycle step here can call Kaggle — prepare only stages
+    # a local package from filed lessons; training execution
+    # (dataset upload + kernels push) is the next piece and
+    # approve refuses cleanly until a trained candidate exists.
+    def learn_prepare(self) -> tuple[bool, str]:
+        state = learn.load_state(self._learn_state_path)
+        _base, package_dir, watermark_path = learn.learn_paths(
+            self._learn_state_path)
+        try:
+            report = learn.merge_lessons(
+                self.feedback_root, package_dir,
+                watermark_path=watermark_path)
+        except FileNotFoundError:
+            return False, ("No lessons filed yet — teach the AI "
+                           "first (boxed answers are the training "
+                           "signal).")
+        except Exception as exc:  # noqa: BLE001 - surfaced, no key
+            return False, f"Package failed: {exc}"
+        with self._lock:
+            state["status"] = "prepared"
+            state["package"] = {
+                "merged": len(report["merged"]),
+                "skipped": len(report["skipped"]),
+                "rebox_queue": len(report["rebox_queue"]),
+                "days": report["days"],
+                "split_days": report["split_days"],
+                "out_dir": package_dir,
+            }
+            learn.save_state(self._learn_state_path, state)
+        return True, (
+            f"Package ready: {len(report['merged'])} lessons over "
+            f"{len(report['days'])} days "
+            f"({len(report['rebox_queue'])} waiting to be re-boxed). "
+            "Training from the panel is still being built — "
+            "nothing has been uploaded or trained yet.")
+
+    def learn_approve(self) -> tuple[bool, str]:
+        state = learn.load_state(self._learn_state_path)
+        cand = state.get("candidate") or {}
+        if not (cand.get("path") and cand.get("sha256")
+                and cand.get("run_name")):
+            return False, ("No trained candidate yet — training "
+                           "execution is still being built; "
+                           "nothing installed.")
+        if self._on_save is None:
+            return False, "Approve cannot save from this page."
+        try:
+            installed = learn.install_candidate(
+                cand["path"], cand["sha256"],
+                self._model_dir, cand["run_name"])
+        except (ValueError, OSError) as exc:
+            return False, f"Install refused: {exc}"
+        ok, message = self._on_save({
+            "model_path": installed["model_path"],
+            "model_sha256": installed["model_sha256"]})
+        if not ok:
+            return False, message
+        with self._lock:
+            # Previous model = whatever was running BEFORE this
+            # install (captured before the settings are overwritten).
+            prev_model = {
+                "model_path": str(self._settings.get("model_path") or ""),
+                "model_sha256": str(
+                    self._settings.get("model_sha256") or ""),
+            }
+            self._settings["model_path"] = installed["model_path"]
+            self._settings["model_sha256"] = installed["model_sha256"]
+            state["previous_model"] = prev_model
+            state["status"] = "promoted"
+            state["candidate"] = None
+            learn.save_state(self._learn_state_path, state)
+        return True, ("New model promoted. The app is restarting "
+                      "to apply it, like a Settings save.")
+
+    def learn_reject(self) -> tuple[bool, str]:
+        state = learn.load_state(self._learn_state_path)
+        with self._lock:
+            state["candidate"] = None
+            state["gate_report"] = None
+            state["status"] = "refused"
+            learn.save_state(self._learn_state_path, state)
+        return True, ("Candidate rejected — nothing installed, "
+                      "the running model stays.")
+
+    def learn_rollback(self) -> tuple[bool, str]:
+        state = learn.load_state(self._learn_state_path)
+        prev = learn.rollback_options(state)
+        if prev is None:
+            return False, ("Nothing to roll back to — no previous "
+                           "model was kept.")
+        if self._on_save is None:
+            return False, "Roll back cannot save from this page."
+        current = {
+            "model_path": str(self._settings.get("model_path") or ""),
+            "model_sha256": str(self._settings.get("model_sha256") or ""),
+        }
+        ok, message = self._on_save(prev)
+        if not ok:
+            return False, message
+        with self._lock:
+            self._settings["model_path"] = prev["model_path"]
+            self._settings["model_sha256"] = prev["model_sha256"]
+            state["previous_model"] = current
+            state["status"] = "rolled_back"
+            learn.save_state(self._learn_state_path, state)
+        return True, ("Rolled back to the previous model. The app "
+                      "is restarting to apply it, like a Settings "
+                      "save.")
+
+    def learn_start_cycle(self) -> tuple[bool, str]:
+        """Trigger a retrain cycle via the worker's starter.
+        Returns at once — the cycle runs in the worker's
+        background thread for as long as Kaggle takes, and
+        its result lands in learn state (and the Learn
+        section) when it finishes. Without a starter (panel
+        without a worker), it refuses instead of pretending
+        to start anything."""
+        starter = self._learn_cycle_starter
+        if starter is None:
+            return False, ("Retrain cannot start from this panel — "
+                           "no worker is attached.")
+        return starter()
+
     def add_event(self, kind: str, cls: str, at: str,
                   snapshot: str | None = None) -> None:
         with self._lock:
@@ -3882,6 +4066,14 @@ class PanelState:
         """v1.10.0: callable returning Worker.test_camera_connection()."""
         with self._lock:
             self._test_connection = fn
+
+    def set_learn_cycle_starter(self, fn) -> None:
+        """v1.12.9: callable starting a retrain cycle in the
+        worker (Worker.start_learn_cycle). The panel itself
+        never holds the real Kaggle key, so it cannot run a
+        cycle — it only triggers the worker's starter."""
+        with self._lock:
+            self._learn_cycle_starter = fn
 
     def run_diagnostics(self) -> dict:
         """Run all checks via the provider; caches the last run."""
@@ -5292,6 +5484,17 @@ def _make_handler(state: PanelState):
             elif path == "/api/status":
                 self._send(200, json.dumps(state.status()).encode("utf-8"),
                            "application/json")
+            elif path == "/health":
+                # Watchdog probe (audit H1, v1.12.9): Supervisor
+                # hits this against the container IP + port
+                # (see config.yaml watchdog). Deliberately a
+                # bare "ok" — no state, no lock, no auth, no
+                # settings, nothing that could leak or flap.
+                # Liveness only: it means "process and panel
+                # thread alive", NOT "camera healthy" — a camera
+                # outage is a handled state and must never
+                # trigger a watchdog restart.
+                self._send(200, b"ok", "text/plain; charset=utf-8")
             elif path == "/api/learn/status":
                 # Kaggle login status: Ingress-authenticated read,
                 # username + token_set only — the key never leaves
@@ -5685,6 +5888,55 @@ def _make_handler(state: PanelState):
                 if form is None or not self._token_ok(form):
                     return
                 ok, message = state.learn_logout()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/prepare":
+                # Learn cycle: stage a local package from filed
+                # lessons. Token-guarded, no restart, no Kaggle
+                # call, no key (the panel never holds one).
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_prepare()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/approve":
+                # Learn cycle: install a trained candidate.
+                # Refuses cleanly until a candidate exists
+                # (training execution is the next piece).
+                # Saves model_path/model_sha256 via on_save
+                # (deferred restart, like a Settings save).
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_approve()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/reject":
+                # Learn cycle: reject a candidate, install nothing.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_reject()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/rollback":
+                # Learn cycle: restore the previous model via
+                # on_save (deferred restart, like a Settings save).
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_rollback()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/start":
+                # Learn cycle: trigger the worker's background
+                # cycle. Token-guarded; returns at once, the
+                # cycle itself runs in the worker thread.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_start_cycle()
                 self._send_json(200 if ok else 400,
                                 {"ok": ok, "message": message})
             else:

@@ -285,6 +285,13 @@ class TestPanelHttp(PanelStateCase):
         self.assertIn("events", payload)
         self.assertEqual(payload["classes"][0]["name"], "bearded_dragon")
 
+    def test_health_returns_bare_ok(self):
+        # Watchdog probe (audit H1, v1.12.9): unauthenticated,
+        # bare "ok" — no state, no settings, nothing to leak.
+        code, body = self.fetch("/health")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, b"ok")
+
     def test_frame_404_then_200_exact_bytes(self):
         code, _ = self.fetch("/frame.jpg")
         self.assertEqual(code, 404)
@@ -3793,6 +3800,27 @@ class TestPanelTokenRotation(PanelStateCase):
         self.assertEqual(len(self.download_calls), 1)
         self.assertTrue(os.path.exists(
             os.path.join(self.model_dir, "bearded_dragon.onnx")))
+
+
+class TestWatchdogConfig(unittest.TestCase):
+    """Watchdog (audit H1, v1.12.9): config.yaml must define a
+    watchdog URL whose container port matches ingress_port —
+    Supervisor probes the container IP + container port, so
+    no host ports mapping is needed, and the panel must stay
+    on (it is what listens on that port)."""
+
+    def test_watchdog_url_port_matches_ingress_port(self):
+        import yaml
+        with open(os.path.join(
+                os.path.dirname(__file__), "..", "config.yaml"),
+                encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+        self.assertTrue(doc["ingress"])
+        self.assertEqual(doc["ingress_port"], 8099)
+        watchdog = str(doc.get("watchdog") or "")
+        self.assertIn("[HOST]", watchdog)
+        self.assertIn("[PORT:8099]", watchdog)
+        self.assertTrue(watchdog.endswith("/health"))
 
 
 if __name__ == "__main__":

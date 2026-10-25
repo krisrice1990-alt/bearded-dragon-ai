@@ -84,6 +84,8 @@ from detector import cpu_features, make_detector, model_provenance  # noqa: E402
 from diagnostics import AlertDedup, in_quiet_hours, run_checks  # noqa: E402
 from handling import HandlingCorrelator  # noqa: E402
 from tracker import SpikeTracker  # noqa: E402
+import learn  # noqa: E402
+import kaggle_cycle  # noqa: E402
 from ha_api import CameraUnavailable, HAError, HomeAssistantAPI  # noqa: E402
 from hastream import HaCameraStream  # noqa: E402
 from rtsp_source import RtspSource, rtsp_host  # noqa: E402
@@ -1487,6 +1489,52 @@ class Worker:
                 publish(cls, snapshot)
                 self._activity_published[cls] = signature
 
+    def _learn_trigger_check(self) -> None:
+        """Daily Learn trigger check (v1.12.9): at most one
+        check per day, delegated to learn.daily_trigger_check
+        (enabled + signed in + thresholds). A firing check
+        only records "triggered" in the learn state — nothing
+        trains, uploads, or installs from the worker loop.
+        Any failure here is logged and never breaks detection.
+        """
+        try:
+            learn.daily_trigger_check(
+                self.config,
+                str(self.config.get(
+                    "feedback_root", "/share/animal_detector/feedback")),
+                learn.DEFAULT_STATE_PATH)
+        except Exception:
+            log.exception("learn trigger check failed")
+
+    def start_learn_cycle(self) -> tuple[bool, str]:
+        """Start a retrain cycle in a background thread (the
+        panel only triggers it — the panel never holds the
+        real Kaggle key, so it cannot run the cycle itself).
+        Detection keeps running; the cycle's own thread does
+        the Kaggle work and records its result in learn state.
+        A cycle already running refuses a second start."""
+        state = learn.load_state(learn.DEFAULT_STATE_PATH)
+        if state.get("cycle_running"):
+            return False, "A retrain cycle is already running."
+        import threading
+        thread = threading.Thread(target=self._run_learn_cycle,
+                                  daemon=True)
+        thread.start()
+        return True, ("Retrain cycle started — it trains on "
+                      "Kaggle's GPU and asks for your approval "
+                      "before installing anything. Detection "
+                      "keeps running meanwhile.")
+
+    def _run_learn_cycle(self) -> None:
+        try:
+            kaggle_cycle.run_train_cycle(
+                self.config,
+                str(self.config.get(
+                    "feedback_root", "/share/animal_detector/feedback")),
+                learn.DEFAULT_STATE_PATH)
+        except Exception:
+            log.exception("learn cycle failed")
+
     def run_forever(self) -> None:
         interval = int(self.config.get("scan_interval", 10))
         log.info(
@@ -1501,6 +1549,7 @@ class Worker:
                 self.run_once()
             except Exception:  # keep the worker alive across surprises
                 log.exception("poll cycle failed")
+            self._learn_trigger_check()
             elapsed = time.time() - started
             # Back off while the RTSP stream keeps failing (v1.9.5):
             # the wait grows with consecutive failures instead
@@ -1727,6 +1776,7 @@ def main() -> int:
                 panel.attach_tracker(tracker)
             panel.set_diagnostics_provider(worker.run_diagnostics)
             panel.set_test_connection(worker.test_camera_connection)
+            panel.set_learn_cycle_starter(worker.start_learn_cycle)
         panel_server = None
         if panel is not None:
             panel_server = PanelServer(

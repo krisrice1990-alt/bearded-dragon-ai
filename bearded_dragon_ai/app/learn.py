@@ -89,7 +89,8 @@ DEFAULT_TRIGGER = {
     "min_days_since_last": 7,
 }
 STATUSES = (
-    "off", "signed_out", "signed_in_ready", "counting", "training",
+    "off", "signed_out", "signed_in_ready", "counting", "triggered",
+    "prepared", "training",
     "awaiting_approval", "promoted", "refused", "failed", "rolled_back",
 )
 LEARN_WARNING = (
@@ -115,6 +116,8 @@ def default_state() -> dict:
         "token_set": False, "trigger": {}, "last_cycle": None,
         "candidate": None, "previous_model": None,
         "gate_report": None, "last_error": None,
+        "package": None, "last_trigger_check": None,
+        "cycle": None, "cycle_running": False,
     }
 
 
@@ -148,7 +151,8 @@ def public_state(state: dict) -> dict:
     out = {k: state.get(k) for k in (
         "status", "enabled", "username", "token_set", "trigger",
         "last_cycle", "candidate", "previous_model", "gate_report",
-        "last_error")}
+        "last_error", "package", "last_trigger_check",
+        "cycle", "cycle_running")}
     # Candidate / previous hold paths + SHAs only; assert no key text.
     return out
 
@@ -221,13 +225,49 @@ def kaggle_token_dir(username: str, key: str):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def test_connection(username: str, key: str, runner=None) -> tuple[bool, str]:
+def _kaggle_status_probe(username: str, key: str, timeout: int = 15) -> int:
+    """Stdlib Kaggle validity probe (armv7 fallback, v1.12.9).
+
+    GET /api/v1/datasets/status/ on a slug that cannot exist,
+    HTTP Basic auth (username:API key). The endpoint is
+    auth-gated BEFORE any dataset logic runs: with no auth
+    and with dummy auth it returns 401 even for a real public
+    dataset — so 401 means the credentials were rejected, and
+    any non-401 (404 for the nonexistent slug) means they
+    were accepted. It is a GET: it creates, uploads, and
+    revokes nothing. Returns the HTTP status code.
+    Honest caveat: the valid-key -> non-401 half is inference
+    from that gate-before-existence evidence (dummy keys
+    only, by design — no real key was ever used to probe),
+    not an observation with a valid key. Confirm once with a
+    real key in the panel before calling this 'proven'."""
+    import base64
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(
+        "https://www.kaggle.com/api/v1/datasets/status/"
+        "kaggle-api-validity-probe/no-such-dataset")
+    token = base64.b64encode(f"{username}:{key}".encode()).decode()
+    req.add_header("Authorization", f"Basic {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code)
+
+
+def test_connection(username: str, key: str, runner=None,
+                    api_probe=None) -> tuple[bool, str]:
     """Validate Kaggle credentials WITHOUT training or uploading.
 
     Runs `kaggle datasets list --user <username>` (a read-only
     listing of the user's own datasets). With an injected runner
     (tests), no real Kaggle call is made. The returned message
     is scrubbed and never contains the key.
+    When the CLI binary is missing (armv7), fall back to the
+    stdlib status probe above — which, unlike the list check,
+    actually distinguishes a bad key (401) from a good one.
+    ``api_probe`` is injectable so tests never touch the network.
     """
     if not username or not key:
         return False, "Kaggle username and API key are both required."
@@ -241,7 +281,21 @@ def test_connection(username: str, key: str, runner=None) -> tuple[bool, str]:
             proc = runner(
                 ["kaggle", "datasets", "list", "--user", username], env)
     except FileNotFoundError:
-        return False, "Kaggle CLI not found in this image."
+        # No CLI in this image (armv7): fall back to the stdlib
+        # status probe, which proves more than the list check
+        # ever did (the list endpoint returns 200 even with a
+        # fake key). A probe failure is a connection failure,
+        # never a claim about the key.
+        probe = api_probe or _kaggle_status_probe
+        try:
+            code = probe(username, key)
+        except Exception as exc:  # noqa: BLE001 - surface, scrubbed
+            return False, scrub(
+                f"Could not reach Kaggle to validate: {exc}", key)
+        if code == 401:
+            return False, ("Kaggle rejected the username/API key — "
+                           "check them and try again.")
+        return True, f"Logged in as {username}."
     except Exception as exc:  # noqa: BLE001 - surface as a test failure
         return False, scrub(f"Connection test failed: {exc}", key)
     out = scrub((getattr(proc, "stdout", "") or "") +
@@ -259,6 +313,69 @@ def _parse_day(ts: str) -> str | None:
         return datetime.fromisoformat(str(ts)).date().isoformat()
     except (ValueError, TypeError):
         return None
+
+
+def learn_paths(state_path: str) -> tuple[str, str, str]:
+    """(state dir, package dir, watermark path) for a state file.
+
+    Panel and worker share these paths so a package prepared
+    in the panel is the package a later cycle step finds.
+    No secret ever lives under these paths (the key stays in
+    Supervisor options only)."""
+    base = os.path.dirname(os.path.abspath(state_path))
+    return base, os.path.join(base, "package"), os.path.join(base, "watermark.json")
+
+
+def _int_or(value, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def daily_trigger_check(config: dict, feedback_root: str,
+                        state_path: str, today: date | None = None) -> dict:
+    """One daily Learn trigger check (worker calls this, at most
+    once a day — the worker loop itself runs every scan cycle).
+
+    Guards, in order: learning must be enabled AND signed in
+    (username + key in the worker's own config — the panel
+    never holds the real key, so it cannot run this check);
+    then at most one check per calendar day. On fire, the
+    state becomes "triggered" with the trigger counts — the
+    panel's Prepare step is what stages a package next.
+    Nothing trains, uploads, or installs here. Returns
+    {"checked": bool, ...trigger result or reason}."""
+    today = today or date.today()
+    state = load_state(state_path)
+    if not bool(config.get("learn_enabled")):
+        return {"checked": False, "reason": "learning off"}
+    if not (str(config.get("learn_kaggle_username") or "").strip()
+            and str(config.get("learn_kaggle_api_key") or "").strip()):
+        return {"checked": False, "reason": "not signed in"}
+    if state.get("last_trigger_check") == today.isoformat():
+        return {"checked": False, "reason": "already checked today"}
+    thresholds = {
+        "min_new": _int_or(config.get("learn_trigger_min_new"),
+                           DEFAULT_TRIGGER["min_new"]),
+        "min_boxed": _int_or(config.get("learn_trigger_min_boxed"),
+                             DEFAULT_TRIGGER["min_boxed"]),
+        "min_days": _int_or(config.get("learn_trigger_min_days"),
+                            DEFAULT_TRIGGER["min_days"]),
+        "time_cap_days": _int_or(config.get("learn_time_cap_days"),
+                                 DEFAULT_TRIGGER["time_cap_days"]),
+        "min_usable_on_cap": DEFAULT_TRIGGER["min_usable_on_cap"],
+        "min_days_since_last": DEFAULT_TRIGGER["min_days_since_last"],
+    }
+    _base, _package_dir, watermark_path = learn_paths(state_path)
+    result = check_trigger(feedback_root, watermark_path, state,
+                           thresholds=thresholds, today=today)
+    state["last_trigger_check"] = today.isoformat()
+    if result.get("fire"):
+        state["status"] = "triggered"
+        state["trigger"] = result
+    save_state(state_path, state)
+    return dict({"checked": True}, **result)
 
 
 def check_trigger(feedback_root: str, watermark_path: str | None,

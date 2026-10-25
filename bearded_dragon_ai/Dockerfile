@@ -61,11 +61,17 @@ RUN apt-get update \
 #   conservative choice for old CPUs.
 # - Everything else (AVX2 x86_64, aarch64): requirements.txt.
 #
-# The Kaggle CLI (kaggle==2.2.5) rides in requirements.txt and
-# requirements-legacy-cpu.txt only (v1.12.8): it is a pure-Python
-# wheel there, but one transitive dependency (PyYAML) has no
-# armv7l wheel, so the armv7 set deliberately omits it rather
-# than breaking the armv7 image build (see requirements-armv7.txt).
+# The Kaggle CLI (kaggle==2.2.5) rides in all three sets
+# (v1.12.9): it is a pure-Python wheel, and its one
+# transitive dependency without an armv7l wheel (PyYAML)
+# builds pure-Python from its sdist when libyaml headers are
+# absent — which is exactly this image (no compiler, no
+# -dev packages) — so the armv7 build does not fail on it.
+# PyYAML is pinned in requirements-armv7.txt to guard
+# against a future release changing its build backend.
+# (v1.12.8 wrongly omitted the CLI from armv7 on the
+# assumption that the sdist build would fail; corrected
+# v1.12.9, with a real armv7 image-build test still owed.)
 #
 # If the cpuinfo check itself fails, the build falls back to the legacy
 # set — the safe direction, since that stack also runs fine on modern
