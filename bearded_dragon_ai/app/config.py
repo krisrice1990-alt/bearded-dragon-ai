@@ -32,12 +32,13 @@ LOG_LEVELS = ("debug", "info", "warning", "error")
 #: = the Home Assistant camera chain (one held-open MJPEG
 #: stream, then camera_proxy snapshots). CPU inference is
 #: the engine in both modes; VA-API decode stays as it is.
-#: Inference-source modes (v1.12.0): the owner picks one in
-#: Settings (Camera & scanning). "home_assistant_auto" is its
-#: own mode (review's source table) — auto-detect is a mode
-#: the user picks, not a fallback when the entity is blank.
-SOURCE_MODES = ("direct_rtsp", "home_assistant_camera",
-                "home_assistant_auto")
+#: Inference-source modes (v1.12.2): the owner picks one in
+#: Settings (Camera & scanning) and finds the camera
+#: themselves — there is no auto-detect. "home_assistant_auto"
+#: was removed in v1.12.2 (see validate_config/load_config):
+#: a stored auto config waits with a plain message, it is
+#: never silently resolved or switched.
+SOURCE_MODES = ("direct_rtsp", "home_assistant_camera")
 
 
 class ConfigError(Exception):
@@ -45,17 +46,12 @@ class ConfigError(Exception):
 
 
 DEFAULTS = {
-    # Camera (v1.12.0): "" means NO camera configured —
-    # detection waits until one is typed or "auto" is
-    # chosen (see below). "auto" is the explicit opt-in
-    # to auto-detect (app/camera_resolve.py): exactly one
-    # HA camera is selected and recorded; several cameras
-    # require the owner to pick one in the panel first.
-    # Blank is NOT auto any more — the review's rule: HA
-    # auto is its own explicit opt-in mode, never a blank
-    # entity, and never silently substituted for RTSP.
-    # load_config() derives the boolean "camera_auto" flag
-    # from this ("auto" only).
+    # Camera (v1.12.2): "" means NO camera configured —
+    # detection waits until the owner types the entity id.
+    # There is no auto-detect any more: the word "auto" is
+    # rejected (see validate_config), and a stored "auto"
+    # is cleared at load (see load_config) — it was the old
+    # auto opt-in and means nothing now.
     "camera_entity": "",
     # Inference source (v1.12.0): which feed detection
     # (and the panel live view) reads from. The user picks
@@ -133,6 +129,10 @@ DEFAULTS = {
     "retention_days_observations": 14,
     "retention_days_summaries": 365,
     "retention_days_snapshots": 7,
+    # AI model menu (v1.12.3): v1 is the default AND the
+    # fallback — a v3 that cannot run never leaves detection
+    # without a model when v1 is there.
+    "model_version": "v1",
     "model_path": "",
     "model_sha256": "",
     "labelmap_path": "",
@@ -390,6 +390,29 @@ def load_config(path: str = OPTIONS_PATH) -> dict:
         if value is not None:
             cfg[key] = value
 
+    # Stale auto residue (v1.12.2 removed auto-detect): the
+    # word "auto" as the entity was the old opt-in — clear
+    # it, never honour it. In RTSP mode the entity is
+    # ignored anyway; in camera mode blank means "no camera
+    # configured" and detection waits.
+    if str(cfg.get("camera_entity", "")).strip().lower() == "auto":
+        cfg["camera_entity"] = ""
+    if str(cfg.get("source_mode", "")).strip().lower() \
+            == "home_assistant_auto":
+        # A STORED auto config must NOT fail to start — the
+        # add-on has to stay up so the panel can say plainly
+        # that auto-detect was removed and the owner can pick
+        # the camera. Validate everything ELSE against a
+        # placeholder mode, then hand the worker the waiting
+        # config (mode kept, so it can name it; no camera —
+        # an auto config never carries an entity).
+        cfg["camera_entity"] = ""
+        probe = dict(cfg)
+        probe["source_mode"] = "direct_rtsp"
+        validated = validate_config(probe)
+        validated["source_mode"] = "home_assistant_auto"
+        return validated
+
     return validate_config(cfg)
 
 
@@ -408,51 +431,47 @@ def validate_config(cfg: dict) -> dict:
     # keys are dropped here, never honoured.
     for _stale in ("camera_source", "frigate_url", "frigate_camera"):
         cfg.pop(_stale, None)
-    # Inference source (v1.12.0): an explicit choice, no
+    # Inference source (v1.12.2): an explicit choice, no
     # silent default beyond direct_rtsp (the healthy feed).
     # The mode decides what camera_entity means, so it is
-    # validated FIRST.
+    # validated FIRST. Auto-detect was removed in v1.12.2:
+    # a NEW config may not select it (a STORED auto config
+    # is grandfathered by load_config below — it waits with
+    # this same plain message instead of failing to start).
+    from camera_resolve import AUTO_REMOVED_MESSAGE
     mode = str(cfg.get("source_mode", "direct_rtsp")).strip().lower()
+    if mode == "home_assistant_auto":
+        raise ConfigError(AUTO_REMOVED_MESSAGE)
     if mode not in SOURCE_MODES:
         raise ConfigError(
-            "source_mode must be 'direct_rtsp', "
-            "'home_assistant_camera' or 'home_assistant_auto', "
+            "source_mode must be 'direct_rtsp' or "
+            "'home_assistant_camera', "
             f"got {mode!r}")
     cfg["source_mode"] = mode
     entity = str(cfg["camera_entity"]).strip()
     if entity.lower() == "auto":
-        # The word "auto" only auto-detects in auto mode.
-        # In home_assistant_camera mode it is a contradiction
-        # (that mode watches one exact entity); in RTSP mode
-        # it is a leftover the mode ignores.
-        if mode == "home_assistant_camera":
-            raise ConfigError(
-                'camera_entity "auto" needs source_mode '
-                '"home_assistant_auto" — this mode watches one '
-                'exact camera, so type its entity id instead')
-        cfg["camera_entity"] = "auto"
-        cfg["camera_auto"] = (mode == "home_assistant_auto")
-    elif entity == "":
+        # The word "auto" was the old auto-detect opt-in; it
+        # means nothing now, in any mode.
+        raise ConfigError(AUTO_REMOVED_MESSAGE)
+    if entity == "":
+        # Blank means "no camera configured" — detection
+        # waits and the panel says so.
         cfg["camera_entity"] = ""
-        # Blank in auto mode still auto-detects — the MODE is
-        # the opt-in, not the entity text. Blank in the other
-        # modes means "no camera configured".
-        cfg["camera_auto"] = (mode == "home_assistant_auto")
     elif not entity.startswith("camera."):
         raise ConfigError(
             f'camera_entity must be a Home Assistant camera entity id '
-            f'like "camera.terrarium" (or "auto" in '
-            f'home_assistant_auto mode), got {entity!r}'
+            f'like "camera.terrarium", got {entity!r}'
         )
     else:
-        if mode == "home_assistant_auto":
-            raise ConfigError(
-                "source_mode home_assistant_auto detects the camera "
-                "automatically — clear camera_entity, or switch to "
-                "home_assistant_camera to watch "
-                f"{entity} specifically")
         cfg["camera_entity"] = entity
-        cfg["camera_auto"] = False
+
+    # AI model menu (v1.12.3): v1 or v3, nothing else.
+    model_version = str(cfg.get("model_version", "v1") or "v1").strip().lower()
+    if model_version not in ("v1", "v3"):
+        raise ConfigError(
+            f"model_version must be 'v1' or 'v3', got "
+            f"{model_version!r}")
+    cfg["model_version"] = model_version
 
     cfg["basking_zone"] = _validate_zone("basking_zone", cfg["basking_zone"])
     cfg["hide_zone"] = _validate_zone("hide_zone", cfg["hide_zone"])

@@ -19,7 +19,7 @@ original read-only rule for exactly one write path, fenced in:
 - Nothing here can reach Home Assistant state or services: no
   /core/api calls, no service calls, no other add-on. Detection-
   only toward the home is untouched.
-- The option set is OPTION_KINDS below — the same 41 options the
+- The option set is OPTION_KINDS below — the same 42 options the
   Supervisor schema (config.yaml) declares. Internal app tuning
   keys are never written.
 - Credentials (mqtt_password, live_stream_url): the form's
@@ -106,6 +106,7 @@ OPTION_KINDS = {
     "retention_days_observations": "int",
     "retention_days_summaries": "int",
     "retention_days_snapshots": "int",
+    "model_version": "model_version",
     "model_path": "str",
     "model_sha256": "str",
     "labelmap_path": "str",
@@ -126,11 +127,13 @@ OPTION_KINDS = {
 
 
 #: Dropdown choices for the kinds that render as a <select>
-#: in the panel (app/webui.py fieldHtmlFor): log_level, and
-#: source_mode (v1.12.0: the explicit inference-source choice).
+#: in the panel (app/webui.py fieldHtmlFor): log_level,
+#: source_mode (v1.12.0: the explicit inference-source choice),
+#: and model_version (v1.12.3: the v1/v3 AI model menu).
 FIELD_CHOICES = {
     "log_level": list(LOG_LEVELS),
     "source_mode": list(SOURCE_MODES),
+    "model_version": ["v1", "v3"],
 }
 
 

@@ -74,7 +74,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from activity import ActivityTracker  # noqa: E402
 from camera_resolve import (  # noqa: E402
-    CameraChoiceRequired,
+    AUTO_REMOVED_MESSAGE,
+    NO_CAMERA_MESSAGE,
     CameraResolveError,
     resolve_camera_entity,
 )
@@ -240,25 +241,22 @@ class Worker:
         # a fake source/stream here.
         self.source_mode = str(config.get(
             "source_mode", "direct_rtsp") or "direct_rtsp")
-        self._camera_choice_required = bool(
-            config.get("camera_choice_required", False))
-        self._camera_candidates: list[str] = list(
-            config.get("camera_candidates") or [])
-        self._camera_choice_reason: str | None = (
-            config.get("camera_choice_reason") or None)
         self.rtsp_source = None
         self.ha_stream = None
-        if self.source_mode in ("home_assistant_camera",
-                                "home_assistant_auto"):
+        if self.source_mode == "home_assistant_auto":
+            # Stale auto config (v1.12.3 removed auto-detect):
+            # WAIT, never silently pick or switch. No source
+            # is built; _fetch_frame raises the plain removal
+            # message and the panel says so (camera_status).
+            pass
+        elif self.source_mode == "home_assistant_camera":
             if ha_stream is _AUTO_HA_STREAM:
                 # Production path (main() omits ha_stream): build
                 # the shared HA stream for the configured entity.
                 # An explicitly passed None means "no stream —
                 # snapshots only" (tests, and any caller that
                 # wants the snapshot path without a stream).
-                if str(config.get("camera_entity", "")).strip() \
-                        and str(config.get("camera_entity")).strip() \
-                        != "auto":
+                if str(config.get("camera_entity", "")).strip():
                     # The shared HA stream for detection + the
                     # panel live view (one session, held while it
                     # delivers frames). Construction never opens
@@ -369,16 +367,14 @@ class Worker:
 
         RTSP: host only, NEVER the full URL (it holds
         credentials). HA: the entity id, or "no camera chosen
-        yet" while the owner still has to pick one — in auto
-        mode the label says the camera is auto-detected.
+        yet" while the owner still has to type one. A stale
+        auto config names the removal, never a camera.
         """
-        if self.source_mode in ("home_assistant_camera",
-                                "home_assistant_auto"):
+        if self.source_mode == "home_assistant_auto":
+            return "Auto-detect was removed — pick the camera yourself"
+        if self.source_mode == "home_assistant_camera":
             if self.entity:
                 return f"Home Assistant camera {self.entity}"
-            if self.source_mode == "home_assistant_auto":
-                return ("Home Assistant camera (auto-detect — "
-                        "no camera chosen yet)")
             return "Home Assistant camera (no camera chosen yet)"
         host = rtsp_host(str(self.config.get("live_stream_url", "")))
         if host:
@@ -391,17 +387,17 @@ class Worker:
         RTSP: "Connecting to RTSP stream" (no frame yet),
         "Connected — receiving frames", "RTSP stream unavailable
         — retrying". HA: the same three states with "Home
-        Assistant camera" in place of the stream — plus
-        "Waiting for a camera choice" while no camera has been
-        chosen yet. Computed from the health fields (_had_frame,
-        _consec_failures, _last_camera_error), never from a guess.
+        Assistant camera" in place of the stream. A stale auto
+        config reports the removal message itself. Computed
+        from the health fields (_had_frame, _consec_failures,
+        _last_camera_error), never from a guess.
         """
-        if self.source_mode in ("home_assistant_camera",
-                                "home_assistant_auto") \
+        if self.source_mode == "home_assistant_auto":
+            return AUTO_REMOVED_MESSAGE
+        if self.source_mode == "home_assistant_camera" \
                 and not self.entity:
-            return "Waiting for a camera choice"
-        if self.source_mode in ("home_assistant_camera",
-                                "home_assistant_auto"):
+            return NO_CAMERA_MESSAGE
+        if self.source_mode == "home_assistant_camera":
             connecting = "Connecting to Home Assistant camera"
             unavailable = ("Home Assistant camera unavailable "
                            "— retrying")
@@ -443,9 +439,6 @@ class Worker:
             # read these, never a guess.
             "source_mode": self.source_mode,
             "source_label": self.source_label(),
-            "camera_choice_required": self._camera_choice_required,
-            "camera_candidates": list(self._camera_candidates),
-            "camera_choice_reason": self._camera_choice_reason,
             # Model provenance (v1.12.0): engine, real provider,
             # SHA + verification, label map, classes.
             "model_provenance": (
@@ -502,8 +495,7 @@ class Worker:
         adoption, no source switch — the worker only reports.
         Returns {"ok": bool, "detail": str, "cameras": [...]}.
         """
-        if self.source_mode in ("home_assistant_camera",
-                                "home_assistant_auto"):
+        if self.source_mode == "home_assistant_camera":
             return self._test_ha_camera_connection()
         source = self.rtsp_source
         if source is None:
@@ -530,11 +522,10 @@ class Worker:
         """One snapshot test for the HA camera (see above)."""
         if not self.entity:
             return {"ok": False,
-                    "detail": "No camera chosen yet — pick one in "
-                              "the panel (Camera choice) or type its "
-                              "entity id in Settings (Camera & "
-                              "scanning) first.",
-                    "cameras": list(self._camera_candidates)}
+                    "detail": "No camera entity configured — type "
+                              "the camera entity id in Settings "
+                              "(Camera & scanning) first.",
+                    "cameras": []}
         fetch_snapshot = getattr(self.ha, "fetch_snapshot", None)
         if fetch_snapshot is None:
             return {"ok": False,
@@ -610,7 +601,6 @@ class Worker:
             # (app/diagnostics.py) names as the active source.
             "source_mode": self.source_mode,
             "source_label": self.source_label(),
-            "camera_choice_required": self._camera_choice_required,
             # Model provenance (v1.12.0): engine, real provider,
             # SHA + verification, label map, classes — recorded
             # at load by app/detector.py, never guessed.
@@ -687,10 +677,9 @@ class Worker:
         streaming is what saturates the camera's 2-stream
         limit);
         (2) camera_proxy snapshots — the configured entity
-        only on a 5xx (the camera is full; the other cameras
-        would hit the same full camera), the other cameras
-        Home Assistant knows about only when the configured
-        one is missing (404). No retry into saturation.
+        ONLY, on any failure (v1.12.3: no auto-detect, no
+        trying other cameras — the owner typed this one).
+        No retry into saturation.
         Returns (jpeg_bytes, "stream"|"snapshot", entity_id).
         Raises HAError when every path failed — the message
         names what was tried, so the panel can say so instead
@@ -699,17 +688,10 @@ class Worker:
         Assistant" (v1.12.0).
         """
         if not self.entity:
-            if self._camera_choice_required and self._camera_candidates:
-                raise HAError(
-                    "no camera chosen yet — more than one camera "
-                    "was found in Home Assistant ("
-                    + ", ".join(self._camera_candidates)
-                    + "). Pick one in the panel (Camera choice); "
-                    "detection is waiting")
             raise HAError(
                 "no camera entity configured — type the camera "
-                "entity id in Settings (Camera & scanning), or "
-                "set it to 'auto'; detection is waiting")
+                "entity id in Settings (Camera & scanning); "
+                "detection is waiting")
         stream = self.ha_stream
         if stream is not None:
             if not self._detection_stream_held:
@@ -763,39 +745,15 @@ class Worker:
             raise HAError(
                 "Home Assistant camera fetch is not available "
                 "in this run — no snapshot path to fall back to")
-        # v1.10.3: a 5xx means the camera is saturated, so only
-        # the configured entity is tried — the other cameras
-        # would hit the same full camera with more sessions.
-        # Only a 404 (that entity is gone) earns a try of the
-        # other cameras Home Assistant knows about.
+        # v1.12.3: only the configured entity is ever tried —
+        # the owner typed this one; no other camera is tried
+        # on any failure (no discovery, no fallback).
         try:
             jpeg = fetch_snapshot(self.entity)
         except CameraUnavailable as exc:
-            last_error: Exception | None = exc
-            try:
-                others = [c for c in
-                          (self.ha.list_camera_entities() or [])
-                          if c != self.entity]
-            except Exception:
-                others = []
-            for entity in sorted(others):
-                try:
-                    jpeg = fetch_snapshot(entity)
-                except CameraUnavailable as exc2:
-                    last_error = exc2
-                    continue
-                except HAError:
-                    # Another camera failing any other way is
-                    # saturation again, not a missing entity.
-                    raise
-                self._last_frame_source = "snapshot"
-                return jpeg, "snapshot", entity
             raise HAError(
                 "camera not found in Home Assistant: "
-                + (f"{self.entity} (and {len(others)} other "
-                   f"camera(s))" if others else self.entity)
-                + " could not serve a frame"
-                + (f": {last_error}" if last_error is not None else ""))
+                f"{self.entity} could not serve a frame: {exc}")
         self._last_frame_source = "snapshot"
         return jpeg, "snapshot", self.entity
 
@@ -816,8 +774,11 @@ class Worker:
         only caller and the worker loop is sequential, so
         frame requests can never overlap.
         """
-        if self.source_mode in ("home_assistant_camera",
-                                "home_assistant_auto"):
+        if self.source_mode == "home_assistant_auto":
+            # Stale auto config: wait with the plain message —
+            # never silently pick a camera or switch source.
+            raise HAError(AUTO_REMOVED_MESSAGE)
+        if self.source_mode == "home_assistant_camera":
             jpeg, source, entity = self._fetch_frame_from_ha()
             self._had_frame = True
             self._last_frame_at = datetime.now().astimezone().isoformat()
@@ -1613,40 +1574,37 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     ha = HomeAssistantAPI()
-    # Inference source (v1.12.0): the camera is resolved ONLY
-    # in the two Home Assistant modes. In direct_rtsp mode (the
+    # Inference source (v1.12.3): the camera is resolved ONLY
+    # in home_assistant_camera mode — and resolving there
+    # means taking the typed entity id exactly as given,
+    # nothing is looked up. In direct_rtsp mode (the
     # default) no Home Assistant lookup happens at all — the
     # HA entities are gone on the reviewer's box, so asking
     # would wrongly fail startup; the RTSP feed is the source
-    # and camera_entity is ignored. In home_assistant_camera
-    # mode a blank entity is not auto (it means "no camera
-    # configured"); in home_assistant_auto mode the cameras
-    # are looked up, several raise CameraChoiceRequired (the
-    # owner must pick one in the panel — never silently the
-    # first), and no cameras (or an HA lookup failure) leaves
-    # detection WAITING with the panel saying why, instead of
-    # exiting: the panel is how the owner fixes it.
+    # and camera_entity is ignored. A stale
+    # home_assistant_auto config is NOT resolved here at all:
+    # the Worker waits with the plain removal message (never
+    # silently switched), and the panel is how the owner
+    # fixes it. A blank entity in camera mode leaves
+    # detection WAITING with the panel saying why, instead
+    # of exiting.
     if str(config.get("source_mode", "direct_rtsp")) \
-            in ("home_assistant_camera", "home_assistant_auto"):
+            == "home_assistant_camera":
         try:
             config["camera_entity"] = resolve_camera_entity(config, ha)
-            config["camera_choice_required"] = False
-            config["camera_candidates"] = []
-            config["camera_choice_reason"] = None
-        except CameraChoiceRequired as exc:
-            config["camera_entity"] = ""
-            config["camera_choice_required"] = True
-            config["camera_candidates"] = list(exc.cameras)
-            config["camera_choice_reason"] = (
-                "more than one camera found")
-            log.warning("camera selection: %s", exc)
         except CameraResolveError as exc:
             config["camera_entity"] = ""
-            config["camera_choice_required"] = bool(
-                "no camera" in str(exc).lower())
-            config["camera_candidates"] = []
-            config["camera_choice_reason"] = str(exc)
             log.error("camera selection: %s", exc)
+    # AI model menu (v1.12.3): resolve which model file
+    # this run uses BEFORE the detector is built — v3 when it
+    # is downloaded and its fingerprint matches, else v1 with
+    # the reason recorded on the config (the detector's
+    # provenance carries it, and the panel says so).
+    from detector import resolve_model_selection
+    resolve_model_selection(config, "/share/animal_detector")
+    reason = (config.get("_model_fallback_reason") or "").strip()
+    if reason:
+        log.warning("model selection: %s", reason)
     try:
         report_previous_crashes(config, ha)
         detector, mode = make_detector(config)
@@ -1721,14 +1679,6 @@ def main() -> int:
                 # when either is absent.
                 crash_log_dir=str(config.get(
                     "crash_log_dir", "/share/animal_detector/logs")),
-                # Camera choice (v1.12.0): when HA auto-detect
-                # found several cameras, the panel shows these
-                # candidates and the owner must pick one — the
-                # choice is then saved as camera_entity.
-                camera_candidates=list(
-                    config.get("camera_candidates") or []),
-                camera_choice_reason=config.get(
-                    "camera_choice_reason"),
                 activity_summary=(
                     (lambda: [tracker.today_snapshot(c)
                               for c in classes])
@@ -1760,15 +1710,6 @@ def main() -> int:
             live_source = getattr(worker, "ha_stream", None)
         if panel is not None and live_source is not None:
             panel.attach_live(live_source)
-        # Camera choice (v1.12.0): the worker's pending
-        # candidates reach the panel even when the panel was
-        # built before the worker (main builds the panel
-        # first), so status() shows them from the first tick.
-        if panel is not None and getattr(
-                worker, "_camera_choice_required", False):
-            panel.set_camera_candidates(
-                list(getattr(worker, "_camera_candidates", [])),
-                reason=getattr(worker, "_camera_choice_reason", None))
         # v1.10.0: the panel's diagnostics / test-connection /
         # history plumbing — the worker owns the facts, the panel
         # only displays them. Tracker attachment is what makes

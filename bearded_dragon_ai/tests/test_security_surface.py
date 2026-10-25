@@ -231,13 +231,18 @@ class TestNoListeningSurface(unittest.TestCase):
         self.assertIn("def get_state", src)
         self.assertIn("def list_camera_entities", src)
         self.assertIn("def notify", src)
-        # The gate: the HA chain is reached only in the two HA
-        # modes (home_assistant_camera / home_assistant_auto).
+        # The gate: the HA chain is reached only in the one HA
+        # mode (home_assistant_camera) — auto-detect is gone,
+        # so no dispatch ever lists the auto mode alongside it.
         main_path = os.path.join(APP, "main.py")
         with open(main_path, encoding="utf-8") as fh:
             main_src = fh.read()
         self.assertIn(
-            'self.source_mode in ("home_assistant_camera",', main_src)
+            'if self.source_mode == "home_assistant_camera":',
+            main_src)
+        self.assertNotIn(
+            '("home_assistant_camera", "home_assistant_auto")',
+            main_src)
         self.assertIn("def _fetch_frame_from_ha", main_src)
         self.assertIn('ALLOWED_SERVICE_DOMAINS = ("notify",)', src)
 
@@ -276,10 +281,12 @@ class TestPanelWriteSurface(unittest.TestCase):
 
     def test_model_download_is_one_pinned_verified_file(self):
         # The download is a constant, not a capability: one URL
-        # on the project's own GitHub release, one filename,
-        # one pinned fingerprint the bytes must match, and the
-        # profile's labelmap. No other address appears in the
-        # module, and the panel module itself holds no URL.
+        # per model version on the project's own GitHub releases
+        # (v1.12.3: v1 + v3, each its own versioned asset —
+        # v3 is NEVER written over v1.0.0), one filename and one
+        # pinned fingerprint per version the bytes must match,
+        # and the profile's labelmap. No other address appears
+        # in the module, and the panel module itself holds no URL.
         dl_path = os.path.join(APP, "model_download.py")
         self.assertTrue(os.path.isfile(dl_path))
         with open(dl_path, encoding="utf-8") as fh:
@@ -288,11 +295,16 @@ class TestPanelWriteSurface(unittest.TestCase):
             "https://github.com/krisrice1990-alt/bearded-dragon-ai",
             src)
         self.assertIn("/releases/download/v1.0.0/bearded_dragon.onnx", src)
-        self.assertEqual(src.count("https://"), 2)  # doc + constant
+        self.assertIn("/releases/download/v3.0.0/bearded_dragon_v3.onnx", src)
+        self.assertEqual(src.count("https://"), 4)  # doc (2) + constants (2)
         self.assertIn(
             "147e7f864300d8eeced0cbfcb59450ff3d0eb35ccc2298433688"
             "e58700d71d6d", src)
+        self.assertIn(
+            "e5ec4b0b2652ab82167b928d25de29d7468f63a90ee3a04c04f65"
+            "a241f0b2aab", src)
         self.assertIn("bearded_dragon.onnx", src)
+        self.assertIn("bearded_dragon_v3.onnx", src)
         self.assertIn("0 bearded_dragon", src)
         self.assertIn("1 heating_lamp", src)
         self.assertNotIn("https://", self.panel_src)

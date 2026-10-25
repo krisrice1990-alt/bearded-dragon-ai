@@ -14,13 +14,13 @@ between sources and no silent fallback either way:
   configured entity is reported plainly as "camera not found
   in Home Assistant"; a 5xx tries only the configured entity;
   a stale-but-held stream takes NO snapshot.
-- HA auto-selection: "auto" camera_entity (the explicit
-  opt-in — a blank entity means no camera configured, never
-  an auto-detect) with MORE THAN ONE HA camera does NOT
-  silently pick the first sorted id — the panel must show
-  the candidates and the owner must pick one, which is then
-  persisted as camera_entity. Exactly one camera is
-  selected and recorded; none means detection waits.
+- No auto-detect anywhere (v1.12.3): the owner finds the
+  camera themselves — the RTSP URL for Direct RTSP, the
+  exact entity id for Home Assistant camera. Nothing is
+  looked up, no candidate list is built, no other camera
+  is ever tried. A config still set to the removed
+  home_assistant_auto mode waits with a plain message —
+  it is never silently resolved or switched.
 
 GPU inference is NOT built (see the GPU research report:
 no workable path on the R7 240) — CPU inference stays the
@@ -42,9 +42,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
 import main as worker_main  # noqa: E402
 from camera_resolve import (  # noqa: E402
-    CameraChoiceRequired,
+    AUTO_REMOVED_MESSAGE,
+    NO_CAMERA_MESSAGE,
     CameraResolveError,
-    confirm_camera_entity,
     resolve_camera_entity,
 )
 from config import ConfigError, DEFAULTS, load_config, validate_config  # noqa: E402
@@ -343,62 +343,44 @@ class TestSourceModeConfig(unittest.TestCase):
     def test_source_mode_in_defaults_and_options(self):
         self.assertIn("source_mode", DEFAULTS)
         self.assertIn("source_mode", OPTION_KINDS)
-        self.assertEqual(len(OPTION_KINDS), 41)
+        self.assertEqual(len(OPTION_KINDS), 42)
         fields = settings_fields()
-        self.assertEqual(len(fields), 41)
+        self.assertEqual(len(fields), 42)
         by_key = {f["key"]: f for f in fields}
         self.assertEqual(by_key["source_mode"]["kind"], "source_mode")
         self.assertEqual(by_key["source_mode"]["choices"],
-                         ["direct_rtsp", "home_assistant_camera",
-                          "home_assistant_auto"])
+                         ["direct_rtsp", "home_assistant_camera"])
 
 
-# -- resolver: multi-camera confirmation ----------------------------
+# -- resolver: no auto-detect, stale auto waits ---------------------
 
-class TestCameraChoiceRequired(unittest.TestCase):
-    def test_several_cameras_raise_instead_of_picking_first(self):
-        ha = FakeHA(cameras=["camera.attic", "camera.barn"])
-        with self.assertRaises(CameraChoiceRequired) as ctx:
-            resolve_camera_entity({"source_mode": "home_assistant_auto",
-                                 "camera_entity": "auto"}, ha)
-        self.assertEqual(ctx.exception.cameras,
-                         ["camera.attic", "camera.barn"])
-        # And it is still a CameraResolveError, so old
-        # callers that only catch the base class still stop.
-        self.assertIsInstance(ctx.exception, CameraResolveError)
-
-    def test_one_camera_selected_and_recorded(self):
-        ha = FakeHA(cameras=["camera.terrarium"])
-        result = resolve_camera_entity({"source_mode": "home_assistant_auto",
-                                 "camera_entity": "auto"}, ha)
-        self.assertEqual(result, "camera.terrarium")
-
-    def test_no_cameras_stops_with_message(self):
-        ha = FakeHA(cameras=[])
+class TestStaleAutoWaits(unittest.TestCase):
+    def test_auto_mode_raises_the_plain_message(self):
+        # A config still set to the removed auto mode is
+        # never silently resolved or switched — the resolver
+        # raises the plain removal message. ha is None: any
+        # lookup would crash, so passing proves none happens.
         with self.assertRaises(CameraResolveError) as ctx:
             resolve_camera_entity({"source_mode": "home_assistant_auto",
-                                 "camera_entity": "auto"}, ha)
-        self.assertIn("no camera found", str(ctx.exception).lower())
+                                 "camera_entity": ""}, None)
+        self.assertEqual(str(ctx.exception), AUTO_REMOVED_MESSAGE)
+
+    def test_auto_word_raises_the_plain_message(self):
+        with self.assertRaises(CameraResolveError) as ctx:
+            resolve_camera_entity(
+                {"source_mode": "home_assistant_camera",
+                 "camera_entity": "auto"}, None)
+        self.assertEqual(str(ctx.exception), AUTO_REMOVED_MESSAGE)
 
     def test_explicit_entity_wins_without_lookup(self):
-        ha = FakeHA(cameras=["camera.attic", "camera.barn"])
         result = resolve_camera_entity(
-            {"camera_entity": "camera.barn"}, ha)
+            {"camera_entity": "camera.barn"}, None)
         self.assertEqual(result, "camera.barn")
 
-    def test_confirm_accepts_a_listed_camera(self):
-        self.assertEqual(
-            confirm_camera_entity(
-                ["camera.attic", "camera.barn"], "camera.barn"),
-            "camera.barn")
-
-    def test_confirm_rejects_an_unlisted_camera(self):
-        with self.assertRaises(CameraResolveError):
-            confirm_camera_entity(
-                ["camera.attic", "camera.barn"], "camera.porch")
-        with self.assertRaises(CameraResolveError):
-            confirm_camera_entity(
-                ["camera.attic", "camera.barn"], "light.kitchen")
+    def test_blank_refuses_without_lookup(self):
+        with self.assertRaises(CameraResolveError) as ctx:
+            resolve_camera_entity({"camera_entity": ""}, None)
+        self.assertIn("no camera", str(ctx.exception).lower())
 
 
 # -- Worker: RTSP mode unchanged, no HA fallback --------------------
@@ -540,12 +522,16 @@ class TestHaMode(unittest.TestCase):
             # And no RTSP source was built as a fallback.
             self.assertIsNone(worker.rtsp_source)
 
-    def test_404_tries_other_cameras_then_reports_plainly(self):
+    def test_404_tries_only_the_configured_entity(self):
+        # v1.12.3: no auto-detect, no trying other cameras —
+        # the owner typed this one. Even though Home
+        # Assistant knows a second camera that could serve a
+        # frame, it is never tried.
         with tempfile.TemporaryDirectory() as tmp:
             ha = FakeHA(
                 cameras=["camera.terrarium", "camera.barn"],
                 snapshots={"camera.terrarium": ("404", None),
-                           "camera.barn": ("404", None)})
+                           "camera.barn": ("jpeg", JPEG_A)})
             worker, _client, _ha = make_worker(
                 tmp, ha=ha, rtsp_source=None, ha_stream=None,
                 source_mode="home_assistant_camera",
@@ -554,10 +540,13 @@ class TestHaMode(unittest.TestCase):
             worker.panel = panel
             summary = worker.run_once()
             self.assertFalse(summary["camera_ok"])
-            self.assertEqual(ha.snapshot_calls,
-                             ["camera.terrarium", "camera.barn"])
+            self.assertEqual(ha.snapshot_calls, ["camera.terrarium"])
             self.assertIn("camera not found in Home Assistant",
                           panel.updates[-1]["camera_error"])
+            self.assertIn("camera.terrarium",
+                          panel.updates[-1]["camera_error"])
+            self.assertNotIn("camera.barn",
+                             panel.updates[-1]["camera_error"])
 
     def test_no_camera_chosen_waits(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -565,9 +554,7 @@ class TestHaMode(unittest.TestCase):
             worker, _client, _ha = make_worker(
                 tmp, ha=ha, rtsp_source=None, ha_stream=None,
                 source_mode="home_assistant_camera",
-                camera_entity="", live_stream_url="",
-                camera_choice_required=True,
-                camera_candidates=[])
+                camera_entity="", live_stream_url="")
             panel = RecordingPanel()
             worker.panel = panel
             summary = worker.run_once()
@@ -722,19 +709,10 @@ class TestPanelSourceDisplay(unittest.TestCase):
             "Detection source: Home Assistant camera "
             "camera.terrarium", panel.full_report())
 
-    def test_choice_required_lists_candidates_in_status(self):
-        panel = self._panel("home_assistant_camera", entity="")
-        panel.set_camera_candidates(
-            ["camera.attic", "camera.barn"],
-            reason="more than one camera found")
-        status = panel.status()
-        self.assertTrue(status["camera_choice_required"])
-        self.assertEqual(status["camera_candidates"],
-                         ["camera.attic", "camera.barn"])
-        self.assertIn("camera.attic", panel.full_report())
-        self.assertIn("camera.barn", panel.full_report())
-
-    def test_confirm_camera_persists_via_save(self):
+    def test_typed_entity_persists_via_settings_save(self):
+        # v1.12.3: there is no camera choice flow any more —
+        # the owner types the entity id in Settings (Camera &
+        # scanning) and the plain settings save persists it.
         saved = {}
 
         def on_save(submitted):
@@ -743,19 +721,33 @@ class TestPanelSourceDisplay(unittest.TestCase):
 
         panel = self._panel("home_assistant_camera", entity="")
         panel._on_save = on_save
-        panel.set_camera_candidates(
-            ["camera.attic", "camera.barn"])
-        ok, _msg = panel.confirm_camera("camera.barn")
+        ok, _msg = panel.save_settings({
+            "camera_entity": "camera.barn",
+            "source_mode": "home_assistant_camera"})
         self.assertTrue(ok)
         self.assertEqual(saved.get("camera_entity"), "camera.barn")
+        self.assertEqual(saved.get("source_mode"),
+                         "home_assistant_camera")
 
-    def test_confirm_camera_rejects_unlisted(self):
-        panel = self._panel("home_assistant_camera", entity="")
-        panel.set_camera_candidates(
-            ["camera.attic", "camera.barn"])
-        ok, msg = panel.confirm_camera("camera.porch")
-        self.assertFalse(ok)
-        self.assertIn("camera.attic", msg)
+    def test_stale_auto_status_says_plainly(self):
+        # A stale auto config reaches the panel as plain
+        # words: the label names the removal and the status
+        # carries the same message (update() must NOT
+        # translate it back to "Connecting...").
+        panel = self._panel("home_assistant_auto", entity="")
+        panel.update(
+            camera_status=AUTO_REMOVED_MESSAGE,
+            source_mode="home_assistant_auto",
+            source_label=("Auto-detect was removed — pick the "
+                          "camera yourself"))
+        status = panel.status()
+        self.assertEqual(status["source_mode"], "home_assistant_auto")
+        self.assertEqual(status["camera_status"], AUTO_REMOVED_MESSAGE)
+        self.assertIn("Auto-detect was removed",
+                      status["source_label"])
+        self.assertIn("Auto-detect was removed", panel.full_report())
+        self.assertNotIn("camera_choice_required", status)
+        self.assertNotIn("camera_candidates", status)
 
 
 # -- diagnostics: source named ---------------------------------------
@@ -781,11 +773,25 @@ class TestDiagnosticsSource(unittest.TestCase):
             "source_mode": "home_assistant_camera",
             "source_label": "Home Assistant camera "
                             "(no camera chosen yet)",
-            "camera_choice_required": True,
         })
         by_id = {c["id"]: c for c in checks}
         self.assertEqual(by_id["source"]["status"], "warn")
         self.assertIn("no camera chosen", by_id["source"]["detail"])
+        self.assertIn("type the camera entity id",
+                      by_id["source"]["detail"])
+
+    def test_stale_auto_warns_with_the_plain_message(self):
+        checks = run_checks({
+            "frame_source": None,
+            "camera_ok": None,
+            "source_mode": "home_assistant_auto",
+            "source_label": ("Auto-detect was removed — pick the "
+                             "camera yourself"),
+        })
+        by_id = {c["id"]: c for c in checks}
+        self.assertEqual(by_id["source"]["status"], "warn")
+        self.assertIn("Auto-detect was removed",
+                      by_id["source"]["detail"])
 
 
 # -- packaging: version + options == schema --------------------------
@@ -799,16 +805,16 @@ class TestPackaging1120(unittest.TestCase):
         with open(os.path.join(addon, "config.yaml"),
                   encoding="utf-8") as fh:
             cfg = yaml.safe_load(fh)
-        self.assertEqual(str(cfg["version"]), "1.12.2")
+        self.assertEqual(str(cfg["version"]), "1.12.3")
         self.assertEqual(set(cfg["options"]), set(cfg["schema"]))
-        self.assertEqual(len(cfg["options"]), 41)
+        self.assertEqual(len(cfg["options"]), 42)
         self.assertIn("source_mode", cfg["options"])
         self.assertEqual(cfg["options"]["source_mode"], "direct_rtsp")
         self.assertIn("direct_rtsp", str(cfg["schema"]["source_mode"]))
         self.assertIn("home_assistant_camera",
                       str(cfg["schema"]["source_mode"]))
-        self.assertIn("home_assistant_auto",
-                      str(cfg["schema"]["source_mode"]))
+        self.assertNotIn("home_assistant_auto",
+                         str(cfg["schema"]["source_mode"]))
 
     def test_yaml_schema_lists_match_code_choices(self):
         # REGRESSION (v1.12.1): the shipped 1.12.0 config.yaml
@@ -870,59 +876,93 @@ if __name__ == "__main__":
 
 # -- extra review findings (full review, 2026-10-25) -------------------
 
-class TestExplicitAutoOptIn(unittest.TestCase):
-    """HA auto-detect is its own explicit opt-in ("auto"),
-    not a blank entity. Blank means "no camera configured"
-    — detection waits and the panel says so; it never
-    silently auto-detects, and it never substitutes RTSP
-    for HA or vice versa."""
+class TestNoAutoDetect(unittest.TestCase):
+    """No auto-detect anywhere (v1.12.3). Blank means "no
+    camera configured" — detection waits and the panel says
+    so; the word "auto" and the auto mode are both rejected
+    for NEW configs, while a STORED auto config loads and
+    waits with the plain message (load_config grandfathers
+    it — the add-on must stay up so the panel can say so)."""
 
-    def test_blank_is_not_auto(self):
+    def test_blank_means_no_camera(self):
         cfg = load_with({})
         self.assertEqual(cfg["camera_entity"], "")
-        self.assertFalse(cfg["camera_auto"])
+        self.assertNotIn("camera_auto", cfg)
         cfg = load_with({"camera_entity": ""})
-        self.assertFalse(cfg["camera_auto"])
+        self.assertEqual(cfg["camera_entity"], "")
 
-    def test_auto_mode_opts_in(self):
-        # v1.12.0 (review's source table): auto-detect is its
-        # own mode. The word "auto" as the entity only opts in
-        # inside that mode.
+    def test_auto_mode_rejected_for_new_configs(self):
+        # validate_config (the save path) refuses auto with
+        # the plain removal message. (load_with would NOT
+        # raise for a STORED auto config — load_config
+        # grandfathers it; see test_stale_auto_config_... .)
+        with self.assertRaises(ConfigError) as ctx:
+            validate_config(dict(DEFAULTS,
+                                 source_mode="home_assistant_auto"))
+        self.assertEqual(str(ctx.exception), AUTO_REMOVED_MESSAGE)
+
+    def test_stale_auto_config_loads_and_waits(self):
+        # load_config grandfathers a STORED auto config: it
+        # loads (no ConfigError), keeps the mode so the
+        # worker/panel can name it, and clears the entity.
         cfg = load_with({"source_mode": "home_assistant_auto"})
-        self.assertTrue(cfg["camera_auto"])
-        for value in ("auto", "Auto", " AUTO "):
-            cfg = load_with({"source_mode": "home_assistant_auto",
-                             "camera_entity": value})
-            self.assertTrue(cfg["camera_auto"], value)
-            self.assertEqual(cfg["camera_entity"], "auto")
+        self.assertEqual(cfg["source_mode"], "home_assistant_auto")
+        self.assertEqual(cfg["camera_entity"], "")
+        cfg = load_with({"source_mode": "home_assistant_auto",
+                         "camera_entity": "camera.terrarium"})
+        self.assertEqual(cfg["source_mode"], "home_assistant_auto")
+        self.assertEqual(cfg["camera_entity"], "")
 
-    def test_auto_word_outside_auto_mode_does_not_opt_in(self):
-        # The word "auto" in camera mode is rejected at config
-        # load; in RTSP mode it is a leftover the mode ignores.
-        with self.assertRaises(ConfigError):
-            load_with({"source_mode": "home_assistant_camera",
-                       "camera_entity": "auto"})
+    def test_stale_auto_worker_waits_with_the_plain_message(self):
+        # The grandfathered config reaches a Worker that
+        # builds NO source and raises the plain message on
+        # every fetch — never silently a camera or a switch.
+        with tempfile.TemporaryDirectory() as tmp:
+            ha = FakeHA(cameras=["camera.terrarium"],
+                        snapshots={"camera.terrarium": ("jpeg", JPEG_A)})
+            worker, _client, _ha = make_worker(
+                tmp, ha=ha, rtsp_source=None, ha_stream=None,
+                source_mode="home_assistant_auto",
+                camera_entity="", live_stream_url="")
+            self.assertIsNone(worker.rtsp_source)
+            self.assertIsNone(worker.ha_stream)
+            self.assertEqual(worker.source_label(),
+                             "Auto-detect was removed — pick the "
+                             "camera yourself")
+            self.assertEqual(worker.camera_status(),
+                             AUTO_REMOVED_MESSAGE)
+            panel = RecordingPanel()
+            worker.panel = panel
+            summary = worker.run_once()
+            self.assertFalse(summary["camera_ok"])
+            self.assertEqual(ha.snapshot_calls, [])
+            self.assertEqual(panel.updates[-1]["camera_error"],
+                             AUTO_REMOVED_MESSAGE)
+
+    def test_auto_word_rejected_in_every_mode(self):
+        # The word "auto" as the entity is rejected by
+        # validate_config in every mode (load_config clears
+        # a STORED one, so this goes through validate_config
+        # directly, not load_with).
+        for mode in ("direct_rtsp", "home_assistant_camera"):
+            with self.assertRaises(ConfigError, msg=mode) as ctx:
+                validate_config(dict(DEFAULTS, source_mode=mode,
+                                     camera_entity="auto"))
+            self.assertEqual(str(ctx.exception), AUTO_REMOVED_MESSAGE)
+        # ...and a stored "auto" entity is cleared at load.
         cfg = load_with({"source_mode": "direct_rtsp",
                          "camera_entity": "auto"})
-        self.assertFalse(cfg["camera_auto"])
-
-    def test_entity_in_auto_mode_rejected(self):
-        with self.assertRaises(ConfigError):
-            load_with({"source_mode": "home_assistant_auto",
-                       "camera_entity": "camera.terrarium"})
+        self.assertEqual(cfg["camera_entity"], "")
 
     def test_blank_resolve_refuses_without_lookup(self):
-        ha = FakeHA(cameras=["camera.terrarium"])
         with self.assertRaises(CameraResolveError) as ctx:
-            resolve_camera_entity({"camera_entity": ""}, ha)
+            resolve_camera_entity({"camera_entity": ""}, None)
         self.assertIn("no camera", str(ctx.exception).lower())
 
-    def test_auto_resolve_looks_up(self):
-        ha = FakeHA(cameras=["camera.terrarium"])
-        self.assertEqual(
-            resolve_camera_entity({"source_mode": "home_assistant_auto",
-                                 "camera_entity": "auto"}, ha),
-            "camera.terrarium")
+    def test_non_camera_entity_rejected(self):
+        with self.assertRaises(ConfigError):
+            validate_config(dict(DEFAULTS,
+                                 camera_entity="light.kitchen"))
 
 
 class TestSnapshotAgeRetention(unittest.TestCase):
@@ -1325,3 +1365,72 @@ class TestUpgradeMigration(unittest.TestCase):
         # CPU-only hosts and defeats the CPU fallback. VA-API
         # is an explicit option for a compatible host.
         self.assertNotIn("devices", data)
+
+
+# -- ha_api: list_camera_entities (the client method stays;
+# nothing in the app calls it any more — no discovery)
+# ---------------------------------------------------------------
+
+class TestListCameraEntities(unittest.TestCase):
+    def make_api(self, status, response_payload):
+        api = HomeAssistantAPI(token="<redacted>")
+        seen = {}
+
+        def fake_request(method, path, payload=None):
+            seen["method"] = method
+            seen["path"] = path
+            if isinstance(response_payload, bytes):
+                body = response_payload
+            elif response_payload is not None:
+                body = json.dumps(response_payload).encode("utf-8")
+            else:
+                body = b""
+            return status, body
+
+        api._request = fake_request
+        return api, seen
+
+    def test_filters_sorts_and_dedupes(self):
+        states = [
+            {"entity_id": "camera.barn"},
+            {"entity_id": "sensor.temperature"},
+            {"entity_id": "camera.attic"},
+            {"entity_id": "camera.barn"},
+            {"entity_id": "light.kitchen"},
+            {"state": "on"},
+            "not-a-dict",
+        ]
+        api, seen = self.make_api(200, states)
+        self.assertEqual(
+            api.list_camera_entities(), ["camera.attic", "camera.barn"])
+        self.assertEqual(seen["method"], "GET")
+        self.assertEqual(seen["path"], "/core/api/states")
+
+    def test_http_error_raises(self):
+        api, _seen = self.make_api(500, None)
+        with self.assertRaises(CameraError):
+            api.list_camera_entities()
+
+    def test_non_list_payload_raises(self):
+        api, _seen = self.make_api(200, {"unexpected": True})
+        with self.assertRaises(CameraError):
+            api.list_camera_entities()
+
+
+class TestHaChainRestored(unittest.TestCase):
+    """fetch_snapshot + open_camera_stream are BACK (v1.12.0).
+
+    They were removed in v1.11.0 (RTSP-only) and restored for
+    Home Assistant camera mode only: the methods exist on the
+    client, but the Worker calls them only when source_mode
+    is home_assistant_camera — never in RTSP mode, and never
+    as a fallback between sources.
+    """
+
+    def test_fetch_snapshot_method_exists(self):
+        self.assertTrue(hasattr(HomeAssistantAPI, "fetch_snapshot"))
+
+    def test_open_camera_stream_method_exists(self):
+        self.assertTrue(hasattr(HomeAssistantAPI, "open_camera_stream"))
+
+

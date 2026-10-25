@@ -287,6 +287,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 import feedback
+from camera_resolve import AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE
 from config import (ConfigError, parse_zones_json,
                     seed_zones_from_classics, sync_classic_zones)
 from diagnostics import in_quiet_hours
@@ -865,13 +866,6 @@ _PAGE_HTML = r"""
   </div>
   <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
   <div class="camerarow"><span class="dot" id="cameradot"></span><span id="camerasource">Camera: RTSP stream — Connecting to RTSP stream</span></div>
-  <div id="camerachoice"></div>
-
-  <h2>Today at a glance</h2>
-  <div class="tiles" id="today"><span class="sub">…</span></div>
-
-  <h2>Events</h2>
-  <div class="panelbox" id="events"><span class="sub">No presence changes yet.</span></div>
 
   <h2>Audio & handling</h2>
   <div class="panelbox">
@@ -893,6 +887,18 @@ _PAGE_HTML = r"""
     <div class="reportrow"><a id="diagreport" class="savebtn outline" href="api/diagnostics-report" download="animal-detector-diagnostics.txt">Download diagnostics report</a><span class="sub">Plain-words checks: camera, frames, model, detection, MQTT, storage.</span></div>
   </div>
 
+  </section>
+
+  <section class="tabpane" id="tab-presence" role="tabpanel" aria-labelledby="tabbtn-presence" hidden>
+  <h2 id="sec-presence">Presence</h2>
+  <div class="cards" id="cards"></div>
+
+  <h2>Today at a glance</h2>
+  <div class="tiles" id="today"><span class="sub">…</span></div>
+
+  <h2>Events</h2>
+  <div class="panelbox" id="events"><span class="sub">No presence changes yet.</span></div>
+
   <h2>Behaviour history</h2>
   <div class="panelbox">
     <div id="behaviour"><span class="sub">…</span></div>
@@ -903,11 +909,6 @@ _PAGE_HTML = r"""
     <div id="feeding"><span class="sub">…</span></div>
     <div class="reportrow"><input id="feednote" type="text" placeholder="Fed Spike — e.g. 5 crickets" style="flex:1"><button id="logfeed" type="button" class="savebtn">Log feeding</button><span class="sub" id="feedmsg"></span></div>
   </div>
-  </section>
-
-  <section class="tabpane" id="tab-presence" role="tabpanel" aria-labelledby="tabbtn-presence" hidden>
-  <h2 id="sec-presence">Presence</h2>
-  <div class="cards" id="cards"></div>
   </section>
 
   <section class="tabpane" id="tab-teach" role="tabpanel" aria-labelledby="tabbtn-teach" hidden>
@@ -1048,50 +1049,6 @@ function snapCaption(name){
   if (!m) return name;
   const when = new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5], +m[6]);
   return when.toLocaleString() + " — " + m[7].replace(/_/g, " ");
-}
-// Camera choice (v1.12.0): when HA auto-detect found more
-// than one camera, the panel shows the candidates here and
-// the owner must pick one — the first is never chosen for
-// them. The pick posts as a scoped form (_form=camera,
-// only camera_entity) to the existing POST /settings, so
-// no new endpoint and no new write path exist; the save
-// restarts the app with the confirmed camera.
-function renderCameraChoice(s){
-  const el = $("camerachoice");
-  if (!el) return;
-  const cands = s.camera_candidates || [];
-  if (!s.camera_choice_required || !cands.length){
-    el.innerHTML = "";
-    return;
-  }
-  const opts = cands.map(c =>
-    '<option value="' + esc(c) + '">' + esc(c) + '</option>').join("");
-  el.innerHTML =
-    '<div class="hint">More than one camera was found in Home Assistant — pick the one to watch. The first one is never chosen for you. Detection is waiting until you pick.</div>' +
-    '<div class="field"><label for="camchoice">Camera to watch</label><select id="camchoice">' + opts + '</select></div>' +
-    '<button type="button" class="savebtn" id="camchoicesave">Use this camera</button><div id="camchoicemsg"></div>';
-  const btn = $("camchoicesave");
-  if (btn) btn.onclick = async () => {
-    const msg = $("camchoicemsg");
-    const sel = $("camchoice");
-    if (msg) msg.textContent = "Saving…";
-    try {
-      const r = await fetch("settings", {method: "POST",
-        body: new URLSearchParams({token: FORM_TOKEN, _form: "camera",
-          camera_entity: sel ? sel.value : ""})});
-      const out = await r.json();
-      if (msg){
-        msg.className = out.ok ? "ok" : "err";
-        msg.textContent = out.message || (out.ok ? "Saved." : "Save failed.");
-      }
-      if (out.ok) tick();
-    } catch (e) {
-      if (msg){
-        msg.className = "err";
-        msg.textContent = "Could not save — check the connection and try again.";
-      }
-    }
-  };
 }
 // Live-stream retry (v1.12.2): a failed <img> load never
 // retries on its own. The hero img is created once, the
@@ -1361,8 +1318,7 @@ function render(s){
   const _last = s.frame_at
     ? new Date(s.frame_at).toLocaleTimeString() : "";
   cam.title = [
-    s.source_label || (s.source_mode === "home_assistant_camera" ||
-      s.source_mode === "home_assistant_auto"
+    s.source_label || (s.source_mode === "home_assistant_camera"
       ? "Home Assistant camera" : "RTSP stream"),
     _last ? "last frame " + _last : "no frame yet",
     s.camera_error || ""
@@ -1403,8 +1359,7 @@ function render(s){
     const _cs = String(s.camera_status ||
       "Connecting to RTSP stream");
     const _label = s.source_label ||
-      (s.source_mode === "home_assistant_camera" ||
-       s.source_mode === "home_assistant_auto"
+      (s.source_mode === "home_assistant_camera"
         ? "Home Assistant camera"
         : "RTSP stream");
     let t = "Camera: " + _label + " — " + _cs;
@@ -1427,10 +1382,9 @@ function render(s){
         (_cs === "connecting" ||
          _cs === "Connecting to RTSP stream" ||
          _cs === "Connecting to Home Assistant camera" ||
-         _cs === "Waiting for a camera choice") ? "warn" : "bad");
+         _cs.indexOf("No camera chosen yet") === 0) ? "warn" : "bad");
     }
   }
-  renderCameraChoice(s);
   setHero(s);
   renderHeroDetections(s);
   renderHeroChips(s);
@@ -1665,6 +1619,7 @@ async function copyReport(){
 }
 const SETTINGS_GROUPS = [
   {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "analysis_width", "live_stream_url", "audio_enabled", "audio_threshold"]},
+  {title: "AI model", keys: ["model_version"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
   {title: "Notifications", keys: ["notify_service", "notify_events", "quiet_hours_start", "quiet_hours_end"]},
@@ -1697,18 +1652,21 @@ function fieldHtmlFor(f, st){
           'permanently uses one of the camera\'s two stream ' +
           'slots.</div>'
         : "") + '</div>';
-  } else if (f.kind === "log_level" || f.kind === "source_mode"){
+  } else if (f.kind === "log_level" || f.kind === "source_mode" || f.kind === "model_version"){
     const opts = (f.choices || []).map(c =>
       '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") +
       '>' + esc(c === "direct_rtsp" ? "Direct RTSP stream"
         : c === "home_assistant_camera" ? "Home Assistant camera"
-        : c === "home_assistant_auto" ? "Home Assistant camera (auto-detect)"
+        : c === "v1" ? "v1 (the original model)"
+        : c === "v3" ? "v3 (newer 640px retrain)"
         : c) + '</option>').join("");
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
       '</label><select id="f_' + k + '" name="' + k + '">' + opts +
       '</select></div>' +
       (f.kind === "source_mode"
-        ? '<div class="hint">Which feed detection reads from — pick one, there is no automatic switch. Direct RTSP stream: the camera\'s RTSP URL (the healthy go2rtc feed). Home Assistant camera: one exact camera through Home Assistant (held stream, then snapshots) — type its entity id below. Home Assistant camera (auto-detect): Home Assistant finds the camera for you; if it finds more than one, you pick one.</div>'
+        ? '<div class="hint">Which feed detection reads from — you find the camera yourself, there is no auto-detect. Direct RTSP stream: paste the camera\'s RTSP URL below (the healthy go2rtc feed). Home Assistant camera: one exact camera through Home Assistant (held stream, then snapshots) — type its entity id below. Auto-detect was removed: if your config still says auto-detect, pick one of these two instead.</div>'
+        : f.kind === "model_version"
+        ? '<div class="hint">Which AI model detection runs. v1 is the default — and the fallback: if v3 isn\'t downloaded yet, v1 runs instead and the panel says so. v3 is the newer 640px retrain: better on Spike\'s photo, lower overall accuracy.</div>'
         : "");
   } else if (f.kind === "int" || f.kind === "float" || f.kind === "port"){
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
@@ -1769,13 +1727,17 @@ function modelChooserHtml(s, st, byKey){
     (ai.classes && ai.classes.length
       ? esc(ai.classes.join(", ")) : "class names unavailable") +
     '</div>';
+  const pickedVersion = st["model_version"] === "v3" ? "v3" : "v1";
+  const pickedName = pickedVersion === "v3"
+    ? "bearded_dragon_v3.onnx" : "bearded_dragon.onnx";
   if (!files.length){
     const fmp = byKey["model_path"];
     return (fmp ? fieldHtmlFor(fmp, st) : "") +
       '<div class="hint">No model files in the app folder yet — the AI has nothing to look for.</div>' +
       (s.model_download_available
-        ? '<button type="button" class="savebtn" id="modeldownload">' +
-          'Download Spike\'s model</button><div id="dlmsg"></div>'
+        ? '<button type="button" class="savebtn" id="modeldownload" data-version="' +
+          pickedVersion + '">Download Spike\'s ' + pickedVersion +
+          ' model</button><div id="dlmsg"></div>'
         : "") +
       statusLines;
   }
@@ -1794,6 +1756,7 @@ function modelChooserHtml(s, st, byKey){
     opts.push('<option value="' + esc(current) + '" selected>' +
       esc(String(current).split("/").pop()) + ' (current)</option>');
   }
+  const havePicked = files.some(mf => mf.name === pickedName);
   return '<div class="field"><label for="f_model_path">' +
     'What to look for</label>' +
     '<select id="f_model_path" name="model_path">' + opts.join("") +
@@ -1804,6 +1767,16 @@ function modelChooserHtml(s, st, byKey){
     (current ? "" :
       '<div class="hint">Model downloaded — pick it here and ' +
       'tap Save choice.</div>') +
+    // v1.12.3: the picked version's file is missing, so v1 is
+    // running instead — offer the download for that version.
+    ((!havePicked && s.model_download_available)
+      ? '<div class="hint">' + pickedVersion +
+        ' is picked in Settings (AI model) but isn\'t downloaded ' +
+        'yet — v1 is running instead.</div>' +
+        '<button type="button" class="savebtn" id="modeldownload" data-version="' +
+        pickedVersion + '">Download Spike\'s ' + pickedVersion +
+        ' model</button><div id="dlmsg"></div>'
+      : "") +
     statusLines + '</div>';
 }
 // Save-recovery helpers (v1.5.5 hotfix). A settings save
@@ -2055,10 +2028,12 @@ function renderTeach(s){
         await recoverSave(msg, [...fd.entries()]);  // v1.5.5
       }
     });
-    // One-tap model download (v1.5.4): present only when the
-    // chooser found no model files and a downloader is wired.
-    // On success the spot is rebuilt so the chooser appears
-    // with the downloaded model in it — no manual reload.
+    // One-tap model download (v1.5.4; versioned v1.12.3):
+    // present when the chooser found no model files, or when
+    // the picked version's file is missing and a downloader
+    // is wired. On success the spot is rebuilt so the
+    // chooser appears with the downloaded model in it — no
+    // manual reload.
     const dl = $("modeldownload");
     if (dl) dl.addEventListener("click", async () => {
       const msg = $("dlmsg");
@@ -2066,7 +2041,8 @@ function renderTeach(s){
       if (msg){ msg.className = ""; msg.textContent = "Downloading Spike's model…"; }
       try {
         const r = await fetch("model/download", {method: "POST",
-          body: new URLSearchParams({token: FORM_TOKEN})});
+          body: new URLSearchParams({token: FORM_TOKEN,
+            version: dl.dataset.version || "v1"})});
         const out = await r.json();
         if (out.ok){
           teachBuilt = false;  // rebuild: the chooser takes over
@@ -2119,6 +2095,16 @@ function renderTeach(s){
 // change; the overlay is updated in place each refresh.
 let teachLiveMode = "";
 let teachSnapFrameAt = "";
+// Teach live retry (v1.12.2): the live card's <img> is built
+// once per live-mode change, so — like the hero — one failed
+// live.mjpg load left a broken image until the mode changed.
+// The error handler records the failure; while it stands the
+// card falls back to its snapshots picture (a real frame,
+// labelled as snapshots), and after LIVE_RETRY_MS the live
+// mode is tried again (the flag clears, the skeleton is
+// rebuilt with a fresh live.mjpg img).
+let teachLiveFailed = false;
+let teachLiveFailedAt = 0;
 function renderTeachLive(s){
   // Live-source modes (v1.12.0): "live" is the chosen
   // source (RTSP stream or Home Assistant camera);
@@ -2130,8 +2116,12 @@ function renderTeachLive(s){
   // The v1.7.1 overlay paints on both picture modes:
   // stream=true on the stream, stream=false (frame-paired
   // boxes only) on snapshots.
-  const mode = s.live ? "live"
-    : (s.live_mode === "snapshots" ? "snapshots" : "nolive");
+  if (teachLiveFailed &&
+      Date.now() - teachLiveFailedAt > LIVE_RETRY_MS)
+    teachLiveFailed = false;
+  const mode = (s.live && !teachLiveFailed) ? "live"
+    : (s.live_mode === "snapshots" || teachLiveFailed
+      ? "snapshots" : "nolive");
   const key = mode + ":" + (s.live_source || "");
   if (key !== teachLiveMode){
     teachLiveMode = key;
@@ -2151,6 +2141,10 @@ function renderTeachLive(s){
         ' — when the AI spots your ' +
         'animal, the box is drawn on the picture: solid when ' +
         'it\'s sure, dashed amber when it\'s only maybe.</div>';
+      const _tl = $("teachliveimg");
+      if (_tl) _tl.onerror = function(){
+        teachLiveFailed = true; teachLiveFailedAt = Date.now();
+      };
     } else if (mode === "snapshots"){
       $("teachlive").innerHTML =
         '<div class="livewrap"><img id="teachliveimg" ' +
@@ -3068,8 +3062,7 @@ class PanelState:
                  feedback_root: str = "", model_downloader=None,
                  crash_log_dir: str = "", activity_summary=None,
                  tracker=None, diagnostics_provider=None,
-                 test_connection=None, camera_candidates=None,
-                 camera_choice_reason=None):
+                 test_connection=None):
         # "What to look for" chooser (v1.5.3): the folder the panel
         # scans, display-only, for model files the owner can pick
         # as model_path (main.py passes /share/animal_detector).
@@ -3157,17 +3150,6 @@ class PanelState:
         # the picture. None until the first good frame.
         self._frame_source: str | None = None
         self._frame_entity: str | None = None
-        # Camera choice (v1.12.0): when HA auto-detect found
-        # several cameras, these are the candidates the panel
-        # must show — the owner picks one (confirm_camera),
-        # which is then persisted as camera_entity. Never
-        # silently the first sorted id.
-        self._camera_candidates: list[str] = list(
-            camera_candidates or [])
-        self._camera_choice_required: bool = bool(
-            self._camera_candidates)
-        self._camera_choice_reason: str | None = (
-            camera_choice_reason or None)
         # Inference source (v1.12.0): the chosen mode and the
         # plain-words label of the active source (RTSP host
         # only, never the full URL; HA entity id). The worker
@@ -3197,8 +3179,7 @@ class PanelState:
         # there.
         self._camera_status = (
             "Connecting to Home Assistant camera"
-            if self._source_mode in ("home_assistant_camera",
-                                     "home_assistant_auto")
+            if self._source_mode == "home_assistant_camera"
             else "Connecting to RTSP stream")
         self._camera_last_frame_at: str | None = None
         self._camera_failures = 0
@@ -3527,58 +3508,6 @@ class PanelState:
         with self._lock:
             self._test_connection = fn
 
-    def set_camera_candidates(self, candidates, reason=None) -> None:
-        """v1.12.0: the HA cameras auto-detect found when there
-        was more than one — the panel shows them and the owner
-        must pick one (confirm_camera). Stored as plain entity
-        ids only; nothing is adopted here."""
-        with self._lock:
-            self._camera_candidates = list(candidates or [])
-            self._camera_choice_required = bool(candidates)
-            self._camera_choice_reason = reason or None
-
-    def confirm_camera(self, choice: str) -> tuple[bool, str]:
-        """v1.12.0: persist the owner's camera choice.
-
-        The choice must be a camera.* id, and when candidates
-        were shown it must be one of them — an unlisted camera
-        is never adopted. The save rides the EXISTING settings
-        write (save_settings -> the caller's on_save, validated
-        by config.validate_config and written through the
-        Supervisor, then the app restarts): no new endpoint,
-        no new write path. Picking a camera makes the config
-        EXPLICIT — source_mode is saved as
-        home_assistant_camera alongside the entity, so the
-        next start watches that exact camera instead of
-        re-detecting (auto mode with an entity set would be
-        a contradiction). On success the panel's own entity
-        and candidate list update at once.
-        """
-        chosen = str(choice or "").strip()
-        if not chosen.startswith("camera."):
-            return False, (
-                "Pick a camera from the list — the choice must "
-                "be a Home Assistant camera entity id like "
-                "'camera.terrarium'.")
-        with self._lock:
-            candidates = list(self._camera_candidates)
-        if candidates and chosen not in candidates:
-            return False, (
-                f"Camera {chosen} is not one of the cameras "
-                f"Home Assistant found ({', '.join(candidates)}). "
-                "Pick one of those.")
-        ok, message = self.save_settings({
-            "camera_entity": chosen,
-            "source_mode": "home_assistant_camera"})
-        if ok:
-            with self._lock:
-                self.camera_entity = chosen
-                self._source_mode = "home_assistant_camera"
-                self._camera_candidates = []
-                self._camera_choice_required = False
-                self._camera_choice_reason = None
-        return ok, message
-
     def run_diagnostics(self) -> dict:
         """Run all checks via the provider; caches the last run."""
         provider = self._diagnostics_provider
@@ -3735,9 +3664,6 @@ class PanelState:
                inference_runs=None,
                source_mode=_CAMERA_UNSET,
                source_label=_CAMERA_UNSET,
-               camera_choice_required=_CAMERA_UNSET,
-               camera_candidates=_CAMERA_UNSET,
-               camera_choice_reason=_CAMERA_UNSET,
                model_provenance=_CAMERA_UNSET) -> None:
         with self._lock:
             if model_provenance is not PanelState._CAMERA_UNSET:
@@ -3750,23 +3676,6 @@ class PanelState:
             if source_label is not PanelState._CAMERA_UNSET:
                 self._source_label = (
                     str(source_label) if source_label else None)
-            if camera_candidates is not PanelState._CAMERA_UNSET:
-                self._camera_candidates = list(
-                    camera_candidates or [])
-            if camera_choice_reason is not PanelState._CAMERA_UNSET:
-                self._camera_choice_reason = (
-                    str(camera_choice_reason)
-                    if camera_choice_reason else None)
-            # Choice-required is the candidates list plus the
-            # worker's explicit flag: candidates present means
-            # a choice is outstanding; an explicit False with
-            # no candidates clears it.
-            if camera_choice_required is not PanelState._CAMERA_UNSET:
-                self._camera_choice_required = bool(
-                    camera_choice_required)
-            elif camera_candidates is not PanelState._CAMERA_UNSET:
-                self._camera_choice_required = bool(
-                    self._camera_candidates)
             if source_history is not None:
                 self._source_history = list(source_history)[-20:]
             if inference_reused is not None:
@@ -3806,11 +3715,10 @@ class PanelState:
                 _plain = set(
                     PanelState._CAMERA_STATUS_TEXT.values()) | set(
                     PanelState._CAMERA_STATUS_TEXT_HA.values()) | {
-                    "Waiting for a camera choice"}
+                    AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE}
                 _map = (
                     PanelState._CAMERA_STATUS_TEXT_HA
-                    if self._source_mode in ("home_assistant_camera",
-                                             "home_assistant_auto")
+                    if self._source_mode == "home_assistant_camera"
                     else PanelState._CAMERA_STATUS_TEXT)
                 if _cs in _map:
                     _cs = _map[_cs]
@@ -4057,10 +3965,6 @@ class PanelState:
         base["source_mode"] = self._source_mode
         base["source_label"] = self._source_label
         base["camera_status"] = self._camera_status
-        base["camera_choice_required"] = bool(
-            self._camera_choice_required)
-        base["camera_candidates"] = list(self._camera_candidates)
-        base["camera_choice_reason"] = self._camera_choice_reason
         base["camera_last_frame_at"] = self._camera_last_frame_at
         base["frame_failures"] = self._camera_failures
         base["camera_last_error"] = self._camera_last_error
@@ -4185,14 +4089,11 @@ class PanelState:
         """
         mode = str((settings or {}).get("source_mode")
                    or "direct_rtsp")
-        if mode in ("home_assistant_camera", "home_assistant_auto"):
+        if mode == "home_assistant_camera":
             entity = str((settings or {}).get("camera_entity")
                          or "").strip()
             if entity:
                 return f"Home Assistant camera {entity}"
-            if mode == "home_assistant_auto":
-                return ("Home Assistant camera (auto-detect — "
-                        "no camera chosen yet)")
             return ("Home Assistant camera "
                     "(no camera chosen yet)")
         return "RTSP stream (live stream URL)"
@@ -4211,7 +4112,7 @@ class PanelState:
         _raw = str(st.get("camera_status") or "connecting")
         _plain = set(PanelState._CAMERA_STATUS_TEXT.values()) | set(
             PanelState._CAMERA_STATUS_TEXT_HA.values()) | {
-            "Waiting for a camera choice"}
+            AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE}
         if _raw in _plain:
             status_text = _raw
         else:
@@ -4219,7 +4120,7 @@ class PanelState:
             _map = (
                 PanelState._CAMERA_STATUS_TEXT_HA
                 if str(st.get("source_mode") or "")
-                in ("home_assistant_camera", "home_assistant_auto")
+                == "home_assistant_camera"
                 else PanelState._CAMERA_STATUS_TEXT)
             status_text = _map.get(
                 _raw, _map.get("connecting"))
@@ -4245,15 +4146,6 @@ class PanelState:
                 "home_assistant_camera":
             lines.append("Stream slots: this RTSP connection uses one "
                          "of the camera's two stream slots.")
-        # Camera choice outstanding (v1.12.0): the candidates
-        # the owner still has to pick from, in the report too.
-        if st.get("camera_choice_required"):
-            cands = st.get("camera_candidates") or []
-            lines.append(
-                "Camera choice needed: more than one camera was "
-                "found in Home Assistant"
-                + (f" ({', '.join(cands)})" if cands else "")
-                + " — pick one in the panel (Camera choice).")
         if st.get("camera_last_frame_at"):
             lines.append("Last frame: "
                          + str(st["camera_last_frame_at"]))
@@ -4276,14 +4168,14 @@ class PanelState:
         _raw = str(st.get("camera_status") or "connecting")
         _plain = set(PanelState._CAMERA_STATUS_TEXT.values()) | set(
             PanelState._CAMERA_STATUS_TEXT_HA.values()) | {
-            "Waiting for a camera choice"}
+            AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE}
         if _raw in _plain:
             status_text = _raw
         else:
             _map = (
                 PanelState._CAMERA_STATUS_TEXT_HA
                 if str(st.get("source_mode") or "")
-                in ("home_assistant_camera", "home_assistant_auto")
+                == "home_assistant_camera"
                 else PanelState._CAMERA_STATUS_TEXT)
             status_text = _map.get(_raw, _map.get("connecting"))
         return "Camera: " + status_text
@@ -4959,17 +4851,18 @@ class PanelState:
         except OSError:
             return None
 
-    def download_model(self) -> tuple[bool, str]:
+    def download_model(self, version: str = "v1") -> tuple[bool, str]:
         """Run the caller-supplied model downloader, if any.
 
         The downloader (app/model_download.py) fetches exactly
-        one pinned, fingerprint-verified file; this state only
-        delegates. Without one, the honest answer is that the
-        download is not available here.
+        one pinned, fingerprint-verified file — the one for
+        ``version`` ("v1" or "v3", its own release asset);
+        this state only delegates. Without one, the honest
+        answer is that the download is not available here.
         """
         if self._model_downloader is None:
             return False, "Model download is not available on this page."
-        return self._model_downloader.download()
+        return self._model_downloader.download(version)
 
     def uncertain_bytes(self, name: str) -> bytes | None:
         """One uncertain frame by name; anything else is refused.
@@ -5330,20 +5223,6 @@ def _make_handler(state: PanelState):
             if marker == "teach":
                 submitted, error = state.parse_settings_form(
                     form, only={"model_path"})
-            elif marker == "camera":
-                # Camera choice (v1.12.0): the panel's Camera
-                # choice section submits ONLY camera_entity —
-                # the owner's pick from the candidates. It goes
-                # through confirm_camera, not the plain settings
-                # parse: the pick is validated against the shown
-                # candidates and the save flips source_mode to
-                # home_assistant_camera, so the next start watches
-                # that exact camera instead of re-detecting.
-                ok, message = state.confirm_camera(
-                    form.get("camera_entity", ""))
-                self._send_json(
-                    200 if ok else 400, {"ok": ok, "message": message})
-                return
             elif marker == "zones":
                 # Zones v2 (v1.7.0): the drawer submits ONLY
                 # zones_json; the writer's validate_config
@@ -5419,7 +5298,12 @@ def _make_handler(state: PanelState):
             form = self._read_form()
             if form is None or not self._token_ok(form):
                 return
-            ok, message = state.download_model()
+            # v1.12.3: which pinned file to fetch — the version
+            # picked in Settings (AI model). Anything else
+            # falls back to v1; the downloader itself rejects
+            # an unknown version honestly (its own message).
+            ok, message = state.download_model(
+                form.get("version", "v1"))
             if not ok:
                 self._send_json(502, {"ok": False, "message": message})
                 return

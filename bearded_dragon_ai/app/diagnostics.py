@@ -129,7 +129,7 @@ def run_checks(state: dict) -> list[dict]:
     model_path, model_sha_matches (bool/None), last_detection_at,
     mqtt_connected (bool/None), storage_free_mb, storage_path,
     activity_enabled, activity_db_ok (bool/None),
-    source_mode, source_label, camera_choice_required,
+    source_mode, source_label,
     model_provenance (dict from app/detector.model_provenance).
     """
     checks: list[dict] = []
@@ -145,18 +145,28 @@ def run_checks(state: dict) -> list[dict]:
     source_mode = state.get("source_mode")
     source_label = str(state.get("source_label") or "")
     if source_mode is not None:
-        if source_mode in ("direct_rtsp", "home_assistant_camera",
-                           "home_assistant_auto"):
-            if state.get("camera_choice_required"):
-                checks.append(_check(
-                    "source", "Inference source", "warn",
-                    "Inference source is Home Assistant camera but "
-                    "no camera chosen yet — pick one in the "
-                    "panel (Camera choice). Detection is waiting."))
-            elif source_label:
+        if source_mode == "home_assistant_auto":
+            # Stale auto config (v1.12.3 removed auto-detect):
+            # the add-on waits — never a silent pick.
+            checks.append(_check(
+                "source", "Inference source", "warn",
+                "Auto-detect was removed — find the camera "
+                "yourself: paste the RTSP URL in Settings "
+                "(Camera & scanning) for Direct RTSP, or type "
+                "the camera entity id for Home Assistant "
+                "camera. Detection is waiting until you pick one."))
+        elif source_mode in ("direct_rtsp", "home_assistant_camera"):
+            if source_label and "no camera chosen yet" not in source_label:
                 checks.append(_check(
                     "source", "Inference source", "ok",
                     f"Detection reads from {source_label}."))
+            elif source_mode == "home_assistant_camera":
+                checks.append(_check(
+                    "source", "Inference source", "warn",
+                    "Inference source is Home Assistant camera but "
+                    "no camera chosen yet — type the camera entity "
+                    "id in Settings (Camera & scanning). Detection "
+                    "is waiting."))
             else:
                 checks.append(_check(
                     "source", "Inference source", "warn",

@@ -27,6 +27,7 @@ caller to the configured analysis width.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -469,18 +470,25 @@ def model_provenance(detector, config: dict,
                 labelmap_path)
         except Exception:
             labelmap_version = None
-    # Model version (v1.12.0): the pinned v1 release — the file
-    # is v1.0.0 only when its SHA matches the pinned download
+    # Model version (v1.12.0, v3 added v1.12.3): the pinned
+    # release — the file is v1.0.0 / v3.0.0 only when its SHA
+    # matches that version's pinned download
     # (app/model_download.py). Anything else has no recorded
     # version; it is not guessed from the filename.
     model_version = None
     try:
         from model_download import (
             EXPECTED_SHA256 as _PINNED_SHA,
-            MODEL_VERSION as _PINNED_VERSION)
-        if (actual_sha and _PINNED_SHA
-                and actual_sha.lower() == _PINNED_SHA.lower()):
-            model_version = _PINNED_VERSION
+            EXPECTED_V3_SHA256 as _PINNED_V3_SHA,
+            MODEL_VERSION as _PINNED_VERSION,
+            MODEL_V3_VERSION as _PINNED_V3_VERSION)
+        if actual_sha:
+            if (_PINNED_SHA
+                    and actual_sha.lower() == _PINNED_SHA.lower()):
+                model_version = _PINNED_VERSION
+            elif (_PINNED_V3_SHA and actual_sha.lower()
+                    == _PINNED_V3_SHA.lower()):
+                model_version = _PINNED_V3_VERSION
     except Exception:
         model_version = None
     classes = list(getattr(detector, "class_names", ()) or ())
@@ -688,6 +696,90 @@ def _make_ncnn_detector(config: dict, class_names: tuple[str, ...]):
     )
 
 
+def resolve_model_selection(config: dict, model_dir: str) -> str:
+    """Pick the model file for this run (v1.12.3 AI model menu).
+
+    Mutates ``config`` in place (like the camera resolve in
+    main()): ``model_path`` / ``model_sha256`` become the
+    effective file + its pinned fingerprint, and a v3 -> v1
+    fallback records its reason in
+    ``config["_model_fallback_reason"]`` (surfaced through the
+    detector's provenance model_error, and logged by main()).
+
+    - "v1" (default): the stored model_path, untouched.
+    - "v3": the v3 file in ``model_dir`` when it exists AND its
+      SHA matches the pinned v3 fingerprint; otherwise fall
+      back to the v1 selection — the stored model_path, or the
+      standard v1 file in ``model_dir`` when the stored path is
+      blank — and record why. v1 is the default AND the
+      fallback: a v3 that cannot run never leaves detection
+      without a model when v1 is there.
+    - armv7: v3 has no NCNN build, so v3 always falls back.
+    Returns the effective model_path ("" when no model).
+    """
+    from model_download import (
+        EXPECTED_SHA256 as _V1_SHA,
+        EXPECTED_V3_SHA256 as _V3_SHA,
+        MODEL_FILENAME as _V1_FILE,
+        MODEL_V3_FILENAME as _V3_FILE)
+
+    version = str(config.get("model_version", "v1") or "v1").strip().lower()
+    if version not in ("v1", "v3"):
+        log.warning("unknown model_version %r — using v1", version)
+        version = "v1"
+    config["model_version"] = version
+    if version == "v1":
+        config.pop("_model_fallback_reason", None)
+        return (config.get("model_path") or "").strip()
+    # v3: no NCNN build for 32-bit ARM — fall back at once.
+    if _machine_is_armv7():
+        reason = ("v3 has no 32-bit (NCNN) model — "
+                  "using v1 instead.")
+        return _fallback_to_v1(config, model_dir, reason,
+                               _V1_FILE, _V1_SHA)
+    v3_path = os.path.join(str(model_dir or ""), _V3_FILE) \
+        if model_dir else ""
+    if not v3_path or not os.path.isfile(v3_path):
+        reason = ("v3 model is not downloaded yet — "
+                  "using v1 instead.")
+        return _fallback_to_v1(config, model_dir, reason,
+                               _V1_FILE, _V1_SHA)
+    actual = _sha256_file(v3_path)
+    if actual is None or actual.lower() != _V3_SHA.lower():
+        reason = ("v3 model on disk does not match its "
+                  "fingerprint — using v1 instead.")
+        return _fallback_to_v1(config, model_dir, reason,
+                               _V1_FILE, _V1_SHA)
+    config["model_path"] = v3_path
+    config["model_sha256"] = _V3_SHA
+    config.pop("_model_fallback_reason", None)
+    return v3_path
+
+
+def _fallback_to_v1(config: dict, model_dir: str, reason: str,
+                    v1_file: str, v1_sha: str) -> str:
+    """The v1 selection for a v3 fallback: the stored
+    model_path when one is set, else the standard v1 file in
+    the model folder when it is there, else no model (motion).
+    The reason is recorded on the config; when there is no v1
+    either, the reason says so (motion only)."""
+    stored = (config.get("model_path") or "").strip()
+    if stored:
+        config["_model_fallback_reason"] = reason
+        return stored
+    v1_path = os.path.join(str(model_dir or ""), v1_file) \
+        if model_dir else ""
+    if v1_path and os.path.isfile(v1_path):
+        config["model_path"] = v1_path
+        config["model_sha256"] = v1_sha
+        config["_model_fallback_reason"] = reason
+        return v1_path
+    config["model_path"] = ""
+    config["_model_fallback_reason"] = (
+        reason + " No v1 model is set either — motion only.")
+    return ""
+
+
 # --------------------------------------------------------------------------
 # Factory
 # --------------------------------------------------------------------------
@@ -704,6 +796,12 @@ def make_detector(config: dict):
     ``confidence_threshold`` in the worker, not here.
     """
     model_path = (config.get("model_path") or "").strip()
+    # v1.12.3: a v3 -> v1 fallback reason travels on the
+    # config (resolve_model_selection) — it becomes the
+    # detector's model_error, so the provenance records why
+    # v1 is running when v3 was picked.
+    fallback_reason = (
+        config.get("_model_fallback_reason") or "").strip() or None
     if model_path:
         try:
             if _machine_is_armv7():
@@ -718,6 +816,8 @@ def make_detector(config: dict):
                         load_labelmap_versioned(labelmap_path))
                 det = _make_ncnn_detector(config, class_names)
                 det.labelmap_version = labelmap_version
+                if fallback_reason:
+                    det.model_error = fallback_reason
                 det.provenance = model_provenance(det, config)
                 return det, "model"
             _verify_model_sha256(
@@ -740,13 +840,15 @@ def make_detector(config: dict):
                     config.get("model_sha256") or "").strip(),
             )
             det.labelmap_version = labelmap_version
+            if fallback_reason:
+                det.model_error = fallback_reason
             det.provenance = model_provenance(det, config)
             return det, "model"
         except DetectorUnavailable as exc:
             log.warning("model detector unavailable (%s); using motion", exc)
             model_error = str(exc)
     else:
-        model_error = None
+        model_error = fallback_reason
     motion = MotionDetector(
         threshold=int(config.get("motion_threshold", 25)),
         min_blob_area=int(config.get("min_blob_area", 120)),

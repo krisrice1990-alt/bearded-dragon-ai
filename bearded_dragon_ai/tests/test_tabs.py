@@ -60,15 +60,19 @@ TABS = ["live", "presence", "teach", "zones", "settings"]
 
 # Every content id the old scrolling page had, and the tab it
 # must live under now. Live keeps the live/status sections
-# (they have no tab of their own); Teach keeps Learning
-# progress with it; Presence and Zones are their own tabs.
-# Settings is deliberately NOT here: its ids are not in the
-# served page at all (see test_settings_not_on_the_front_page)
-# — its pane is built on demand, and the node test proves it.
+# (they have no tab of their own): the hero, camera status,
+# Audio & handling, Snapshots, System, Diagnostics. Presence
+# holds the presence cards PLUS the sections that already
+# had a matching tab (v1.12.3, owner's "main page ain't so
+# congested"): Today at a glance, Events, Behaviour history,
+# Feeding. Teach keeps Learning progress with it; Zones is
+# its own tab. Settings is deliberately NOT here: its ids are
+# not in the served page at all (see
+# test_settings_not_on_the_front_page) — its pane is built on
+# demand, and the node test proves it.
 PANE_CONTENT = {
-    "live": ["hero", "today", "events", "audio", "snaps", "system",
-             "diagnostics", "behaviour", "feeding"],
-    "presence": ["cards"],
+    "live": ["hero", "audio", "snaps", "system", "diagnostics"],
+    "presence": ["cards", "today", "events", "behaviour", "feeding"],
     "teach": ["teachlive", "askspot", "teachlist", "lessons",
               "teach", "learning"],
     "zones": ["zones"],
@@ -251,6 +255,18 @@ class TestTabScript(unittest.TestCase):
         self.assertIn('if (name === "settings") tick();', script)
         self.assertIn("const host = $(\"settings\");\n  if (!host) return;",
                       script)
+
+    def test_live_retry_markers_in_shipped_script(self):
+        # A failed live.mjpg load must retry and fall back
+        # (hero: newest still frame; Teach: snapshots) —
+        # the node driver proves the behaviour; this pins
+        # the wiring in the source.
+        script = _page_script()
+        self.assertIn("liveImgFailed", script)
+        self.assertIn("img.onerror", script)
+        self.assertIn("if (s.live && !liveImgFailed)", script)
+        self.assertIn("teachLiveFailed", script)
+        self.assertIn("LIVE_RETRY_MS", script)
 
     def test_pill_rule_prefers_live_frames_over_last_cycle(self):
         # The pill must show the CURRENT frame state, not the
@@ -619,6 +635,51 @@ vm.createContext(sandbox);
   check(el("camstate").title.indexOf("RTSP stream") !== -1 &&
         el("camstate").title.indexOf("last frame") !== -1,
         "pill tooltip names the source and last frame time");
+
+  // Live-view retry (v1.12.2): one failed live.mjpg load
+  // used to leave the hero (and the Teach live card) broken
+  // forever while frames flowed. Drive render() with
+  // crafted statuses and the stub hero/teach elements.
+  const heroImg = () => el("hero").children[0] || null;
+  const liveSt = {live: true, live_ok: true, live_source: "rtsp",
+                  camera_ok: true, has_frame: true, stale: false};
+  const recent2 = new Date(Date.now() - 2000).toISOString();
+  const recent3 = new Date(Date.now() - 700).toISOString();
+  // Stream live: the hero shows the live img.
+  pillCase(Object.assign({}, liveSt, {frame_at: recent2}));
+  check(heroImg() !== null && heroImg().dataset.kind === "live" &&
+        heroImg().src === "live.mjpg",
+        "hero shows the live stream while it flows");
+  // Teach card shows the same stream.
+  check(el("teachlive").innerHTML.indexOf("live.mjpg") !== -1,
+        "teach card shows the live stream while it flows");
+  // The load fails (a 503 from the connecting window):
+  // the hero must fall back to the newest still frame,
+  // and the Teach card to its snapshots picture — not sit
+  // on the broken picture.
+  heroImg().onerror();
+  el("teachliveimg").onerror();
+  pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
+  check(heroImg() !== null && heroImg().dataset.kind === "frame" &&
+        heroImg().src.indexOf("frame.jpg") === 0,
+        "hero falls back to the newest still frame when the live load fails");
+  check(el("teachlive").innerHTML.indexOf("Snapshots") !== -1,
+        "teach card falls back to snapshots when the live load fails");
+  // After the retry delay both heal: the stream is tried again.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5100);
+  pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
+  check(heroImg() !== null && heroImg().dataset.kind === "live",
+        "hero retries the live stream after the delay");
+  check(el("teachlive").innerHTML.indexOf("live.mjpg") !== -1,
+        "teach card retries the live stream after the delay");
+  // No frame at all: the hero says so in plain words, and
+  // never shows a blank that looks broken.
+  heroImg().onerror();
+  pillCase({camera_ok: false, live: true, live_ok: true,
+            live_source: "rtsp", has_frame: false, frame_at: null,
+            stale: false});
+  check(el("noframe").style.display !== "none",
+        "hero shows the no-frame message when there is no frame");
 
   console.log("TABS-OK");
 })().catch(e => {

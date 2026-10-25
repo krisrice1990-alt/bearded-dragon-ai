@@ -18,8 +18,8 @@ tested).
   (covered in test_source_mode.py);
 - direct URL never in logs / diagnostics / reports / UI:
   covered here (TestUrlNeverLeaks);
-- HA auto with zero, one, and multiple candidates: covered
-  in tests/test_camera_auto.py + test_source_mode.py;
+- HA auto-detect removal: covered in test_source_mode.py
+  (TestNoAutoDetect + TestStaleAutoWaits);
 - explicit HA entity removal after startup: covered in
   test_source_mode.py (TestUpgradeMigration);
 - snapshot age retention: covered in test_source_mode.py
@@ -46,6 +46,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
 import main as worker_main  # noqa: E402
+from camera_resolve import AUTO_REMOVED_MESSAGE  # noqa: E402
 from config import DEFAULTS  # noqa: E402
 from detector import (  # noqa: E402
     DetectorUnavailable,
@@ -609,10 +610,15 @@ class TestUrlNeverLeaks(unittest.TestCase):
             self.assertNotIn("192.168.1.42:554", blob)
 
 
-# -- picking a camera flips the mode to explicit ----------------------
+# -- the owner types the camera; no choice flow any more -----------
 
-class TestConfirmCameraSwitchesMode(unittest.TestCase):
-    def _panel(self, mode, candidates):
+class TestTypedEntitySaves(unittest.TestCase):
+    """v1.12.3: there is no camera pick / choice flow — the
+    owner types the entity id in Settings (Camera &
+    scanning) and the plain settings save persists it,
+    mode and all."""
+
+    def test_typed_entity_and_mode_persist(self):
         saved = {}
 
         def on_save(submitted):
@@ -621,64 +627,68 @@ class TestConfirmCameraSwitchesMode(unittest.TestCase):
 
         panel = PanelState(
             "", "model", tempfile.mkdtemp(),
-            settings={"source_mode": mode, "camera_entity": ""},
+            settings={"source_mode": "home_assistant_camera",
+                      "camera_entity": ""},
             settings_fields=settings_fields(), on_save=on_save)
-        panel.set_camera_candidates(candidates)
-        return panel, saved
-
-    def test_pick_makes_the_config_explicit(self):
-        panel, saved = self._panel(
-            "home_assistant_auto", ["camera.attic", "camera.barn"])
-        ok, _msg = panel.confirm_camera("camera.barn")
+        ok, _msg = panel.save_settings({
+            "camera_entity": "camera.barn",
+            "source_mode": "home_assistant_camera"})
         self.assertTrue(ok)
         self.assertEqual(saved["camera_entity"], "camera.barn")
-        # The pick flips the mode: the next start watches that
-        # exact camera instead of re-detecting.
         self.assertEqual(saved["source_mode"], "home_assistant_camera")
-        self.assertEqual(panel._source_mode, "home_assistant_camera")
-        self.assertEqual(panel.camera_entity, "camera.barn")
-        self.assertFalse(panel._camera_choice_required)
 
-    def test_unlisted_camera_still_rejected(self):
-        panel, saved = self._panel(
-            "home_assistant_auto", ["camera.attic", "camera.barn"])
-        ok, _msg = panel.confirm_camera("camera.porch")
-        self.assertFalse(ok)
-        self.assertEqual(saved, {})
+    def test_panel_shows_the_typed_entity_after_save(self):
+        # The panel's own settings refresh at once (so the
+        # next tick shows the typed entity, not the old one
+        # until the restart). The id itself is validated by
+        # config.validate_config on the writer side, not here.
+        saved = {}
+
+        def on_save(submitted):
+            saved.update(submitted)
+            return True, "Saved."
+
+        panel = PanelState(
+            "", "model", tempfile.mkdtemp(),
+            settings={"source_mode": "home_assistant_camera",
+                      "camera_entity": ""},
+            settings_fields=settings_fields(), on_save=on_save)
+        ok, _msg = panel.save_settings({
+            "camera_entity": "camera.barn",
+            "source_mode": "home_assistant_camera"})
+        self.assertTrue(ok)
+        self.assertEqual(panel.status()["settings"]["camera_entity"],
+                         "camera.barn")
 
 
-# -- auto mode in the panel -------------------------------------------
+# -- no auto mode in the panel ----------------------------------------
 
-class TestAutoModePanel(unittest.TestCase):
+class TestNoAutoModePanel(unittest.TestCase):
     def _panel(self, mode, entity=""):
         return PanelState(
             entity, "model", tempfile.mkdtemp(),
             settings={"source_mode": mode, "camera_entity": entity},
             settings_fields=settings_fields())
 
-    def test_auto_mode_label_says_auto_detect(self):
+    def test_stale_auto_status_says_plainly(self):
         panel = self._panel("home_assistant_auto")
         panel.update(
-            camera_status="Waiting for a camera choice",
+            camera_status=AUTO_REMOVED_MESSAGE,
             source_mode="home_assistant_auto",
-            source_label=("Home Assistant camera (auto-detect — "
-                          "no camera chosen yet)"),
-            camera_choice_required=True,
-            camera_candidates=["camera.attic", "camera.barn"])
+            source_label=("Auto-detect was removed — pick the "
+                          "camera yourself"))
         status = panel.status()
         self.assertEqual(status["source_mode"], "home_assistant_auto")
-        self.assertIn("auto-detect", status["source_label"])
-        self.assertTrue(status["camera_choice_required"])
-        self.assertEqual(status["camera_candidates"],
-                         ["camera.attic", "camera.barn"])
+        self.assertEqual(status["camera_status"], AUTO_REMOVED_MESSAGE)
+        self.assertIn("Auto-detect was removed",
+                      status["source_label"])
 
-    def test_source_mode_dropdown_names_all_three_modes(self):
+    def test_source_mode_dropdown_names_two_modes(self):
         panel = self._panel("direct_rtsp")
         status = panel.status()
         fields = {f["key"]: f for f in status["settings_form"]["fields"]}
         self.assertEqual(fields["source_mode"]["choices"],
-                         ["direct_rtsp", "home_assistant_camera",
-                          "home_assistant_auto"])
+                         ["direct_rtsp", "home_assistant_camera"])
 
 
 if __name__ == "__main__":

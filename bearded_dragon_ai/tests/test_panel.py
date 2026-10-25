@@ -339,6 +339,38 @@ class TestPanelHttp(PanelStateCase):
         self.assertIn(b"\xff\xd8LIVE1", buf)
         self.assertIn(b"\xff\xd8LIVE2", buf)
 
+    def test_live_mjpg_503_when_source_failed(self):
+        # A source that has failed outright gets an honest
+        # error at once — not a hang, not an empty stream.
+        self.state.attach_live(FakeLiveSource(frames=(), ok=False))
+        code, body = self.fetch("/live.mjpg")
+        self.assertEqual(code, 503)
+        self.assertEqual(body, b"camera stream unavailable")
+
+    def test_live_mjpg_503_when_source_has_no_frame_yet(self):
+        # A source that is still connecting (no frame, no
+        # failure) waits briefly, then answers 503 — the
+        # page's retry logic, not an empty stream, is what
+        # heals this. The wait is 5s server-side, so this
+        # fetch needs a longer client timeout than the
+        # helper's 5s.
+        self.state.attach_live(FakeLiveSource(frames=(), ok=True))
+        req = urllib.request.Request(self.base + "/live.mjpg")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                code, body = resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            code, body = exc.code, exc.read()
+        self.assertEqual(code, 503)
+        self.assertEqual(body, b"camera stream unavailable")
+
+    def test_hero_shows_no_frame_message(self):
+        # The clear "no frame yet" state is in the served
+        # page itself: a Live tab with no frame says so in
+        # plain words, never a blank that looks broken.
+        _code, body = self.fetch("/")
+        self.assertIn(b"Waiting for the first frame", body)
+
     def test_post_is_405(self):
         code, _ = self.fetch("/", method="POST", data=b"{}")
         self.assertEqual(code, 405)
@@ -458,8 +490,10 @@ class TestPanelHaRedesign(PanelStateCase):
     """HA-native redesign (v1.10.1, presentation only): the
     approved Stage 2 design — HA theme variables instead of
     the hard-coded dark palette, flat 12px cards, tab bar
-    (v1.12.2 — was a jump row), Settings at the top (v1.11.0), Diagnostics / Behaviour history /
-    Feeding after System, a proper camera status row, HA-blue
+    (v1.12.2 — was a jump row), Settings at the top (v1.11.0),
+    Diagnostics after System on Live (v1.12.3: Behaviour
+    history / Feeding / Today / Events moved to the Presence
+    tab), a proper camera status row, HA-blue
     primary buttons, a small art banner, and the mobile
     stacking rules. No section, setting, button or field is
     renamed or removed here — only the presentation."""
@@ -513,26 +547,35 @@ class TestPanelHaRedesign(PanelStateCase):
         found = re.findall(r"<h2[^>]*>([^<]+)</h2>", text)
         # v1.12.2: the headings are grouped into tab panes, so
         # DOM order follows tab order — Live's sections first
-        # (Today, Events, Audio, Snapshots, System,
-        # Diagnostics, Behaviour, Feeding), then Presence,
-        # Teach (+ Learning), Zones. Settings is NOT a heading
-        # on this page at all any more (owner's "not on the
-        # front page"): it opens as its own view behind the
-        # Settings tab. No other heading is added, removed or
-        # renamed — only grouped.
+        # (Audio, Snapshots, System, Diagnostics), then
+        # Presence (its cards, then Today, Events, Behaviour,
+        # Feeding — v1.12.3, owner's "main page ain't so
+        # congested": the sections that already had a matching
+        # tab moved off the front page), then Teach (+ Learning),
+        # Zones. Settings is NOT a heading on this page at all
+        # any more (owner's "not on the front page"): it opens
+        # as its own view behind the Settings tab. No other
+        # heading is added, removed or renamed — only grouped.
         self.assertEqual(found, [
-            "Today at a glance", "Events",
             "Audio & handling", "Snapshots",
-            "System", "Diagnostics", "Behaviour history", "Feeding",
-            "Presence",
+            "System", "Diagnostics",
+            "Presence", "Today at a glance", "Events",
+            "Behaviour history", "Feeding",
             "Teach the AI", "Learning progress", "Zones"])
-        # The Audio & handling section sits after Events,
-        # before Snapshots; the v1.10.0 sections sit after
-        # System, in that order.
+        # The Audio & handling section sits first on Live,
+        # before Snapshots; System sits before Diagnostics.
         self.assertLess(text.index(">Audio & handling</h2>"),
                         text.index(">Snapshots</h2>"))
         self.assertLess(text.index("<h2>System</h2>"),
                         text.index("<h2>Diagnostics</h2>"))
+        # The moved sections sit under Presence, after its
+        # heading, in their old order.
+        self.assertLess(text.index(">Presence</h2>"),
+                        text.index(">Today at a glance</h2>"))
+        self.assertLess(text.index(">Events</h2>"),
+                        text.index(">Behaviour history</h2>"))
+        self.assertLess(text.index(">Behaviour history</h2>"),
+                        text.index(">Feeding</h2>"))
 
     def test_live_stream_url_hint_names_stream_slot(self):
         # RTSP-only (v1.11.0): where the owner pastes the URL,
@@ -771,6 +814,11 @@ def form_values(fields, **overrides):
             # submit is a real mode, never the "x" every other
             # str field gets (validate_config rightly refuses it).
             values[field["key"]] = "direct_rtsp"
+        elif kind == "model_version":
+            # v1.12.3: the AI model menu — a plausible submit is
+            # a real version, never "x" (validate_config rightly
+            # refuses it).
+            values[field["key"]] = "v1"
         elif kind == "password":
             values[field["key"]] = ""
         elif field["key"] in ("quiet_hours_start", "quiet_hours_end"):
@@ -918,6 +966,7 @@ class TestPanelSettingsForm(PanelStateCase):
          ["source_mode", "camera_entity", "scan_interval",
           "analysis_width", "live_stream_url", "audio_enabled",
           "audio_threshold"]),
+        ("AI model", ["model_version"]),
         ("Snapshots & storage",
          ["snapshot_on_event", "max_snapshots",
           "retention_days_observations", "retention_days_summaries",
@@ -968,18 +1017,23 @@ class TestPanelSettingsForm(PanelStateCase):
         # model menus are gone and their 12 options are fenced
         # — still in the add-on options, still used by the
         # detector, just not editable in the panel. model_path
-        # is in no group at all.
+        # is in no group at all. v1.12.3: the AI model menu is
+        # back, slim — ONE field, the v1/v3 version switch
+        # (model_version) — while the advanced file-path fields
+        # (model_path, model_sha256, labelmap_path) stay fenced.
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
         groups, text = self._groups_from_page(body)
         titles = [title for title, _keys in groups]
         self.assertNotIn("Teach the AI", titles)
-        self.assertEqual(len(groups), 5)
-        self.assertNotIn("AI model", titles)
+        self.assertEqual(len(groups), 6)
         self.assertNotIn("Detection", titles)
         self.assertNotIn("Zones & behaviour", titles)
         flat = [key for _title, keys in groups for key in keys]
         self.assertNotIn("model_path", flat)
+        self.assertEqual(
+            [key for title, keys in groups for key in keys
+             if title == "AI model"], ["model_version"])
         for fenced in ("motion_threshold", "min_blob_area",
                        "confidence_threshold",
                        "moving_motion_threshold",
@@ -1062,11 +1116,12 @@ class TestPanelSettingsForm(PanelStateCase):
         # the same: their 12 keys still live in the add-on
         # options and the detector keeps using them, but they
         # are not editable in the panel — the menus are gone,
-        # the values survive every save. The menus therefore
-        # group 23 keys.
-        self.assertEqual(len(OPTION_KINDS), 41)
-        self.assertEqual(len(flat), 23)
-        self.assertEqual(len(set(flat)), 23, "a key is rendered twice")
+        # the values survive every save. v1.12.3 brings the AI
+        # model menu back slim — model_version only — so the
+        # menus group 24 keys.
+        self.assertEqual(len(OPTION_KINDS), 42)
+        self.assertEqual(len(flat), 24)
+        self.assertEqual(len(set(flat)), 24, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
@@ -1405,7 +1460,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 41)
+        self.assertEqual(len(fields), 42)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -2183,7 +2238,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 41)
+        self.assertEqual(len(OPTION_KINDS), 42)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",
@@ -3431,7 +3486,8 @@ class TestPanelModelDownload(PanelStateCase):
     BODY = b"\xff\xd8fake-onnx-model-bytes"
     MODEL_NAME = "bearded_dragon.onnx"
     LABELMAP = ("# version: 1\n"
-                "# label map for bearded_dragon.onnx v1.0.0\n"
+                "# label map for Spike's models "
+                "(bearded_dragon v1.0.0 / v3.0.0)\n"
                 "0 bearded_dragon\n1 heating_lamp\n")
 
     def setUp(self):

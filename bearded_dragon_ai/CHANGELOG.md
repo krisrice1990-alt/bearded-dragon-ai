@@ -1,5 +1,56 @@
 # Changelog
 
+## 1.12.3 (2026-10-25)
+
+One update, everything in it: the tab bar, the Live-view fix,
+the pill fix, the auto-detect removal, the v1/v3 model switch,
+and the tab cleanup. Version is 1.12.3, not 1.12.2, because
+1.12.2 was pushed while the tree was still being edited — its
+shipped webui.py matched neither the suite-tested version nor
+the file on disk — so 1.12.3 is the settled release of all of
+it, verified as one build (see below).
+
+- Auto-detect is gone, entirely (owner: auto-detect "is f***ing
+  everything up"). There are only two ways to find the camera
+  now, and the owner finds it himself: Direct RTSP (he pastes
+  the RTSP URL) and Home Assistant camera (he types the camera
+  entity id). No auto-discovery, no probing, no candidate list,
+  no fallback to another camera when the configured one fails
+  (only the configured entity is ever tried). A config still
+  set to auto-detect does NOT silently pick a camera: the
+  add-on stays up, detection waits, and the panel says in plain
+  words that auto-detect was removed and he must pick the camera
+  himself (URL or entity id). The settings hint says the same.
+  Audio detection is unchanged.
+- AI model switch in Settings (owner: the v3 work goes in this
+  same update). A slim "AI model" menu, v1 or v3. v1 is the
+  default AND the fallback: if v3 is picked but its file is
+  not downloaded yet, does not match its fingerprint, or the
+  box is 32-bit ARM (v3 has no NCNN build), v1 runs instead and
+  the panel says why. v3 is the newer 640px retrain (better on
+  Spike's photo, lower overall accuracy) as its own versioned
+  release asset — it is never written over v1.0.0. The Teach
+  spot offers the download for whichever version is picked and
+  missing. The download stays pinned and fingerprint-verified,
+  one file per version.
+- The front page is less congested (owner: "take those columns
+  from the main page and put them up there"). Today at a glance,
+  Events, Behaviour history and Feeding moved from the Live tab
+  to the Presence tab — those are the sections that already had
+  a matching tab. Audio & handling, Snapshots, System and
+  Diagnostics have no tab, so they stay on Live with the live
+  view (hero, latest frame, camera status). No new tabs, no
+  section renamed or removed. The sections keep their ids, so
+  the status tick still fills them the same way.
+- Everything from 1.12.2 is in this release, unchanged: the tab
+  bar (Live / Presence / Teach / Zones / Settings, only its own
+  section under the bar, pill above it, active tab survives the
+  refresh); Settings not on the front page (built on demand
+  behind its tab); the Live-view self-heal (a failed live.mjpg
+  load falls back to the newest still frame and retries the
+  stream after 5 seconds, never a broken picture forever); the
+  status pill showing the current frame state.
+
 ## 1.12.2 (2026-10-25)
 
 - Panel tab bar (owner's screenshot of v1.12.0 on his phone):
@@ -21,6 +72,17 @@
   and a tap pulls a fresh status tick so the menus (starting
   with Camera & scanning) fill in at once. Off its tab the
   view is hidden — never a section to scroll to.
+- Live view heals itself (owner's log: the worker had frames
+  from 14:32 but the Live tab showed no picture at 14:46).
+  The hero img — and the Teach live card's img — were created
+  once, so one failed live.mjpg load (a 503 from the
+  connecting window, or any transient drop) left a broken
+  picture forever while frames flowed. Now a failed load
+  falls back to the newest still frame (hero) or the
+  snapshots picture (Teach), and the stream is retried after
+  5 seconds. No frame at all still says "Waiting for the
+  first frame…" in plain words, never a blank that looks
+  broken. Panel only — no detection change.
 - Status pill shows the CURRENT frame state (owner's 14:32
   log: the pill said "Camera unreachable" while frames were
   starting to flow). The pill used to repeat the last
