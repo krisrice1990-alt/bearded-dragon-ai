@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.12.9
+
+- Live stream fixed at the source: the live video now streams
+  over Transfer-Encoding: chunked instead of the close-delimited
+  form (Connection: close, ends at EOF). Chunked is the standard
+  HTTP/1.1 streaming format — each multipart part goes out as one
+  chunk, and a clean end is the terminating 0-chunk. The
+  close-delimited form was the only response-visible change since
+  the video streamed steadily in the panel (the stream code was
+  identical from v1.11.0 through v1.12.1), and the prime suspect
+  for live.mjpg never displaying through Ingress on 1.12.5 while
+  the server provably served it. Keep-alive stays on, so after a
+  clean end the connection is still usable for the next request.
+  The v1.12.5 keepalive (re-send the last frame through gaps)
+  and the 30-second send timeout are unchanged, and the v1.12.7
+  hero fallback is unchanged: a live failure still falls back to
+  the newest still at once.
+- Clean stream end lands the hero on the newest still, never
+  frozen: a browser fires `load` (not `error`) when a chunked
+  response completes cleanly, and v1.12.5's "the img fires
+  onerror when the stream ends" was only ever server-verified.
+  The live img now has an onload handler — if the status already
+  says the source is not live, it falls back to the newest still
+  at once, exactly like a failed load; if the status still says
+  live, it only records the end (tearing the img down there
+  would spin a reload loop if a browser fires load per part).
+  Backstop: a live img whose source has stayed dead past 90
+  seconds (past any single reconnect gap, backoff cap 60s)
+  retires to the newest still on the next tick. During that
+  window the hero shows the newest frame with the pill saying
+  the feed is stale/unreachable — honest, not a fake live feed.
+  A clean end only happens on terminal source failure (or panel
+  shutdown), which does not self-recover, so no resumed frames
+  are missed. The Teach live card is unchanged (its stream
+  benefits from chunked delivery; its own clean-end handling is
+  a follow-up, not this build).
+- Ingress behaviour itself cannot be verified from here (no
+  Home Assistant/Supervisor on the build machine) — the owner's
+  live test is the final proof. If the video streams steady
+  after this update, the close-delimited form was the problem;
+  if it still fails, the cause is elsewhere (Ingress config /
+  phone browser) and needs observation from his side.
+- Panel + stream server only — no detection change, no new
+  option, no settings removed or renamed.
+
 ## 1.12.8 (2026-10-25)
 
 Kaggle CLI inside the add-on image, so the panel's Test login

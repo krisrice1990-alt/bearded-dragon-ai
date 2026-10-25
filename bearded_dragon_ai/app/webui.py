@@ -1155,8 +1155,30 @@ let liveImgFailedAt = 0;
 // not itself failed still stays through a transient gap.
 let lastHeroStatus = null;
 let frameImgFailed = false;
+// Clean stream end (v1.12.9): a chunked stream ends with the
+// terminating 0-chunk, and a browser fires `load` (not
+// `error`) when a response completes cleanly — v1.12.5's
+// "the img fires onerror when the stream ends" was only ever
+// server-verified (raw socket sees EOF), never
+// browser-verified. So a clean end must land the hero on the
+// newest still too, never frozen on its last frame. The
+// `load` handler below does that when the status already says
+// the source is not live; the dead-duration retirement below
+// is the backstop for a silent end (no event fired, or fired
+// while the status still said live). LIVE_DEAD_MS is 90s:
+// past any single reconnect gap (backoff cap 60s), so a
+// transient gap can never trigger it — only a source that
+// stays dead. A fresh live img resets the end flag; the live
+// branch never re-creates an img on the flag alone, so a
+// `load` that fires early (first part, if a browser does
+// that) cannot spin the stream into a reload loop.
+const LIVE_DEAD_MS = 90000;
+let liveImgEnded = false;
+let liveFalseSince = 0;
 function setHero(s){
   lastHeroStatus = s;
+  if (s.live) liveFalseSince = 0;
+  else if (!liveFalseSince) liveFalseSince = Date.now();
   const hero = $("hero");
   $("chipcam").textContent = s.camera_entity;
   let img = hero.querySelector("img");
@@ -1181,6 +1203,23 @@ function setHero(s){
         // frame state, never a guess.
         if (lastHeroStatus) setHero(lastHeroStatus);
       };
+      img.onload = function(){
+        // The stream ended cleanly (chunked 0-chunk): the
+        // response is complete, so this img will never show
+        // another frame — it is frozen from here on. If the
+        // status already says the source is not live, fall
+        // back to the newest still at once, exactly like a
+        // failed load. If the status still says live, just
+        // record the end: the tick's dead-duration check
+        // retires the img once the source is confirmed dead,
+        // and a fresh stream (retry) resets the flag.
+        liveImgEnded = true;
+        if (lastHeroStatus && !lastHeroStatus.live){
+          liveImgFailed = true; liveImgFailedAt = Date.now();
+          if (lastHeroStatus) setHero(lastHeroStatus);
+        }
+      };
+      liveImgEnded = false;
       img.src = "live.mjpg"; hero.prepend(img);
       const nf = $("noframe"); if (nf) nf.style.display = "none";
     }
@@ -1197,7 +1236,13 @@ function setHero(s){
   // the img removed. Only a failed img falls back to stills.
   // The chip above already says the feed is stale while it
   // lasts, so keeping the picture is honest, not a fake feed.
-  if (img && img.dataset.kind === "live" && !liveImgFailed) return;
+  // v1.12.9: unless the stream has ended and the source has
+  // stayed dead past LIVE_DEAD_MS — then the img is a frozen
+  // frame from a completed response, and it retires to the
+  // newest still below. A gap shorter than that keeps the img
+  // (the stream may still resume).
+  const liveDeadMs = liveFalseSince ? Date.now() - liveFalseSince : 0;
+  if (img && img.dataset.kind === "live" && !liveImgFailed && liveDeadMs <= LIVE_DEAD_MS) return;
   if (img && img.dataset.kind === "live"){ img.remove(); img = null; }
   if (!s.has_frame){
     // No frame at all: say so in plain words. The "Waiting
@@ -5386,10 +5431,33 @@ def _make_handler(state: PanelState):
             (_LIVE_SEND_TIMEOUT_S) bounds a viewer that
             stopped draining, so one wedged phone cannot
             hold its handler thread forever — a timed-out
-            write ends the stream like a closed one. A
-            source that truly fails (failed()) still ends
-            the stream at once, so the page falls back to
-            stills and says so; nothing here fakes a feed.
+            write ends the stream. A source that truly
+            fails (failed()) still ends the stream at once,
+            so the page falls back to stills and says so;
+            nothing here fakes a feed.
+
+            Chunked (v1.12.9): the stream used to be
+            close-delimited (Connection: close, no
+            Content-Length, ends at EOF) — the least
+            standard way to stream over HTTP/1.1, and the
+            only response-visible change since the video
+            streamed steadily in the panel. A close-delimited
+            response is what proxies and browsers expect
+            least: it is the prime suspect for live.mjpg
+            never displaying through Ingress on 1.12.5,
+            while the server provably served it. The stream
+            is now chunked (Transfer-Encoding: chunked):
+            each multipart part goes out as one chunk, and
+            a clean end is the terminating 0-chunk — the
+            standard HTTP/1.1 streaming format, the one
+            proxies and browsers handle best. Keep-alive
+            stays on (the default), so after a clean end
+            the connection is still usable for the next
+            request instead of being thrown away. The
+            terminating chunk is written only on a clean
+            break (source failed, panel stopping) — never
+            when the viewer went away mid-write, where
+            there is nobody left to read it.
             """
             source = state.acquire_live_source()
             if source is None:
@@ -5435,19 +5503,26 @@ def _make_handler(state: PanelState):
                     "Content-Type",
                     "multipart/x-mixed-replace; boundary=frame")
                 self.send_header("Cache-Control", "no-store")
-                # Close-delimited stream: the browser only
-                # knows the stream ended when this connection
-                # closes, so keep-alive must be off for it —
-                # without this, breaking out of the loop below
-                # (source failed, viewer gone) left the
-                # connection open and the picture frozen on
-                # its last frame forever, the page never
-                # falling back to stills. With it, ending the
-                # stream actually ends it: the img fires
-                # onerror and the retry path runs.
-                self.send_header("Connection", "close")
+                # Chunked stream (v1.12.9): each part goes out
+                # as one chunk, and a clean end is the
+                # terminating 0-chunk. This replaces the
+                # v1.12.5 close-delimited form (Connection:
+                # close, ends at EOF), which was the only
+                # response-visible change since the video
+                # streamed steadily — and the prime suspect
+                # for live.mjpg never displaying through
+                # Ingress. Chunked is the standard HTTP/1.1
+                # streaming format: proxies and browsers
+                # handle it best, and keep-alive stays on, so
+                # the connection survives a clean end for the
+                # next request instead of being thrown away.
+                # The old form's failure mode is gone too: a
+                # break out of the loop below used to leave
+                # the keep-alive connection open with the
+                # picture frozen; now the 0-chunk ends the
+                # response, and the page sees the end at once.
+                self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
-                self.close_connection = True
                 # A long-lived write: bound how long a stalled
                 # viewer can wedge this handler thread. The
                 # timeout bites on writes only — this handler
@@ -5458,12 +5533,15 @@ def _make_handler(state: PanelState):
                     pass
 
                 def _part(data: bytes) -> None:
-                    self.wfile.write(
+                    part = (
                         b"--frame\r\n"
                         b"Content-Type: image/jpeg\r\n"
                         b"Content-Length: "
                         + str(len(data)).encode("ascii")
                         + b"\r\n\r\n" + data + b"\r\n")
+                    self.wfile.write(
+                        ("%x\r\n" % len(part)).encode("ascii")
+                        + part + b"\r\n")
                     self.wfile.flush()
 
                 try:
@@ -5497,6 +5575,22 @@ def _make_handler(state: PanelState):
                         ConnectionAbortedError, TimeoutError):
                     pass  # the viewer closed the page, or
                     # stopped draining it; nothing to do
+                else:
+                    # Clean break (source failed, panel
+                    # stopping): end the chunked response
+                    # with the terminating 0-chunk, so the
+                    # page sees the end at once and falls
+                    # back to stills — and the connection
+                    # stays usable for the next request.
+                    # (No terminator on the except path:
+                    # the viewer is gone, nobody reads it.)
+                    try:
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError,
+                            ConnectionAbortedError, TimeoutError,
+                            OSError):
+                        pass
             finally:
                 release = getattr(source, "release", None)
                 if release is not None:

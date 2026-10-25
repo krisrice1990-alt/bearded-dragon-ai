@@ -22,6 +22,18 @@ this run). Two defects in the code, both fixed here:
 Also: a stalled viewer no longer wedges its handler thread
 forever (send timeout), and a source that truly fails still
 ends the stream at once — honest failure, never a fake feed.
+
+Chunked (v1.12.9): the stream used to be close-delimited
+(Connection: close, ends at EOF) — the only response-visible
+change since the video streamed steadily, and the prime
+suspect for live.mjpg never displaying through Ingress. It is
+now Transfer-Encoding: chunked: each part is one chunk, and
+a clean end is the terminating 0-chunk — the standard
+HTTP/1.1 streaming format. Keep-alive stays on, so after a
+clean end the connection is still usable for the next
+request. The tests below read the raw stream, so they parse
+the chunk framing themselves (see _dechunk) instead of
+assuming bare multipart bytes.
 """
 
 import os
@@ -118,6 +130,79 @@ def _read_until(sock, marker, count=1, deadline_s=10.0):
     return buf, False
 
 
+def _read_headers(sock, deadline_s=5.0):
+    """Read the response header block; return (headers, rest).
+
+    headers is the decoded header text (status line included);
+    rest is any body bytes that arrived with it.
+    """
+    buf = b""
+    deadline = time.monotonic() + deadline_s
+    sock.settimeout(max(0.1, deadline - time.monotonic()))
+    while b"\r\n\r\n" not in buf and time.monotonic() < deadline:
+        try:
+            chunk = sock.recv(4096)
+        except socket.timeout:
+            break
+        if not chunk:
+            break
+        buf += chunk
+    head, _, rest = buf.partition(b"\r\n\r\n")
+    return head.decode("latin-1", "replace"), rest
+
+
+def _dechunk(buf):
+    """Parse chunked framing from raw bytes.
+
+    Returns (payloads, terminated, rest): payloads is the list
+    of chunk bodies in order; terminated is True once the
+    0-chunk (plus its trailing CRLF) was seen; rest is any
+    bytes past the parsed prefix (a partial chunk, or data
+    after the terminator).
+    """
+    payloads = []
+    i = 0
+    while True:
+        j = buf.find(b"\r\n", i)
+        if j == -1:
+            return payloads, False, buf[i:]
+        try:
+            size = int(buf[i:j].split(b";", 1)[0].strip(), 16)
+        except ValueError:
+            return payloads, False, buf[i:]
+        start = j + 2
+        if size == 0:
+            return payloads, buf[start:start + 2] == b"\r\n", \
+                buf[start + 2:]
+        if len(buf) < start + size + 2:
+            return payloads, False, buf[i:]
+        payloads.append(buf[start:start + size])
+        i = start + size + 2
+
+
+def _read_until_terminated(sock, deadline_s=5.0):
+    """Read until the chunked 0-chunk terminator, or EOF/deadline.
+
+    Returns (buf, terminated, eof).
+    """
+    buf = b""
+    deadline = time.monotonic() + deadline_s
+    sock.settimeout(max(0.1, deadline - time.monotonic()))
+    while time.monotonic() < deadline:
+        _, terminated, _ = _dechunk(buf)
+        if terminated:
+            return buf, True, False
+        try:
+            chunk = sock.recv(65536)
+        except socket.timeout:
+            break
+        if not chunk:
+            return buf, False, True
+        buf += chunk
+    _, terminated, _ = _dechunk(buf)
+    return buf, terminated, False
+
+
 def _wait_for_eof(sock, deadline_s=5.0):
     """True when the server closes the connection before the deadline."""
     deadline = time.monotonic() + deadline_s
@@ -201,17 +286,81 @@ class LiveKeepaliveCase(unittest.TestCase):
                 "resumed frame never arrived on the same stream")
             _assert_still_open(sock)
 
-    def test_stream_ends_at_once_when_the_source_truly_fails(self):
+    def test_stream_sends_chunked_headers(self):
+        # The stream is Transfer-Encoding: chunked (v1.12.9),
+        # not the close-delimited form: no Connection: close,
+        # no Content-Length on the stream response.
+        self.source.serve(FRAME_A)
+        sock = self._open_stream()
+        head, _ = _read_headers(sock)
+        lower = head.lower()
+        self.assertIn("200", head.splitlines()[0],
+                      "stream did not answer 200: %r" % head)
+        self.assertIn("multipart/x-mixed-replace", lower)
+        self.assertIn("transfer-encoding: chunked", lower,
+                      "stream is not chunked: %r" % head)
+        self.assertNotIn("connection: close", lower,
+                         "close-delimited form survived: %r" % head)
+        self.assertNotIn("content-length:", lower,
+                         "a stream response must not carry "
+                         "Content-Length: %r" % head)
+
+    def test_chunk_framing_is_exact(self):
+        # Each part goes out as exactly one chunk: the
+        # declared size matches the part bytes, chunks are
+        # CRLF-terminated, and every part is a well-formed
+        # multipart part carrying the frame.
+        self.source.serve(FRAME_A)
+        with mock.patch.object(webui, "_LIVE_KEEPALIVE_S", 0.4):
+            sock = self._open_stream()
+            buf, eof = _read_until(sock, FRAME_A, count=2)
+            self.assertFalse(eof, "stream closed during the gap")
+            head, _, body = buf.partition(b"\r\n\r\n")
+            payloads, terminated, _ = _dechunk(body)
+            self.assertFalse(terminated,
+                             "stream ended while it should flow")
+            self.assertGreaterEqual(len(payloads), 2,
+                "fewer than 2 chunks for 2 frames: %d" % len(payloads))
+            for payload in payloads:
+                self.assertTrue(payload.startswith(b"--frame\r\n"),
+                                "chunk is not a multipart part: %r"
+                                % payload[:40])
+                self.assertTrue(payload.endswith(b"\r\n"),
+                                "part missing its trailing CRLF")
+                self.assertIn(
+                    b"Content-Length: %d\r\n\r\n" % len(FRAME_A),
+                    payload, "part Content-Length does not match "
+                    "the frame: %r" % payload[:120])
+                self.assertIn(FRAME_A, payload,
+                              "chunk does not carry the frame")
+
+    def test_stream_ends_with_terminating_chunk_when_the_source_truly_fails(self):
         # Honest failure stays: a dead source ends the stream
         # (the page falls back to stills and says so), it is
-        # never papered over with keepalives.
+        # never papered over with keepalives. The end is now
+        # the chunked 0-chunk — not EOF: keep-alive stays on,
+        # so the same connection answers the next request.
         self.source.serve(FRAME_A)
         sock = self._open_stream()
         buf, eof = _read_until(sock, FRAME_A, count=1)
         self.assertFalse(eof)
         self.source.die()
-        self.assertTrue(_wait_for_eof(sock, deadline_s=5.0),
-            "stream stayed open after the source died")
+        buf, terminated, eof = _read_until_terminated(
+            sock, deadline_s=5.0)
+        self.assertFalse(eof, "connection closed instead of "
+                         "ending cleanly with the 0-chunk")
+        self.assertTrue(terminated,
+                        "stream did not end with the 0-chunk "
+                        "after the source died")
+        # The connection is still usable afterwards.
+        sock.settimeout(5)
+        sock.sendall(
+            b"GET /api/status HTTP/1.1\r\nHost: localhost\r\n"
+            b"Connection: close\r\n\r\n")
+        head, _ = _read_headers(sock, deadline_s=5.0)
+        self.assertIn("200", head.splitlines()[0],
+                      "connection not reusable after the stream "
+                      "ended: %r" % head)
 
     def test_stalled_viewer_does_not_wedge_the_server(self):
         # A viewer that stops draining must not hold its

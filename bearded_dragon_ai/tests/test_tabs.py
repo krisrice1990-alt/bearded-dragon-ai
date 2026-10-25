@@ -752,6 +752,41 @@ vm.createContext(sandbox);
             stale: false});
   check(el("noframe").style.display !== "none",
         "hero shows the no-frame message when there is no frame");
+  // Clean stream end (v1.12.9): a chunked stream ends with
+  // the terminating 0-chunk, and a browser fires `load` (not
+  // `error`) when a response completes cleanly — v1.12.5's
+  // "the img fires onerror when the stream ends" was only
+  // ever server-verified (raw socket sees EOF), never
+  // browser-verified. The hero must land on the newest still,
+  // never frozen — and a `load` that fires while the stream
+  // is still flowing must NOT tear it down. Rebuild the live
+  // stream first (the retry delay has passed).
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5100);
+  pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
+  check(heroImg() !== null && heroImg().dataset.kind === "live",
+        "hero shows the live stream again before the clean-end checks");
+  const liveEl3 = heroImg();
+  // `load` fires while the status still says live (an early
+  // load, or the stream ended just as the status was taken):
+  // the img stays — tearing it down here would spin a reload
+  // loop if `load` fires per part, and the tick's
+  // dead-duration check retires it once the source is
+  // confirmed dead.
+  heroImg().onload();
+  check(heroImg() === liveEl3 && heroImg().dataset.kind === "live",
+        "hero keeps the live stream when load fires while it is live");
+  // A transient gap right after: the img still stays.
+  pillCase(Object.assign({}, liveSt, {live: false, live_ok: false,
+            live_mode: "snapshots", frame_at: recent3}));
+  check(heroImg() === liveEl3 && heroImg().dataset.kind === "live",
+        "hero keeps the live stream through a gap after an early load");
+  // The source truly fails and the stream ends cleanly: with
+  // the status already dead, `load` falls back to the newest
+  // still at once — never a frozen frame.
+  heroImg().onload();
+  check(heroImg() !== null && heroImg().dataset.kind === "frame" &&
+        heroImg().src && heroImg().src.indexOf("frame.jpg") === 0,
+        "hero falls back to the newest still when the stream ends cleanly");
 
   console.log("TABS-OK");
 })().catch(e => {
