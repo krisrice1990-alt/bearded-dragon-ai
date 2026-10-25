@@ -685,6 +685,11 @@ def form_values(fields, **overrides):
             values[field["key"]] = "crash, camera_offline"
         elif kind == "log_level":
             values[field["key"]] = "info"
+        elif kind == "camera_source":
+            # v1.10.2: only "frigate" / "frigate_or_ha" pass
+            # validation — the plain "x" every other str field
+            # gets is rightly refused.
+            values[field["key"]] = "frigate"
         elif kind == "password":
             values[field["key"]] = ""
         elif field["key"] == "frigate_url":
@@ -837,7 +842,7 @@ class TestPanelSettingsForm(PanelStateCase):
     EXPECTED_GROUPS = [
         ("Camera & scanning",
          ["camera_entity", "scan_interval", "analysis_width",
-          "frigate_url", "frigate_camera"]),
+          "camera_source", "frigate_url", "frigate_camera"]),
         ("Detection",
          ["motion_threshold", "min_blob_area", "confidence_threshold",
           "moving_motion_threshold"]),
@@ -948,11 +953,14 @@ class TestPanelSettingsForm(PanelStateCase):
         groups, text = self._groups_from_page(body)
         self.assertEqual(groups, self.EXPECTED_GROUPS)
         flat = [key for _title, keys in groups for key in keys]
-        # The app has 36 options (amendment #3, v1.5.3: the
+        # The app has 41 options (amendment #3, v1.5.3: the
         # removed temperature_entity / humidity_entity exist
         # nowhere — no Environment sensors menu; v1.7.0 added
-        # zones_json as the 34th). Since v1.5.4
-        # the settings menus group 32 of them exactly once;
+        # zones_json as the 34th; v1.9.5 added frigate_url /
+        # frigate_camera; v1.10.0 added the quiet-hours and
+        # feeding options; v1.10.2 added camera_source as the
+        # 41st). Since v1.5.4
+        # the settings menus group 34 of them exactly once;
         # model_path is the one exception BY DESIGN — it renders
         # exactly once across the page in the bottom Teach the
         # AI spot's chooser, never in a settings menu.
@@ -968,10 +976,10 @@ class TestPanelSettingsForm(PanelStateCase):
         # the panel is the app itself, so neither is a setting
         # to change from inside the panel — both still live in
         # the add-on options and survive every save. The menus
-        # therefore group 31 keys.
-        self.assertEqual(len(OPTION_KINDS), 40)
-        self.assertEqual(len(flat), 33)
-        self.assertEqual(len(set(flat)), 33, "a key is rendered twice")
+        # therefore group 34 keys.
+        self.assertEqual(len(OPTION_KINDS), 41)
+        self.assertEqual(len(flat), 34)
+        self.assertEqual(len(set(flat)), 34, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
@@ -1251,9 +1259,9 @@ class TestPanelModelPicker(PanelStateCase):
 class TestPanelEnvOptionsRemoved(PanelStateCase):
     """Amendment #3 (v1.5.3): temperature_entity / humidity_entity
     were removed from the build entirely. The panel's field list
-    is the app's 40 options with no sign of them, and a real panel
+    is the app's 41 options with no sign of them, and a real panel
     save through the real SelfConfigWriter writes exactly those
-    34 keys — the removed ones are not written back."""
+    35 keys — the removed ones are not written back."""
 
     def setUp(self):
         super().setUp()
@@ -1294,7 +1302,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 40)
+        self.assertEqual(len(fields), 41)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -1319,7 +1327,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
         written = options_calls[0]["options"]
         # The change went through…
         self.assertEqual(written["scan_interval"], 25)
-        # …and the written set is exactly the app's 40 options.
+        # …and the written set is exactly the app's 41 options.
         self.assertEqual(set(written), set(OPTION_KINDS))
         self.assertNotIn("temperature_entity", written)
         self.assertNotIn("humidity_entity", written)
@@ -2018,7 +2026,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 40)
+        self.assertEqual(len(OPTION_KINDS), 41)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",

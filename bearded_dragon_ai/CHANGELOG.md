@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.10.2 (2026-10-25)
+
+- Camera source option (new setting `camera_source` in
+  Camera & scanning, 41 options): "frigate" (default —
+  Frigate only, exactly as before) or "frigate_or_ha"
+  (Frigate first, Home Assistant camera as fallback). In
+  the fallback mode a Frigate failure falls through to the
+  old chain — one held-open Home Assistant MJPEG stream,
+  then camera_proxy snapshots (configured entity first,
+  then the other cameras Home Assistant knows about) —
+  with the same backoff while failing instead of hammering
+  a refusing camera, and the stream hold is released the
+  moment Frigate answers again, freeing the Tapo stream
+  slot. The panel, full report, learning report and
+  diagnostics all say which mode is active and which path
+  each frame actually came from — a frame the Home
+  Assistant camera delivered is never dressed up as a
+  Frigate one. Diagnostics treat a missing or unreachable
+  Frigate as a warning in fallback mode (detection keeps
+  running on the Home Assistant camera), still a failure
+  in Frigate-only mode.
+- Honest caveat: the Home Assistant path was flaky before
+  and still can be — the Tapo camera only allows a few
+  streams at once, so camera_proxy snapshots fail with
+  500s while other apps are watching it. That limit is in
+  the camera, not the add-on, and the fallback does not
+  remove it.
+
 ## 1.10.1 (2026-10-25)
 
 - UI redesign (presentation only, approved Stage 2 design):

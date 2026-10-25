@@ -1,20 +1,23 @@
 """Animal Detector add-on worker — headless, outbound-only.
 
 Loop (every ``scan_interval`` seconds):
-  1. Get one JPEG frame from Frigate ONLY (Worker._fetch_frame,
-     Frigate-only since v1.9.9): ``GET {base}/api/{camera}/
-     latest.jpg`` for the selected Frigate camera — Frigate
-     already holds a stream open, so its frame costs the
-     camera no new session. There is NO fallback: no Home
-     Assistant snapshot, no held-open MJPEG stream, no other
-     camera. When Frigate cannot serve a valid frame, the
-     cycle counts as a camera failure (presence is NOT
-     published from a missing frame, and the panel reports
-     the Frigate status plainly) and the next cycle retries
-     with bounded backoff (10s -> 20s -> 30s ... capped at
-     60s). When no camera name is configured, the worker
-     discovers Frigate at startup and again (at most every
-     30 minutes) while no camera is adopted, so a Frigate
+  1. Get one JPEG frame — Frigate first (Worker._fetch_frame):
+     ``GET {base}/api/{camera}/latest.jpg`` for the selected
+     Frigate camera — Frigate already holds a stream open, so
+     its frame costs the camera no new session. In the default
+     "frigate" mode (camera_source, Frigate-only since v1.9.9)
+     there is NO fallback: no Home Assistant snapshot, no
+     held-open MJPEG stream, no other camera. In
+     "frigate_or_ha" mode (v1.10.2, opt-in) a Frigate failure
+     falls through to the Home Assistant camera: one held-open
+     MJPEG stream, then camera_proxy snapshots. When no source
+     can serve a valid frame, the cycle counts as a camera
+     failure (presence is NOT published from a missing frame,
+     and the panel reports the Frigate status plainly) and the
+     next cycle retries with bounded backoff (10s -> 20s ->
+     40s ... capped at 60s). When no camera name is configured,
+     the worker discovers Frigate at startup and again (at most
+     every 30 minutes) while no camera is adopted, so a Frigate
      installed later is picked up without a restart — and
      adopts a camera only when Frigate has exactly one, or
      exactly one credible match to the enclosure camera
@@ -220,14 +223,34 @@ class Worker:
         # injectable for the same reason.
         self._frigate_auto_detect = frigate_auto_detect or auto_detect
         self._frigate_reprobe_seconds = float(frigate_reprobe_seconds)
-        # Frigate-only detection (v1.9.10): the worker NEVER
-        # reads frames from the held-open MJPEG stream or a
-        # camera_proxy snapshot. The `stream` argument is kept
-        # only so existing callers keep constructing the same
-        # way — detection ignores it entirely; the shared
-        # stream belongs to the panel's live view (main.py),
-        # which is a view, never a detection source.
+        # Camera source (v1.10.2): "frigate" (default) keeps
+        # Frigate-only detection — the worker NEVER reads
+        # frames from the held-open MJPEG stream or a
+        # camera_proxy snapshot. "frigate_or_ha" adds the Home
+        # Assistant camera path as a fallback, Frigate first:
+        # one held-open MJPEG stream (self.stream, acquired
+        # once and held while Frigate is down, released the
+        # moment Frigate answers again so the Tapo stream slot
+        # is freed), then camera_proxy snapshots. The `stream`
+        # argument is kept in both modes so existing callers
+        # keep constructing the same way; in frigate mode
+        # detection ignores it entirely — the shared stream
+        # belongs to the panel's live view, which is a view,
+        # never a detection source.
         self.stream = stream
+        self._camera_source = str(
+            config.get("camera_source") or "frigate").strip().lower() \
+            or "frigate"
+        self._ha_fallback = self._camera_source == "frigate_or_ha"
+        # Detection's hold on the shared stream (ha mode only):
+        # True while detection has acquired it. The panel's live
+        # view holds its own acquires on the same object.
+        self._detection_stream_held = False
+        # Which path the last good frame actually came from:
+        # "frigate" / "stream" / "snapshot", None before the
+        # first good frame. Diagnostics and the panel report
+        # this, never a guess.
+        self._last_frame_source: str | None = None
         # Frigate frame source: the ONLY detection source.
         # A blank URL was already defaulted to the Home
         # Assistant add-on address by validate_config.
@@ -481,8 +504,10 @@ class Worker:
         self._frigate_auto = True
         log.info(
             "Frigate auto-detected: camera %r at %s — Frigate "
-            "is now the only detection source",
-            self._frigate_camera, self._frigate_url)
+            "is now the first detection source%s",
+            self._frigate_camera, self._frigate_url,
+            "" if self._ha_fallback else
+            " (and the only one — camera_source is frigate)")
         if self._on_frigate_adopted is not None:
             try:
                 self._on_frigate_adopted(
@@ -537,6 +562,7 @@ class Worker:
     def _frigate_panel_state(self) -> dict:
         """The Frigate outcome, for panel.update() calls."""
         return {
+            "camera_source": self._camera_source,
             "frigate_auto": self._frigate_auto,
             "frigate_discovered": list(self._frigate_discovered),
             "frigate_camera": self._frigate_camera,
@@ -558,6 +584,13 @@ class Worker:
         switches, because Frigate is the only detection
         source and there is nothing to switch to. The first
         state of a run is recorded too (from "none").
+        v1.10.2: in "frigate_or_ha" mode the history tracks
+        the frame source instead — "frigate" / "stream" /
+        "snapshot" / "no frame" — because that is what the
+        owner needs to see changing; the Frigate connection
+        state is still reported per cycle in the panel and
+        the full report. Callers pass the right vocabulary
+        for the mode; this method only dedups and records.
         """
         if status == self._last_source:
             return
@@ -609,8 +642,14 @@ class Worker:
             "frigate_camera": self._frigate_camera,
             "frigate_reachable": self._frigate_reachable,
             "frigate_error": self._frigate_error,
-            # Frigate-only: the frame source is always Frigate.
-            "frame_source": "frigate",
+            # Which camera path detection may use, and which
+            # path the last good frame actually came from
+            # ("frigate" / "stream" / "snapshot", None before
+            # the first good frame). Diagnostics words its
+            # Frigate check from the mode, so a missing Frigate
+            # is a warning in ha mode, not a failure.
+            "camera_source": self._camera_source,
+            "frame_source": self._last_frame_source,
             "frame_at": (self._frigate_last_frame_at
                          or self._last_frame_iso),
             "stale": self._stale,
@@ -643,30 +682,141 @@ class Worker:
         _frigate_last_error_kind), so there is nothing to
         recompute — this records the state change in the
         history. The panel itself is updated by run_once
-        through _frigate_panel_state().
+        through _frigate_panel_state(). In "frigate_or_ha"
+        mode the history tracks the frame source instead
+        (run_once records it), so this is a no-op there —
+        a good Frigate frame must not insert a Frigate-status
+        entry into a frame-source history.
         """
+        if self._ha_fallback:
+            return
         self._note_source_change(
             self.frigate_status(), reason="Frigate answered latest.jpg")
 
+    def _release_detection_stream(self) -> None:
+        """Release detection's hold on the shared HA stream.
+
+        Frees the Tapo stream slot the moment Frigate answers
+        again (or the stream itself fails). A no-op when
+        detection holds nothing — in frigate mode, and in ha
+        mode before the first fallback. The panel's live view
+        holds its own acquires on the same stream object, so
+        releasing detection's hold never stops a viewer.
+        """
+        if not self._detection_stream_held:
+            return
+        self._detection_stream_held = False
+        if self.stream is None:
+            return
+        try:
+            self.stream.release()
+        except Exception:
+            log.debug("releasing detection stream hold failed",
+                      exc_info=True)
+
+    def _fetch_frame_from_ha(self):
+        """One frame from Home Assistant — the ha-mode fallback.
+
+        Only ever called when camera_source is "frigate_or_ha"
+        and Frigate could not serve a frame this cycle:
+        (1) the ONE held-open MJPEG stream (HaCameraStream) —
+        acquired once and held while Frigate is down, so the
+        camera pays one stream slot, not one per cycle; a
+        failed stream releases the hold and falls through;
+        (2) camera_proxy snapshots — the configured entity
+        first, then the other cameras Home Assistant knows
+        about, each with fetch_snapshot's own one retry on a
+        5xx. Returns (jpeg_bytes, "stream"|"snapshot",
+        entity_id). Raises HAError when every HA path failed
+        too — the message names what was tried, so the panel
+        can say so instead of guessing.
+        """
+        stream = self.stream
+        if stream is not None:
+            if not self._detection_stream_held:
+                try:
+                    acquired = stream.acquire()
+                except Exception:
+                    acquired = False
+                if acquired:
+                    self._detection_stream_held = True
+            if self._detection_stream_held:
+                try:
+                    frame, _seq = stream.latest()
+                    stream_ok = stream.ok()
+                except Exception:
+                    frame, stream_ok = None, False
+                if frame is not None and stream_ok:
+                    self._last_frame_source = "stream"
+                    return frame, "stream", self.entity
+                # Held but no fresh frame: a failed stream
+                # releases the hold (it cools down and can be
+                # re-acquired later); a merely stale one keeps
+                # its hold and may recover on its own.
+                try:
+                    failed = stream.failed()
+                except Exception:
+                    failed = False
+                if failed:
+                    self._release_detection_stream()
+        # Snapshots. The fetch function is looked up, not
+        # assumed: a Home Assistant client without one cannot
+        # serve snapshots, and that is a plain error, never a
+        # crash in the scan cycle.
+        fetch_snapshot = getattr(self.ha, "fetch_snapshot", None)
+        if fetch_snapshot is None:
+            raise HAError(
+                "Home Assistant camera fetch is not available "
+                "in this run — no snapshot path to fall back to")
+        entities = [self.entity]
+        try:
+            others = [c for c in
+                      (self.ha.list_camera_entities() or [])
+                      if c != self.entity]
+        except Exception:
+            others = []
+        entities.extend(sorted(others))
+        last_error: Exception | None = None
+        for entity in entities:
+            try:
+                jpeg = fetch_snapshot(entity)
+            except Exception as exc:  # HAError and friends
+                last_error = exc
+                continue
+            self._last_frame_source = "snapshot"
+            return jpeg, "snapshot", entity
+        raise HAError(
+            "Home Assistant camera "
+            + (f"{self.entity} (and {len(entities) - 1} other "
+               f"camera(s))" if len(entities) > 1 else self.entity)
+            + " could not serve a frame"
+            + (f": {last_error}" if last_error is not None else ""))
+
     def _fetch_frame(self):
-        """One frame from Frigate — the ONLY detection source.
+        """One frame — Frigate first, Home Assistant when allowed.
 
         ``GET {base}/api/{camera}/latest.jpg`` for the
-        selected Frigate camera. There is no fallback: no
+        selected Frigate camera is always tried first. In
+        the default "frigate" mode there is no fallback: no
         Home Assistant snapshot, no held-open MJPEG stream,
-        no other camera. A stale Frigate frame is caught the
-        same way as any frozen picture: the worker's
-        no-change staleness check. Raises HAError when no
-        camera is selected yet, or when Frigate cannot serve
-        a valid frame — the cycle then counts as a camera
-        failure and detection publishes nothing, instead of
-        pretending a frame was processed. A successful fetch
-        resets the Frigate failure count (bounded backoff
-        resets with it) and records the frame time.
-        Returns (jpeg_bytes, "frigate", entity_id).
-        Single-threaded by construction: run_once is the only
-        caller and the worker loop is sequential, so frame
-        requests can never overlap.
+        no other camera — a Frigate failure raises HAError
+        and the cycle counts as a camera failure. In
+        "frigate_or_ha" mode a Frigate failure (or no Frigate
+        camera selected yet) falls through to the Home
+        Assistant chain (_fetch_frame_from_ha): one held-open
+        stream, then camera_proxy snapshots. A stale Frigate
+        frame is caught the same way as any frozen picture:
+        the worker's no-change staleness check. Raises
+        HAError when no source could serve a frame — the
+        cycle then counts as a camera failure and detection
+        publishes nothing, instead of pretending a frame was
+        processed. A successful fetch resets the Frigate
+        failure count (bounded backoff resets with it) and
+        records the frame time.
+        Returns (jpeg_bytes, "frigate"|"stream"|"snapshot",
+        entity_id). Single-threaded by construction: run_once
+        is the only caller and the worker loop is sequential,
+        so frame requests can never overlap.
         """
         # Lazy re-probe (v1.9.9): no camera adopted yet and the
         # last probe was over the reprobe gap ago — a Frigate
@@ -678,39 +828,65 @@ class Worker:
             if (time.monotonic() - self._frigate_last_probe_at
                     >= self._frigate_reprobe_seconds):
                 self._probe_frigate()
-        if not self._frigate_camera:
-            raise HAError(
-                "no Frigate camera selected yet "
-                f"({self.frigate_status().lower()}) — detection "
-                "waits for Frigate instead of using another "
-                "camera source")
+        frigate_error: Exception | None = None
+        if self._frigate_camera:
+            try:
+                jpeg = fetch_latest_jpeg(
+                    self._frigate_url, self._frigate_camera)
+            except FrigateError as exc:
+                self._frigate_consec_failures += 1
+                self._frigate_last_error = str(exc)
+                self._frigate_last_error_kind = getattr(
+                    exc, "kind", "unavailable")
+                self._frigate_reachable = False
+                self._frigate_error = str(exc)
+                frigate_error = exc
+            except Exception as exc:  # defensive: never a fake frame
+                self._frigate_consec_failures += 1
+                self._frigate_last_error = str(exc)
+                self._frigate_last_error_kind = "unavailable"
+                self._frigate_reachable = False
+                self._frigate_error = str(exc)
+                frigate_error = exc
+            else:
+                self._frigate_consec_failures = 0
+                self._frigate_last_error = None
+                self._frigate_last_error_kind = None
+                self._frigate_reachable = True
+                self._frigate_error = None
+                self._frigate_had_frame = True
+                self._frigate_last_frame_at = (
+                    datetime.now().astimezone().isoformat())
+                self._update_frigate_status()
+                # Frigate is back: free the Tapo stream slot
+                # detection was holding while it was down.
+                self._release_detection_stream()
+                self._last_frame_source = "frigate"
+                return jpeg, "frigate", self.entity
+        if not self._ha_fallback:
+            if not self._frigate_camera:
+                raise HAError(
+                    "no Frigate camera selected yet "
+                    f"({self.frigate_status().lower()}) — detection "
+                    "waits for Frigate instead of using another "
+                    "camera source")
+            raise HAError(str(frigate_error))
+        # Home Assistant fallback (v1.10.2, opt-in): Frigate
+        # failed this cycle, or no Frigate camera is selected
+        # yet — try the Home Assistant camera instead of
+        # counting the cycle as a failure straight away.
         try:
-            jpeg = fetch_latest_jpeg(
-                self._frigate_url, self._frigate_camera)
-        except FrigateError as exc:
-            self._frigate_consec_failures += 1
-            self._frigate_last_error = str(exc)
-            self._frigate_last_error_kind = getattr(
-                exc, "kind", "unavailable")
-            self._frigate_reachable = False
-            self._frigate_error = str(exc)
-            raise HAError(str(exc)) from exc
-        except Exception as exc:  # defensive: never a fake frame
-            self._frigate_consec_failures += 1
-            self._frigate_last_error = str(exc)
-            self._frigate_last_error_kind = "unavailable"
-            self._frigate_reachable = False
-            self._frigate_error = str(exc)
-            raise HAError(str(exc)) from exc
-        self._frigate_consec_failures = 0
-        self._frigate_last_error = None
-        self._frigate_last_error_kind = None
-        self._frigate_reachable = True
-        self._frigate_error = None
-        self._frigate_had_frame = True
-        self._frigate_last_frame_at = datetime.now().astimezone().isoformat()
-        self._update_frigate_status()
-        return jpeg, "frigate", self.entity
+            return self._fetch_frame_from_ha()
+        except HAError as exc:
+            if frigate_error is not None:
+                raise HAError(
+                    f"Frigate camera {self._frigate_camera} "
+                    f"failed: {frigate_error}; Home Assistant "
+                    f"camera failed too: {exc}") from exc
+            raise HAError(
+                "No Frigate camera selected yet "
+                f"({self.frigate_status().lower()}); Home "
+                f"Assistant camera failed too: {exc}") from exc
 
     def cycle_interval(self) -> float:
         """Seconds to wait between scan cycles.
@@ -738,13 +914,16 @@ class Worker:
             jpeg, frame_source, frame_entity = self._fetch_frame()
         except HAError as exc:
             # Camera down ≠ animal absent: publish nothing this cycle.
-            # Frigate-only (v1.9.9+): the failure is always a
-            # Frigate failure — there is no other source to fall
-            # back to, and no frame means no detection this
-            # cycle, never a pretended one. Log flooding guard:
-            # the same failure repeats every scan while Frigate
-            # is down, so only a NEW error (or the first of a
-            # bout) is a warning; repeats are debug.
+            # In "frigate" mode the failure is always a Frigate
+            # failure — there is no other source to fall back
+            # to. In "frigate_or_ha" mode it means Frigate AND
+            # the Home Assistant camera both failed this cycle
+            # (_fetch_frame names both). Either way no frame
+            # means no detection this cycle, never a pretended
+            # one. Log flooding guard: the same failure repeats
+            # every scan while the camera is down, so only a NEW
+            # error (or the first of a bout) is a warning;
+            # repeats are debug.
             _msg = str(exc)
             if _msg != self._last_camera_error:
                 log.warning("camera fetch failed: %s", _msg)
@@ -754,20 +933,37 @@ class Worker:
             self._last_camera_error = _msg
             self._last_fetch_ok = False
             self._consec_failures += 1
-            self._note_source_change(self.frigate_status(), reason=_msg)
+            if self._ha_fallback:
+                # History tracks the frame source in ha mode:
+                # no frame came from anywhere this cycle.
+                self._note_source_change("no frame", reason=_msg)
+            else:
+                self._note_source_change(
+                    self.frigate_status(), reason=_msg)
             self._note_failure_today()
             if self._consec_failures >= self.offline_threshold and \
                     not self._offline_bout_open:
                 self._offline_bout_open = True
-                self._notify_camera_event(
-                    "camera_offline",
-                    "Animal Detector: camera offline",
-                    f"Frigate camera {self._frigate_camera or 'not selected yet'} "
-                    f"could not be fetched "
-                    f"{self._consec_failures} times in a row. Detection "
-                    f"is paused until Frigate answers again — presence "
-                    f"has not changed, a failed camera is not an "
-                    f"absent animal.")
+                if self._ha_fallback:
+                    self._notify_camera_event(
+                        "camera_offline",
+                        "Animal Detector: camera offline",
+                        f"Camera {self.entity} could not be fetched "
+                        f"from Frigate or Home Assistant "
+                        f"{self._consec_failures} times in a row. "
+                        f"Detection is paused until a camera answers "
+                        f"again — presence has not changed, a failed "
+                        f"camera is not an absent animal.")
+                else:
+                    self._notify_camera_event(
+                        "camera_offline",
+                        "Animal Detector: camera offline",
+                        f"Frigate camera {self._frigate_camera or 'not selected yet'} "
+                        f"could not be fetched "
+                        f"{self._consec_failures} times in a row. Detection "
+                        f"is paused until Frigate answers again — presence "
+                        f"has not changed, a failed camera is not an "
+                        f"absent animal.")
             heartbeat_due = (
                 time.monotonic() - self._last_publish_at) >= self.heartbeat
             if self.tracker is not None:
@@ -809,8 +1005,15 @@ class Worker:
         self._last_fetch_ok = True
         self._last_camera_error = None
         self._last_frame_iso = datetime.now().astimezone().isoformat()
-        self._note_source_change(
-            self.frigate_status(), reason="Frigate answered latest.jpg")
+        if self._ha_fallback:
+            # History tracks the frame source in ha mode: which
+            # path this frame actually came from.
+            self._note_source_change(
+                frame_source, reason=f"frame from {frame_source}")
+        else:
+            self._note_source_change(
+                self.frigate_status(),
+                reason="Frigate answered latest.jpg")
         self._update_frame_streak(jpeg)
 
         # v1.10.0 CPU saving: a byte-identical frame from an
@@ -1221,20 +1424,24 @@ class Worker:
 def make_live_source(config: dict, ha, shared_stream=None, frigate=None):
     """The panel's live-view source (v1.8.0) — VIEW ONLY.
 
-    This is the panel's picture, never a detection source:
-    detection takes its frames from Frigate alone
-    (Worker._fetch_frame, Frigate-only since v1.9.9) and
-    never reads this source. Precedence: a configured
-    ``live_stream_url`` (the optional advanced RTSP
-    override, for a smoother picture) wins and yields the
-    always-on RTSP grabber exactly as before v1.8.0. Next
-    (v1.9.9): an adopted Frigate camera — ``frigate`` is
-    (base_url, camera) — yields the viewer-gated FrigateLive
-    poller, so the live view comes from Frigate's latest.jpg
-    instead of the Home Assistant stream that keeps dying as
-    the Tapo's stream slots are taken. With no URL set and no
-    Frigate adopted — the default — the source is the camera
-    the app already watches, streamed through Home Assistant
+    This is the panel's picture: detection takes its frames
+    from Frigate first (Worker._fetch_frame, Frigate-only
+    by default since v1.9.9) and never reads the live view's
+    frames as a view — in "frigate_or_ha" mode (v1.10.2)
+    detection holds its OWN acquire on the same shared
+    stream object when Frigate is down, so one stream serves
+    both, but the live view never feeds detection on its
+    own. Precedence: a configured ``live_stream_url`` (the
+    optional advanced RTSP override, for a smoother picture)
+    wins and yields the always-on RTSP grabber exactly as
+    before v1.8.0. Next (v1.9.9): an adopted Frigate camera
+    — ``frigate`` is (base_url, camera) — yields the
+    viewer-gated FrigateLive poller, so the live view comes
+    from Frigate's latest.jpg instead of the Home Assistant
+    stream that keeps dying as the Tapo's stream slots are
+    taken. With no URL set and no Frigate adopted — the
+    default — the source is the camera the app already
+    watches, streamed through Home Assistant
     (app/hastream.py): viewer-gated, so nothing is started
     here; the panel starts it when a viewer arrives. The
     panel labels whichever source is showing (status()
@@ -1508,12 +1715,15 @@ def main() -> int:
         live_view = None
         if panel is not None:
             # The live view lives on the panel: no panel, no live
-            # view. View-only — detection never uses the stream,
-            # and a stream URL is never logged. Default source
-            # (v1.8.0): the watched camera through Home Assistant,
-            # viewer-gated, so it is attached but NOT started here
-            # (the panel starts it when a viewer arrives). The
-            # optional RTSP override keeps its always-on behaviour.
+            # view. View-only — the live view never feeds
+            # detection on its own (in "frigate_or_ha" mode
+            # detection holds its own acquire on the same shared
+            # stream when Frigate is down), and a stream URL is
+            # never logged. Default source (v1.8.0): the watched
+            # camera through Home Assistant, viewer-gated, so it
+            # is attached but NOT started here (the panel starts
+            # it when a viewer arrives). The optional RTSP
+            # override keeps its always-on behaviour.
             # v1.9.9: a Frigate camera adopted at startup (the
             # worker's probe ran in its constructor, so the
             # callback above already attached a FrigateLive to
