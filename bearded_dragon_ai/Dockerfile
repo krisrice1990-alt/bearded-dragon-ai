@@ -27,24 +27,6 @@ RUN if [ "$(uname -m)" = "armv7l" ]; then \
         && rm -rf /var/lib/apt/lists/*; \
     fi
 
-# ffmpeg (v1.11.0, RTSP-only): the one shared RTSP session
-# (app/rtsp_source.py) is an ffmpeg process — it demuxes the
-# camera's RTSP stream into detection frames, the panel live
-# view, and the audio track. ffmpeg comes from apt, so every
-# architecture (including armv7, which never had an OpenCV
-# live-view wheel) gets a live view. Installed unconditionally.
-# mesa-va-drivers rides along so ffmpeg can use VA-API
-# hardware decode when the container can see the host GPU
-# (config.yaml maps /dev/dri through): on the owner's 2-core
-# Core 2 Duo box the R7 240 then decodes the H.264 stream
-# instead of the cores. On a host with no GPU the package is
-# inert — ffmpeg simply finds no render node and decodes on
-# the CPU. The driver is what the Mesa radeonsi VA-API
-# backend ships as on Debian bookworm.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers \
-    && rm -rf /var/lib/apt/lists/*
-
 # Which requirement set gets installed is decided HERE, at build time:
 # Home Assistant builds this image locally on the user's own machine, so
 # the build host is the run host.
@@ -64,21 +46,31 @@ RUN apt-get update \
 # If the cpuinfo check itself fails, the build falls back to the legacy
 # set — the safe direction, since that stack also runs fine on modern
 # CPUs.
-COPY requirements.txt requirements-legacy-cpu.txt requirements-armv7.txt /tmp/
-# The chosen set is installed in ONE pip run. OpenCV is gone
-# (v1.11.0): ffmpeg decodes the frames now, so there is no
-# live-view requirement set any more — the old
-# requirements-live.txt (OpenCV) is deleted.
+COPY requirements.txt requirements-legacy-cpu.txt requirements-armv7.txt requirements-live.txt /tmp/
+# The chosen set and the live-view set are installed in ONE pip run,
+# in a single resolver pass — never as a second, separate install.
+# A separate live-view install has nothing holding the base set's
+# pins, so pip upgrades shared packages past them: shipped in
+# v1.5.0, it replaced the legacy path's numpy 1.26.4 (the last
+# numpy whose wheel runs on pre-x86-64-v2 CPUs) with numpy 2.x
+# (wheel baseline x86-64-v2), and the add-on crash-looped at
+# import time on exactly the old PCs the legacy set exists for
+# (live failure 2026-10-24, "NumPy was built with baseline
+# optimizations: (X86_V2) but your machine doesn't support").
+# In one pass the resolver instead picks the OpenCV build that
+# fits the pinned numpy (4.11.x beside numpy 1.26.4). armv7 is the
+# exception: it has no live-view wheel at all, so it installs its
+# own set alone and the panel uses the latest-frame view there.
 RUN if [ "$(uname -m)" = "armv7l" ]; then \
-        echo "armv7 detected: installing NCNN-engine requirements"; \
+        echo "armv7 detected: installing NCNN-engine requirements (no live-view wheel for armv7; panel uses the latest-frame view)"; \
         pip install --no-cache-dir --prefer-binary --break-system-packages -r /tmp/requirements-armv7.txt; \
     elif [ "$(uname -m)" = "x86_64" ] && ! grep -qw avx2 /proc/cpuinfo; then \
-        echo "x86_64 CPU without AVX2 detected: installing legacy-CPU requirements"; \
-        pip install --no-cache-dir --prefer-binary -r /tmp/requirements-legacy-cpu.txt; \
+        echo "x86_64 CPU without AVX2 detected: installing legacy-CPU requirements + live-view requirements in one pass"; \
+        pip install --no-cache-dir --prefer-binary -r /tmp/requirements-legacy-cpu.txt -r /tmp/requirements-live.txt; \
     else \
-        pip install --no-cache-dir --prefer-binary -r /tmp/requirements.txt; \
+        pip install --no-cache-dir --prefer-binary -r /tmp/requirements.txt -r /tmp/requirements-live.txt; \
     fi \
-    && rm -f /tmp/requirements.txt /tmp/requirements-legacy-cpu.txt /tmp/requirements-armv7.txt
+    && rm -f /tmp/requirements.txt /tmp/requirements-legacy-cpu.txt /tmp/requirements-armv7.txt /tmp/requirements-live.txt
 
 COPY run.sh /
 COPY app /app

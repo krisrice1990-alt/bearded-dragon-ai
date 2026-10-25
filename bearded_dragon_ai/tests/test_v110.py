@@ -243,21 +243,18 @@ class TestConfigV110(unittest.TestCase):
 
 
 class TestCameraTestConnection(unittest.TestCase):
-    def test_camera_connection_uses_rtsp_source(self):
+    def test_camera_connection_uses_snapshot(self):
         worker = TestWorkerV110()._worker(_FixedDetector())
         result = worker.test_camera_connection()
         self.assertTrue(result["ok"])
-        self.assertIn("RTSP", result["detail"])
-        self.assertEqual(result["cameras"], ["camera.terrarium"])
+        self.assertIn("camera.terrarium", result["detail"])
 
     def test_camera_connection_failure_is_plain(self):
         worker = TestWorkerV110()._worker(_FixedDetector())
-        worker.rtsp_source._failed = True
-        worker.rtsp_source.frame = None
+        worker.ha.fail = True
         result = worker.test_camera_connection()
         self.assertFalse(result["ok"])
-        self.assertIn("RTSP", result["detail"])
-        self.assertEqual(result["cameras"], ["camera.terrarium"])
+        self.assertIn("camera.terrarium", result["detail"])
 
 
 class TestWorkerV110(unittest.TestCase):
@@ -283,10 +280,6 @@ class TestWorkerV110(unittest.TestCase):
             "feed_zone": [0.40, 0.60, 0.60, 0.95],
             "basking_settle_seconds": 0,
             "activity_enabled": False,
-            "live_stream_url":
-                "rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
-            "audio_enabled": False,
-            "audio_threshold": 0.08,
         }
         client = _FakeClient()
         pub = MqttPublisher(
@@ -300,24 +293,24 @@ class TestWorkerV110(unittest.TestCase):
             os.path.join(tmp, "uncertain"), max_frames=10)
         worker = worker_main.Worker(
             cfg, _FakeHA(), detector, pub, collector,
-            tracker=None, panel=_RecordingPanel(),
-            rtsp_source=_FakeRtspSource())
+            tracker=None, panel=_RecordingPanel())
         worker._tmp = tmp
         return worker
 
     def test_source_change_is_recorded_with_reason(self):
-        # RTSP only (v1.11.0): the history tracks the frame
-        # source — "rtsp" / "no frame". Frames come from the
-        # fake RTSP source; the first good frame records
-        # "rtsp", a second identical cycle adds none.
+        # Home Assistant camera only (v1.10.4): the history
+        # tracks the frame source — "stream" / "snapshot" /
+        # "no frame". Frames come from the fake's snapshot;
+        # the first good frame records "snapshot", a second
+        # identical cycle adds none.
         worker = self._worker(_FixedDetector())
         try:
             worker.run_once()
             self.assertEqual(len(worker._source_history), 1)
             entry = worker._source_history[0]
             self.assertIsNone(entry["from"])
-            self.assertEqual(entry["to"], "rtsp")
-            self.assertIn("frame from rtsp", entry["reason"])
+            self.assertEqual(entry["to"], "snapshot")
+            self.assertIn("frame from snapshot", entry["reason"])
             # Same source again: no duplicate history entry.
             worker.run_once()
             self.assertEqual(len(worker._source_history), 1)
@@ -330,7 +323,8 @@ class TestWorkerV110(unittest.TestCase):
         # this: same JPEG, changing fake detections).
         worker = self._worker(_CountingDetector())
         try:
-            # Frames come from the fake RTSP source.
+            # Frames come from the fake HA snapshot (v1.10.4:
+            # no Frigate fetch to patch any more).
             worker.run_once()
             worker.run_once()
             self.assertEqual(worker.detector.calls, 2)
@@ -357,7 +351,7 @@ class TestWorkerV110(unittest.TestCase):
             ids = {c["id"] for c in result["checks"]}
             self.assertEqual(
                 ids, {"frames", "model", "detection",
-                      "mqtt", "storage", "activity", "audio"})
+                      "mqtt", "storage", "activity"})
         finally:
             pass
 
@@ -395,6 +389,12 @@ class _FakeHA:
     def __init__(self):
         self.fail = False
 
+    def fetch_snapshot(self, entity_id):
+        if self.fail:
+            from ha_api import HAError
+            raise HAError("camera offline (fake)")
+        return _jpeg()
+
     def get_state(self, entity_id):
         return {"state": "31.5", "attributes": {}}
 
@@ -403,49 +403,6 @@ class _FakeHA:
 
     def list_camera_entities(self):
         return ["camera.terrarium"]
-
-
-class _FakeRtspSource:
-    """RtspSource stand-in: always delivers the fake JPEG."""
-
-    source_kind = "rtsp"
-
-    def __init__(self):
-        self.frame = _jpeg()
-        self.status = "listening"
-        self.audio_status = "off"
-        self.last_rms = None
-        self.last_spike_at = None
-        self.last_error = None
-        self._seq = 0
-        self._failed = False
-
-    def latest(self):
-        if self.frame is None:
-            return None, self._seq
-        self._seq += 1
-        return self.frame, self._seq
-
-    def ok(self):
-        return self.frame is not None and not self._failed
-
-    def failed(self):
-        return self._failed
-
-    def acquire(self):
-        return True
-
-    def release(self):
-        pass
-
-    def poll_audio(self):
-        return []
-
-    def start(self):
-        return True
-
-    def stop(self):
-        pass
 
 
 _JPEG = None
@@ -503,20 +460,20 @@ class TestSafetyV110(unittest.TestCase):
                 api.call_service(domain, "turn_on", {})
 
     def test_panel_camera_status_values(self):
-        # RTSP only (v1.11.0): camera_status is plain words
-        # end to end, set by the worker — the panel never
-        # derives it. A machine value handed in is translated
-        # to plain words.
+        # Home Assistant camera only (v1.10.4): camera_status
+        # is plain words end to end, set by the worker — the
+        # panel never derives it. A machine value handed in
+        # is translated to plain words.
         from webui import PanelState
         state = PanelState("camera.terrarium", "model", "/tmp")
         self.assertEqual(state.status()["camera_status"],
-                         "Connecting to RTSP stream")
+                         "Connecting to Home Assistant camera")
         state.update(
-            camera_status="RTSP stream unavailable — retrying",
+            camera_status="Home Assistant camera unavailable — retrying",
             frame_failures=2,
             last_error="connection refused")
         self.assertEqual(state.status()["camera_status"],
-                         "RTSP stream unavailable — retrying")
+                         "Home Assistant camera unavailable — retrying")
         self.assertEqual(state.status()["frame_failures"], 2)
         self.assertEqual(state.status()["camera_last_error"],
                          "connection refused")

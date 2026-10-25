@@ -232,7 +232,7 @@ class TestFieldsMatchSchema(unittest.TestCase):
         self.assertEqual(by_key["mqtt_port"]["kind"], "port")
         self.assertEqual(by_key["basking_zone"]["kind"], "zone")
         self.assertEqual(by_key["zones_json"]["kind"], "zones_json")
-        self.assertEqual(len(OPTION_KINDS), 40)
+        self.assertEqual(len(OPTION_KINDS), 38)
 
 
 class TestZonesJsonSync(unittest.TestCase):

@@ -1,16 +1,26 @@
-"""RTSP stream only (v1.11.0): Frigate and the Home Assistant
-camera paths are both gone.
+"""Home Assistant camera only (v1.10.4): Frigate is gone.
 
-The owner's feed works on the camera's RTSP stream URL only —
-one shared ffmpeg session (app/rtsp_source.py) delivers
-detection frames, the panel live view, and the audio. There is
-no other source anywhere: no held-open Home Assistant MJPEG
-stream, no camera_proxy snapshots, no silent fallback. An RTSP
-failure is a camera failure (reported + backoff retry); a blank
-URL means no source at all and detection waits. The removed
-options (camera_source, frigate_url, frigate_camera) stay gone
-from the schema, the defaults and the settings form (40 options
-now: 38 + audio_enabled + audio_threshold).
+The owner's feed works on the Home Assistant camera, not
+Frigate — Frigate never actually ran on his machine (only
+Frigate Proxy). So detection reads from the Home Assistant
+camera only, and there is no other source anywhere:
+
+* one held-open Home Assistant MJPEG stream, then
+  camera_proxy snapshots (configured entity first; the
+  other cameras Home Assistant knows about only when the
+  configured one is missing — a 404 — never on a 5xx, when
+  the camera is saturated). v1.10.3 rules kept: never a
+  snapshot while the stream session is held, and no retry
+  into saturation. The Tapo C200's 2-stream limit is still
+  real — the HA path was flaky before (camera_proxy 500s)
+  and can be flaky again — so the panel, the full report
+  and the diagnostics always say which path each frame
+  actually came from, and never mention Frigate at all.
+* the removed options (camera_source, frigate_url,
+  frigate_camera) are gone from the schema, the defaults
+  and the settings form (41 -> 38 options). A saved
+  1.10.3 config carrying them is accepted and the stale
+  keys are dropped, never honoured.
 
 Everything runs on fakes — no network, no real camera.
 """
@@ -27,6 +37,7 @@ import main as worker_main
 from config import DEFAULTS, validate_config
 from detector import Detection
 from diagnostics import run_checks
+from ha_api import CameraUnavailable, HAError
 from mqtt_pub import MqttPublisher
 from selfconfig import OPTION_KINDS, settings_fields
 from uncertain import UncertainFrameCollector
@@ -39,8 +50,6 @@ SETTINGS = {
     "password": "secret",
     "use_tls": False,
 }
-
-RTSP_URL = "rtsp://spikecam:secretpass@192.168.1.42:554/stream2"
 
 BASK_DETECTION = Detection("bearded_dragon", 0.90, 0.60, 0.10, 0.85, 0.40)
 
@@ -87,62 +96,60 @@ class FakeClient:
 
 
 class FakeHA:
-    """Home Assistant stand-in: notify only.
-
-    RTSP-only (v1.11.0): the worker never fetches a snapshot
-    or opens a camera stream through Home Assistant any more,
-    so this fake has no fetch_snapshot / open_camera_stream
-    at all — a test that needs one would fail loudly here.
-    """
-
     def __init__(self):
         self.notifications = []
+        self.fail_entities = set()
+        self.fail_404_entities = set()
+        self.jpeg = JPEG_A
+        self.cameras = ["camera.terrarium"]
+        self.snapshot_calls = []
+
+    def fetch_snapshot(self, entity_id):
+        self.snapshot_calls.append(entity_id)
+        if entity_id in self.fail_404_entities:
+            raise CameraUnavailable(
+                f"camera {entity_id} not found (HTTP 404).")
+        if entity_id in self.fail_entities:
+            raise HAError("camera offline (fake)")
+        return self.jpeg
+
+    def list_camera_entities(self):
+        return list(self.cameras)
+
+    def get_state(self, entity_id):
+        return {"state": "31.5", "attributes": {}}
 
     def notify(self, service, title, message):
         self.notifications.append((service, title, message))
 
 
-class FakeRtspSource:
-    """RtspSource stand-in: controllable frame + failure."""
-
-    source_kind = "rtsp"
+class FakeStream:
+    """HaCameraStream stand-in: controllable frame + failure."""
 
     def __init__(self, frame=None):
         self.frame = frame
-        self.status = "listening"
-        self.audio_status = "off"
-        self.last_rms = None
-        self.last_spike_at = None
-        self.last_error = None
-        self._seq = 0
+        self.acquires = 0
+        self.releases = 0
         self._failed = False
+        # False simulates HaCameraStream refusing an acquire
+        # inside its post-failure cooldown (v1.10.3).
+        self.acquire_ok = True
+
+    def acquire(self):
+        self.acquires += 1
+        return self.acquire_ok
+
+    def release(self):
+        self.releases += 1
 
     def latest(self):
-        if self.frame is None:
-            return None, self._seq
-        self._seq += 1
-        return self.frame, self._seq
+        return (self.frame, 1 if self.frame is not None else 0)
 
     def ok(self):
         return self.frame is not None and not self._failed
 
     def failed(self):
         return self._failed
-
-    def acquire(self):
-        return True
-
-    def release(self):
-        pass
-
-    def poll_audio(self):
-        return []
-
-    def start(self):
-        return True
-
-    def stop(self):
-        pass
 
 
 class FixedDetector:
@@ -167,7 +174,8 @@ class RecordingPanel:
         self.events.append((kind, cls, at, snapshot))
 
 
-def make_worker(tmp, rtsp_source=None, **cfg_over):
+def make_worker(tmp, stream=None, cameras=None, fail_entities=None,
+                fail_404_entities=None, **cfg_over):
     client = FakeClient()
     pub = MqttPublisher(
         SETTINGS, "camera.terrarium", ["bearded_dragon"],
@@ -176,6 +184,12 @@ def make_worker(tmp, rtsp_source=None, **cfg_over):
     pub._on_connect(client, None, None, 0)
     collector = UncertainFrameCollector(os.path.join(tmp, "unc"), 10)
     ha = FakeHA()
+    if cameras is not None:
+        ha.cameras = list(cameras)
+    if fail_entities is not None:
+        ha.fail_entities = set(fail_entities)
+    if fail_404_entities is not None:
+        ha.fail_404_entities = set(fail_404_entities)
     cfg = {
         "camera_entity": "camera.terrarium",
         "confidence_threshold": 0.45,
@@ -185,20 +199,10 @@ def make_worker(tmp, rtsp_source=None, **cfg_over):
         "heartbeat_interval": 60,
         "snapshot_dir": os.path.join(tmp, "snapshots"),
         "frozen_frame_seconds": 600,
-        "live_stream_url": RTSP_URL,
-        "audio_enabled": False,
-        "audio_threshold": 0.08,
     }
     cfg.update(cfg_over)
-    # Default: a fake source delivering nothing, so the
-    # Worker never builds a real RtspSource (and never
-    # spawns ffmpeg) in these tests. A blank URL is the
-    # one case that must stay sourceless.
-    if rtsp_source is None and str(cfg.get("live_stream_url", "")).strip():
-        rtsp_source = FakeRtspSource(frame=None)
     worker = worker_main.Worker(
-        cfg, ha, FixedDetector(), pub, collector,
-        rtsp_source=rtsp_source)
+        cfg, ha, FixedDetector(), pub, collector, stream=stream)
     client.published.clear()
     return worker, client, ha
 
@@ -220,29 +224,15 @@ class TestNoFrigateModule(unittest.TestCase):
                            "test_frigate_connection"):
                 self.assertFalse(hasattr(worker, method), method)
 
-    def test_worker_has_no_ha_camera_chain(self):
-        # RTSP-only (v1.11.0): no snapshot/stream chain, no
-        # shared HA stream object, no frame-path fallback.
-        with tempfile.TemporaryDirectory() as tmp:
-            worker, _client, ha = make_worker(tmp)
-            for attr in ("stream", "_detection_stream_held"):
-                self.assertFalse(hasattr(worker, attr), attr)
-            for method in ("_fetch_frame_from_ha",
-                           "_release_detection_stream",
-                           "make_live_source"):
-                self.assertFalse(hasattr(worker, method), method)
-            self.assertFalse(hasattr(ha, "fetch_snapshot"))
-            self.assertFalse(hasattr(ha, "open_camera_stream"))
-
 
 class TestCameraConfig(unittest.TestCase):
     def test_frigate_options_are_gone(self):
         for key in ("camera_source", "frigate_url", "frigate_camera"):
             self.assertNotIn(key, DEFAULTS)
             self.assertNotIn(key, OPTION_KINDS)
-        self.assertEqual(len(OPTION_KINDS), 40)
+        self.assertEqual(len(OPTION_KINDS), 38)
         fields = {f["key"]: f for f in settings_fields()}
-        self.assertEqual(len(fields), 40)
+        self.assertEqual(len(fields), 38)
         self.assertNotIn("camera_source", fields)
 
     def test_stale_frigate_keys_are_dropped_not_honoured(self):
@@ -255,123 +245,213 @@ class TestCameraConfig(unittest.TestCase):
             self.assertNotIn(key, out)
 
 
-class TestWorkerRtspChain(unittest.TestCase):
-    def test_rtsp_is_the_only_source(self):
+class TestWorkerHaChain(unittest.TestCase):
+    def test_stream_is_first_and_held(self):
         with tempfile.TemporaryDirectory() as tmp:
-            source = FakeRtspSource(frame=JPEG_A)
-            worker, _client, ha = make_worker(
-                tmp, rtsp_source=source)
+            stream = FakeStream(frame=JPEG_A)
+            worker, _client, ha = make_worker(tmp, stream=stream)
             panel = RecordingPanel()
             worker.panel = panel
             summary = worker.run_once()
             self.assertTrue(summary["camera_ok"])
-            self.assertEqual(panel.updates[-1]["frame_source"], "rtsp")
+            # Detection holds ONE stream reference, not one
+            # acquire per cycle.
+            self.assertEqual(stream.acquires, 1)
+            self.assertEqual(ha.snapshot_calls, [])
+            self.assertEqual(panel.updates[-1]["frame_source"], "stream")
             self.assertEqual(
                 panel.updates[-1]["frame_entity"], "camera.terrarium")
             self.assertEqual(
                 panel.updates[-1]["camera_status"],
                 "Connected — receiving frames")
-            # Second cycle reuses the same shared source.
+            # Second cycle reuses the held stream, no new acquire.
             summary = worker.run_once()
             self.assertTrue(summary["camera_ok"])
-            self.assertEqual(panel.updates[-1]["frame_source"], "rtsp")
-            self.assertEqual(ha.notifications, [])
+            self.assertEqual(stream.acquires, 1)
+            self.assertEqual(panel.updates[-1]["frame_source"], "stream")
 
-    def test_stale_source_is_a_failure_then_recovers(self):
-        # No fresh frame from the RTSP source: the cycle
-        # counts as a camera failure (no snapshot fallback
-        # exists any more) and the next cycle recovers on
-        # its own when frames return.
+    def test_stale_stream_takes_no_snapshot(self):
+        # v1.10.3: a held stream that is stale (no fresh frame)
+        # but NOT failed still holds its Tapo session. Taking
+        # a snapshot now would open a second session on the
+        # same sub-stream while the stream session is alive —
+        # the exact pattern that saturates the camera's
+        # 2-stream limit. So this cycle takes no snapshot and
+        # counts as a camera failure; the hold is kept so the
+        # stream can recover on its own, and the stall
+        # detector marks it failed soon enough for snapshots
+        # to take over.
         with tempfile.TemporaryDirectory() as tmp:
-            source = FakeRtspSource(frame=None)
-            worker, _client, _ha = make_worker(
-                tmp, rtsp_source=source)
+            stream = FakeStream(frame=None)  # held, but no fresh frame
+            worker, _client, ha = make_worker(tmp, stream=stream)
             panel = RecordingPanel()
             worker.panel = panel
             summary = worker.run_once()
             self.assertFalse(summary["camera_ok"])
-            self.assertEqual(
-                panel.updates[-1]["camera_status"],
-                "RTSP stream unavailable — retrying")
-            source.frame = JPEG_A
+            self.assertEqual(ha.snapshot_calls, [])
+            # The hold is kept (not released): the stream may
+            # still recover, and no second session was opened.
+            self.assertEqual(stream.acquires, 1)
+            self.assertEqual(stream.releases, 0)
+            # The stream recovers on its own: the next cycle
+            # uses its frames again, still with no snapshot.
+            stream.frame = JPEG_A
             summary = worker.run_once()
             self.assertTrue(summary["camera_ok"])
-            self.assertEqual(panel.updates[-1]["frame_source"], "rtsp")
+            self.assertEqual(panel.updates[-1]["frame_source"], "stream")
+            self.assertEqual(ha.snapshot_calls, [])
 
-    def test_dead_source_is_a_failure_not_a_fallback(self):
-        # The RTSP source dies mid-run: the cycle fails and
-        # detection publishes nothing — it does NOT fall
-        # back to any Home Assistant path.
+    def test_failed_stream_releases_hold_and_uses_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
-            source = FakeRtspSource(frame=JPEG_A)
-            worker, _client, ha = make_worker(
-                tmp, rtsp_source=source)
+            stream = FakeStream(frame=JPEG_A)
+            worker, _client, ha = make_worker(tmp, stream=stream)
             panel = RecordingPanel()
             worker.panel = panel
             summary = worker.run_once()
             self.assertTrue(summary["camera_ok"])
-            source._failed = True
-            source.frame = None
+            self.assertEqual(stream.acquires, 1)
+            # The stream dies mid-run: the next cycle releases
+            # the hold and falls through to snapshots.
+            stream._failed = True
+            stream.frame = None
+            summary = worker.run_once()
+            self.assertTrue(summary["camera_ok"])
+            self.assertEqual(stream.releases, 1)
+            self.assertEqual(panel.updates[-1]["frame_source"], "snapshot")
+
+    def test_stream_reacquire_waits_out_cooldown(self):
+        # v1.10.3: after the stream fails and the hold is
+        # released, the worker must NOT force a re-acquire
+        # while the stream is inside its cooldown — acquire()
+        # refusing is accepted (one attempt per cycle, never
+        # hammered), and the cycle snapshots once, configured
+        # entity only, with no retry into saturation.
+        with tempfile.TemporaryDirectory() as tmp:
+            stream = FakeStream(frame=JPEG_A)
+            worker, _client, ha = make_worker(
+                tmp, stream=stream,
+                fail_entities={"camera.terrarium"})
+            panel = RecordingPanel()
+            worker.panel = panel
+            summary = worker.run_once()
+            self.assertTrue(summary["camera_ok"])
+            self.assertEqual(stream.acquires, 1)
+            # The stream dies: the next cycle releases the
+            # hold and falls through to the (failing) snapshot.
+            stream._failed = True
+            stream.frame = None
+            summary = worker.run_once()
+            self.assertFalse(summary["camera_ok"])
+            self.assertEqual(stream.releases, 1)
+            self.assertEqual(ha.snapshot_calls, ["camera.terrarium"])
+            # Cooldown: acquire() refuses. The worker accepts
+            # that — one acquire attempt, no hold, one snapshot
+            # attempt (configured entity only), no retry.
+            stream.acquire_ok = False
+            summary = worker.run_once()
+            self.assertFalse(summary["camera_ok"])
+            self.assertEqual(stream.acquires, 2)
+            self.assertEqual(stream.releases, 1)
+            self.assertEqual(ha.snapshot_calls,
+                             ["camera.terrarium", "camera.terrarium"])
+
+    def test_snapshot_5xx_tries_configured_entity_only(self):
+        # v1.10.3: a 5xx means the camera is saturated. Trying
+        # the other entity would hit the same full camera with
+        # another session, so only the configured entity is
+        # tried and the cycle fails instead of piling on.
+        with tempfile.TemporaryDirectory() as tmp:
+            worker, _client, ha = make_worker(
+                tmp, stream=None,
+                cameras=["camera.terrarium", "camera.other"],
+                fail_entities={"camera.terrarium"})
+            panel = RecordingPanel()
+            worker.panel = panel
+            summary = worker.run_once()
+            self.assertFalse(summary["camera_ok"])
+            self.assertEqual(ha.snapshot_calls, ["camera.terrarium"])
+
+    def test_snapshot_404_tries_other_ha_cameras(self):
+        # A 404 is entity-specific (that camera is gone), not
+        # saturation — the other camera may genuinely answer.
+        with tempfile.TemporaryDirectory() as tmp:
+            worker, _client, ha = make_worker(
+                tmp, stream=None,
+                cameras=["camera.terrarium", "camera.other"],
+                fail_404_entities={"camera.terrarium"})
+            panel = RecordingPanel()
+            worker.panel = panel
+            summary = worker.run_once()
+            self.assertTrue(summary["camera_ok"])
+            self.assertEqual(ha.snapshot_calls,
+                             ["camera.terrarium", "camera.other"])
+            self.assertEqual(panel.updates[-1]["frame_source"], "snapshot")
+            self.assertEqual(panel.updates[-1]["frame_entity"],
+                             "camera.other")
+
+    def test_no_stream_goes_straight_to_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker, _client, ha = make_worker(tmp, stream=None)
+            panel = RecordingPanel()
+            worker.panel = panel
+            summary = worker.run_once()
+            self.assertTrue(summary["camera_ok"])
+            self.assertEqual(ha.snapshot_calls, ["camera.terrarium"])
+            self.assertEqual(panel.updates[-1]["frame_source"], "snapshot")
+
+    def test_everything_down_is_a_failure_not_a_fake_frame(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stream = FakeStream(frame=None)
+            worker, _client, ha = make_worker(
+                tmp, stream=stream,
+                fail_entities={"camera.terrarium"})
+            panel = RecordingPanel()
+            worker.panel = panel
             summary = worker.run_once()
             self.assertFalse(summary["camera_ok"])
             self.assertEqual(summary["present"], {})
-            self.assertIn("RTSP", panel.updates[-1]["camera_error"])
+            self.assertIn("Home Assistant",
+                          panel.updates[-1]["camera_error"])
+            self.assertNotIn("Frigate",
+                             panel.updates[-1]["camera_error"])
             self.assertEqual(
                 panel.updates[-1]["camera_status"],
-                "RTSP stream unavailable — retrying")
+                "Home Assistant camera unavailable — retrying")
+            self.assertEqual(panel.updates[-1]["frame_failures"], 1)
 
-    def test_blank_url_is_no_source_detection_waits(self):
+    def test_offline_notification_names_ha_camera_only(self):
         with tempfile.TemporaryDirectory() as tmp:
-            worker, _client, _ha = make_worker(
-                tmp, rtsp_source=None, live_stream_url="")
-            panel = RecordingPanel()
-            worker.panel = panel
-            summary = worker.run_once()
-            self.assertFalse(summary["camera_ok"])
-            self.assertEqual(
-                worker.camera_status(),
-                "RTSP stream unavailable — retrying")
-            self.assertIn("no live stream URL",
-                          panel.updates[-1]["camera_error"])
-
-    def test_consecutive_failures_open_offline_bout_and_notify_once(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            source = FakeRtspSource(frame=None)
+            stream = FakeStream(frame=None)
             worker, _client, ha = make_worker(
-                tmp, rtsp_source=source,
+                tmp, stream=stream,
+                fail_entities={"camera.terrarium"},
                 notify_service="notify.mobile_app_pixel",
                 notify_events=["camera_offline"])
             for _ in range(3):
                 worker.run_once()
-            self.assertEqual(len(ha.notifications), 1)
+            self.assertTrue(ha.notifications)
             _service, _title, message = ha.notifications[0]
-            self.assertIn("RTSP", message)
+            self.assertIn("Home Assistant", message)
             self.assertNotIn("Frigate", message)
-            # A fourth failing cycle does not notify again.
-            worker.run_once()
-            self.assertEqual(len(ha.notifications), 1)
 
     def test_camera_status_before_first_frame(self):
         with tempfile.TemporaryDirectory() as tmp:
             worker, _client, _ha = make_worker(tmp)
             self.assertEqual(
                 worker.camera_status(),
-                "Connecting to RTSP stream")
+                "Connecting to Home Assistant camera")
 
-    def test_test_camera_connection_uses_rtsp_source(self):
+    def test_test_camera_connection_uses_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
-            source = FakeRtspSource(frame=JPEG_A)
-            worker, _client, _ha = make_worker(
-                tmp, rtsp_source=source)
+            worker, _client, ha = make_worker(tmp, stream=None)
             result = worker.test_camera_connection()
             self.assertTrue(result["ok"])
-            self.assertIn("RTSP", result["detail"])
-            self.assertEqual(result["cameras"], ["camera.terrarium"])
-            source._failed = True
-            source.frame = None
+            self.assertIn("camera.terrarium", result["detail"])
+            self.assertEqual(ha.snapshot_calls, ["camera.terrarium"])
+            ha.fail_entities = {"camera.terrarium"}
             result = worker.test_camera_connection()
             self.assertFalse(result["ok"])
-            self.assertIn("RTSP", result["detail"])
+            self.assertIn("camera.terrarium", result["detail"])
 
 
 class TestPanelCamera(unittest.TestCase):
@@ -385,20 +465,20 @@ class TestPanelCamera(unittest.TestCase):
             present={"bearded_dragon": False},
             confidence={"bearded_dragon": None},
             last_seen={}, camera_ok=True,
-            frame_source="rtsp",
+            frame_source="snapshot",
             frame_entity="camera.terrarium",
             **updates)
         return panel
 
-    def test_status_says_rtsp_stream(self):
+    def test_status_says_home_assistant_camera(self):
         panel = PanelState(
             "camera.terrarium", "model",
             os.path.join(tempfile.mkdtemp(), "snapshots"))
         status = panel.status()
         self.assertEqual(status["detection_source"],
-                         "RTSP stream (live stream URL)")
+                         "Home Assistant camera")
         self.assertEqual(status["camera_status"],
-                         "Connecting to RTSP stream")
+                         "Connecting to Home Assistant camera")
         self.assertNotIn("camera_source", status)
         for key in status:
             self.assertNotIn("frigate", key.lower())
@@ -412,34 +492,33 @@ class TestPanelCamera(unittest.TestCase):
                          "Connected — receiving frames")
         self.assertEqual(panel.status()["frame_failures"], 0)
 
-    def test_report_names_rtsp_stream_and_frame_path(self):
+    def test_report_names_ha_camera_and_frame_path(self):
         panel = self._panel(
-            camera_status="RTSP stream unavailable — retrying",
-            last_error="RTSP stream error",
+            camera_status="Home Assistant camera unavailable — retrying",
+            last_error="camera_proxy returned HTTP 500",
             frame_failures=2)
         report = panel.full_report()
         self.assertIn(
-            "Detection source: RTSP stream (live stream URL)", report)
+            "Detection source: Home Assistant camera", report)
         self.assertIn(
-            "Frame source: rtsp (camera.terrarium)", report)
+            "Frame source: snapshot (camera.terrarium)", report)
         self.assertIn(
-            "Camera status: RTSP stream unavailable "
+            "Camera status: Home Assistant camera unavailable "
             "— retrying", report)
-        self.assertIn("RTSP stream error", report)
+        self.assertIn("camera_proxy returned HTTP 500", report)
         self.assertNotIn("Frigate", report)
 
-    def test_learning_report_names_rtsp_stream(self):
+    def test_learning_report_names_ha_camera(self):
         panel = self._panel()
         report = panel.learning_report()
         self.assertIn(
-            "Detection source: RTSP stream (live stream URL)", report)
+            "Detection source: Home Assistant camera", report)
         self.assertNotIn("Frigate", report)
 
     def test_page_has_no_frigate_anywhere(self):
         self.assertNotIn("frigate", _PAGE_HTML.lower())
         self.assertNotIn("Frigate", _PAGE_HTML)
-        self.assertIn("RTSP stream", _PAGE_HTML)
-        self.assertNotIn("Home Assistant camera", _PAGE_HTML)
+        self.assertIn("Home Assistant camera", _PAGE_HTML)
         self.assertNotIn("frigaterediscover", _PAGE_HTML)
 
     def test_diagnostics_report_has_no_frigate(self):
@@ -449,7 +528,7 @@ class TestPanelCamera(unittest.TestCase):
         self.assertIn("Frame source history", report)
 
 
-class TestDiagnosticsRtsp(unittest.TestCase):
+class TestDiagnosticsHa(unittest.TestCase):
     def _state(self, **over):
         state = {
             "frame_source": None,
@@ -479,22 +558,22 @@ class TestDiagnosticsRtsp(unittest.TestCase):
         self.assertEqual(
             set(by_id),
             {"frames", "model", "detection", "mqtt", "storage",
-             "activity", "audio"})
+             "activity"})
 
-    def test_frames_from_rtsp_say_rtsp(self):
+    def test_frames_from_snapshot_say_snapshot(self):
         by_id = self._by_id(run_checks(self._state(
-            frame_source="rtsp",
+            frame_source="snapshot",
             frame_at="2026-10-25T00:00:00+00:00",
             camera_ok=True)))
         self.assertEqual(by_id["frames"]["status"], "ok")
-        self.assertIn("rtsp", by_id["frames"]["detail"])
+        self.assertIn("snapshot", by_id["frames"]["detail"])
 
     def test_camera_down_is_a_frames_failure(self):
         by_id = self._by_id(run_checks(self._state(
             camera_ok=False,
-            camera_error="RTSP stream error")))
+            camera_error="camera_proxy returned HTTP 500")))
         self.assertEqual(by_id["frames"]["status"], "fail")
-        self.assertIn("RTSP stream error", by_id["frames"]["detail"])
+        self.assertIn("HTTP 500", by_id["frames"]["detail"])
 
 
 if __name__ == "__main__":

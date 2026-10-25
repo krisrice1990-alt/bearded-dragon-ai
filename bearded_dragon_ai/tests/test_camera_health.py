@@ -77,55 +77,19 @@ class FakeClient:
 class FakeHA:
     def __init__(self):
         self.notifications = []
+        self.fail = False
+        self.jpeg = JPEG_A
+
+    def fetch_snapshot(self, entity_id):
+        if self.fail:
+            raise HAError("camera offline (fake)")
+        return self.jpeg
 
     def get_state(self, entity_id):
         return {"state": "31.5", "attributes": {}}
 
     def notify(self, service, title, message):
         self.notifications.append((service, title, message))
-
-
-class FakeRtspSource:
-    """RtspSource stand-in: controllable frame + failure."""
-
-    source_kind = "rtsp"
-
-    def __init__(self, frame=None):
-        self.frame = frame if frame is not None else JPEG_A
-        self.status = "listening"
-        self.audio_status = "off"
-        self.last_rms = None
-        self.last_spike_at = None
-        self.last_error = None
-        self._seq = 0
-        self._failed = False
-
-    def latest(self):
-        if self.frame is None:
-            return None, self._seq
-        self._seq += 1
-        return self.frame, self._seq
-
-    def ok(self):
-        return self.frame is not None and not self._failed
-
-    def failed(self):
-        return self._failed
-
-    def acquire(self):
-        return True
-
-    def release(self):
-        pass
-
-    def poll_audio(self):
-        return []
-
-    def start(self):
-        return True
-
-    def stop(self):
-        pass
 
 
 class FixedDetector:
@@ -167,10 +131,6 @@ def worker_config(tmp, **overrides):
         "moving_motion_threshold": 0.02,
         "activity_gap_seconds": 300,
         "frozen_frame_seconds": 600,
-        "live_stream_url":
-            "rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
-        "audio_enabled": False,
-        "audio_threshold": 0.08,
     }
     cfg.update(overrides)
     return cfg
@@ -192,18 +152,18 @@ class WorkerTestCase(unittest.TestCase):
         collector = UncertainFrameCollector(os.path.join(tmp, "unc"), 10)
         ha = FakeHA()
         cfg = worker_config(tmp, **cfg_over)
-        # RTSP only (v1.11.0): frames come from the shared
-        # RTSP source (FakeRtspSource). Failing the source
-        # (frame=None) drives the failure tests — the error
-        # the panel reports is the RTSP one, not "offline".
+        # Home Assistant camera only (v1.10.4): frames come
+        # from the held-open stream, then camera_proxy
+        # snapshots (FakeHA.fetch_snapshot). ha.fail drives
+        # failures the same way — the message is what the
+        # panel reports, so it stays "offline (fake)".
         tracker = None
         if activity:
             tracker = ActivityTracker(
                 cfg, db_path=os.path.join(tmp, "activity.db"))
             self.addCleanup(tracker.close)
         worker = worker_main.Worker(cfg, ha, FixedDetector(), pub,
-                                    collector, tracker=tracker,
-                                    rtsp_source=FakeRtspSource())
+                                    collector, tracker=tracker)
         client.published.clear()
         return worker, client, ha, tracker
 
@@ -228,12 +188,12 @@ class TestCameraErrorTracking(WorkerTestCase):
             worker, client, ha, tracker = self.make_worker(tmp)
             panel = RecordingPanel()
             worker.panel = panel
-            worker.rtsp_source.frame = None
+            ha.fail = True
             worker.run_once()
             self.assertEqual(panel.updates[-1]["camera_ok"], False)
-            self.assertIn("RTSP",
+            self.assertIn("offline (fake)",
                           panel.updates[-1]["camera_error"])
-            worker.rtsp_source.frame = JPEG_A
+            ha.fail = False
             worker.run_once()  # recovery clears the error
             self.assertEqual(panel.updates[-1]["camera_ok"], True)
             self.assertIsNone(panel.updates[-1]["camera_error"])
@@ -246,7 +206,7 @@ class TestOfflineBout(WorkerTestCase):
                 tmp,
                 notify_service="notify.mobile_app_phone",
                 notify_events=["camera_offline", "camera_recovered"])
-            worker.rtsp_source.frame = None
+            ha.fail = True
             worker.run_once()
             worker.run_once()
             self.assertEqual(ha.notifications, [])
@@ -261,7 +221,7 @@ class TestOfflineBout(WorkerTestCase):
             worker.run_once()  # still failing: no second notification
             self.assertEqual(len(ha.notifications), 1)
 
-            worker.rtsp_source.frame = JPEG_A
+            ha.fail = False
             worker.run_once()  # recovery
             self.assertEqual(len(ha.notifications), 2)
             self.assertIn("recovered", ha.notifications[1][1].lower())
@@ -276,10 +236,10 @@ class TestOfflineBout(WorkerTestCase):
                 tmp,
                 notify_service="notify.mobile_app_phone",
                 notify_events=["camera_offline", "camera_recovered"])
-            worker.rtsp_source.frame = None
+            ha.fail = True
             worker.run_once()
             worker.run_once()
-            worker.rtsp_source.frame = JPEG_A
+            ha.fail = False
             worker.run_once()
             self.assertEqual(ha.notifications, [])
 
@@ -289,10 +249,10 @@ class TestOfflineBout(WorkerTestCase):
                 tmp,
                 notify_service="notify.mobile_app_phone",
                 notify_events=["crash"])  # camera events NOT opted in
-            worker.rtsp_source.frame = None
+            ha.fail = True
             for _ in range(4):
                 worker.run_once()
-            worker.rtsp_source.frame = JPEG_A
+            ha.fail = False
             worker.run_once()
             self.assertEqual(ha.notifications, [])
 
@@ -335,7 +295,7 @@ class TestFrozenFrame(WorkerTestCase):
 
                 # A different frame ends the bout; detections count
                 # again from now on.
-                worker.rtsp_source.frame = JPEG_B
+                ha.jpeg = JPEG_B
                 client.published.clear()
                 worker.run_once()
                 self.assertFalse(worker._stale)

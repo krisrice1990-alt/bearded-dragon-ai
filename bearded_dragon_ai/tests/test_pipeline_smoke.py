@@ -64,61 +64,13 @@ def synthetic_jpeg() -> bytes:
 
 
 class FakeHA:
-    """Home Assistant stand-in: notify only (RTSP-only)."""
-
-    def notify(self, service, title, message):
-        pass
+    def fetch_snapshot(self, entity_id):
+        return synthetic_jpeg()
 
 
-class FakeRtspSource:
-    """RtspSource stand-in: always delivers the synthetic JPEG."""
-
-    source_kind = "rtsp"
-
-    def __init__(self, frame="default"):
-        self.frame = (synthetic_jpeg() if frame == "default"
-                      else frame)
-        self.status = "listening"
-        self.audio_status = "off"
-        self.last_rms = None
-        self.last_spike_at = None
-        self.last_error = None
-        self._seq = 0
-        self._failed = False
-
-    def latest(self):
-        if self.frame is None:
-            return None, self._seq
-        self._seq += 1
-        return self.frame, self._seq
-
-    def ok(self):
-        return self.frame is not None and not self._failed
-
-    def failed(self):
-        return self._failed
-
-    def acquire(self):
-        return True
-
-    def release(self):
-        pass
-
-    def poll_audio(self):
-        return []
-
-    def start(self):
-        return True
-
-    def stop(self):
-        pass
-
-
-class FailingRtspSource(FakeRtspSource):
-    """An RTSP source delivering nothing (camera failure)."""
-
-    def __init__(self):
-        super().__init__(frame=None)
+class FailingHA:
+    def fetch_snapshot(self, entity_id):
+        raise CameraError("stubbed camera failure")
 
 
 class FakeClient:
@@ -168,7 +120,7 @@ class StubDetector:
         return list(self._dets)
 
 
-def make_worker(detector, rtsp_source, tmp, **cfg_over):
+def make_worker(detector, ha, tmp, **cfg_over):
     client = FakeClient()
     pub = MqttPublisher(
         SETTINGS,
@@ -179,29 +131,23 @@ def make_worker(detector, rtsp_source, tmp, **cfg_over):
     pub.connect()
     pub._on_connect(client, None, None, 0)  # broker accepted
     collector = UncertainFrameCollector(os.path.join(tmp, "uncertain"), 10)
-    cfg = dict(
-        CFG,
-        live_stream_url="rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
-        audio_enabled=False,
-        audio_threshold=0.08,
-        **cfg_over)
-    worker = worker_main.Worker(
-        cfg, FakeHA(), detector, pub, collector,
-        rtsp_source=rtsp_source)
+    cfg = dict(CFG, **cfg_over)
+    worker = worker_main.Worker(cfg, ha, detector, pub, collector)
     return worker, client, collector
 
 
-# RTSP source for the tests that need frames (v1.11.0):
-# detection reads the RTSP stream only, so the worker
-# gets its frames from FakeRtspSource — no patch point,
-# no other source.
+# Home Assistant camera source for the tests that need
+# frames (v1.10.4): detection reads the Home Assistant
+# camera only, so the worker gets its frames from
+# FakeHA.fetch_snapshot (the fake snapshot bytes) — no
+# patch point, no other source.
 class TestPipeline(unittest.TestCase):
     def test_discovery_availability_and_present(self):
         with tempfile.TemporaryDirectory() as tmp:
             det = StubDetector(
                 [Detection("bearded_dragon", 0.90, 0.6, 0.3, 0.85, 0.6)]
             )
-            worker, client, _ = make_worker(det, FakeRtspSource(), tmp)
+            worker, client, _ = make_worker(det, FakeHA(), tmp)
             summary = worker.run_once()
             # (summary asserted below, outside the patch scope)
             # discovery configs published, retained, for BOTH classes
@@ -252,7 +198,7 @@ class TestPipeline(unittest.TestCase):
                 [Detection("bearded_dragon", 0.30, 0.6, 0.3, 0.85, 0.6)]
             )
             worker, client, collector = make_worker(
-                det, FakeRtspSource(), tmp)
+                det, FakeHA(), tmp)
             summary = worker.run_once()
             self.assertFalse(summary["present"]["bearded_dragon"])
             self.assertIsNotNone(summary["uncertain_saved"])
@@ -264,7 +210,7 @@ class TestPipeline(unittest.TestCase):
             det = StubDetector(
                 [Detection("bearded_dragon", 0.90, 0.6, 0.3, 0.85, 0.6)]
             )
-            worker, client, _ = make_worker(det, FailingRtspSource(), tmp)
+            worker, client, _ = make_worker(det, FailingHA(), tmp)
             before = len(client.published)
             summary = worker.run_once()
             self.assertFalse(summary["camera_ok"])
@@ -291,7 +237,7 @@ class TestPipeline(unittest.TestCase):
             self.assertEqual(
                 detector.class_names, ("bearded_dragon", "heating_lamp")
             )
-            worker, client, _ = make_worker(detector, FakeRtspSource(), tmp)
+            worker, client, _ = make_worker(detector, FakeHA(), tmp)
             summary = worker.run_once()
             self.assertTrue(summary["camera_ok"])
             self.assertIn("bearded_dragon", summary["present"])

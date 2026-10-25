@@ -96,7 +96,7 @@ class TestLearningReport(LearningCase):
             present={"bearded_dragon": True},
             confidence={"bearded_dragon": 0.9}, camera_ok=True)
         report = state.learning_report()
-        self.assertIn("Bearded Dragon Detector — learning report", report)
+        self.assertIn("Animal Detector — learning report", report)
         for section in ("Detection", "Learning", "What the AI is telling Muse"):
             self.assertIn(section, report)
         self.assertIn("Mode: model (AI model on)", report)

@@ -42,24 +42,34 @@ module exists, in the narrowest shape that delivers it:
   handed a PanelState (plain data the worker updates each cycle)
   and nothing else: no API client, no publisher, no config object.
   An HTTP request cannot reach any other behaviour in the add-on.
-- Optional live view. Since v1.11.0 the live view comes from
-  the SAME RTSP stream as detection: one shared ffmpeg
-  session (app/rtsp_source.py) opens the camera's RTSP URL
-  (``live_stream_url``) once and demuxes it into detection
-  frames, the panel live view (served by /live.mjpg inside
-  this Ingress-only server), and the audio track — the camera
-  pays one of its two stream slots. There is no Home
-  Assistant camera_proxy / MJPEG fallback any more: a silent
-  fallback would hide a broken stream, so when the stream
-  does not answer, status() reports live_mode "snapshots"
-  and the page falls back to the newest scan pictures and
-  says so. A blank URL means no source at all — the panel
-  says so and detection waits. status() carries live_source
-  ("rtsp" / None) and live_mode ("live" / "snapshots" /
-  "none") so the page can label which picture it is showing;
-  the v1.7.1 detection overlay (solid / dashed-maybe /
-  nothing, frame-paired, with the "from the <time> check"
-  caption on stream surfaces) rides both sources unchanged.
+- Optional live view. Since v1.8.0 the live view needs NO stream
+  address: the default source is the camera the app already
+  watches through Home Assistant — its MJPEG stream, opened
+  through the app's existing authenticated Home Assistant access
+  (app/hastream.py) and proxied to the browser by /live.mjpg
+  inside this Ingress-only server. That source is viewer-gated
+  (the upstream stream runs only while a viewer is watching;
+  concurrent viewers share one connection) and failure-honest:
+  when the camera's stream does not answer, status() reports
+  live_mode "snapshots" and the page falls back to the newest
+  scan pictures and says so. When the owner configures an RTSP
+  stream URL (now an optional advanced override, for a smoother
+  picture), the frame grabber (app/liveview.py) attaches instead
+  and /live.mjpg serves its newest frames exactly as before —
+  the RTSP source takes precedence whenever it is set.
+  v1.10.4: the Home Assistant camera is the only detection
+  source and the only live-view source (besides the optional
+  RTSP override) — detection takes its frames from the
+  Home Assistant camera, holding its own acquire on the
+  same shared stream the live view uses, and never reads
+  the live view's frames as a view, whichever source the
+  panel is showing. status() carries live_source ("ha" /
+  "rtsp" / None) and live_mode ("live" /
+  "snapshots" / "none") so the page can label which picture
+  it is showing; the v1.7.1 detection overlay (solid /
+  dashed-maybe / nothing, frame-paired, with the "from the
+  <time> check" caption on stream surfaces) rides both
+  sources unchanged.
 - PC health + settings (v1.5.2). status() also carries best-effort
   host stats from app/sysstats.py (CPU, temperature, memory, load,
   GPU where the host exposes it — None renders as "not available",
@@ -454,7 +464,7 @@ _PAGE_HTML = r"""
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bearded Dragon Detector</title>
+<title>Animal Detector</title>
 <style>
   /* Home Assistant native look (v1.10.1 redesign): no
      hard-coded dark palette, no gradients, no heavy
@@ -719,10 +729,6 @@ _PAGE_HTML = r"""
         font-weight: 600; background: rgba(10,16,12,.72);
         color: #fff; backdrop-filter: blur(6px); }
   .striplabel { font-size: 13px; color: var(--secondary-text-color); margin: 14px 0 6px; }
-  .strip-toggle { all: unset; cursor: pointer; display: flex;
-        align-items: center; gap: 6px; font-size: 13px;
-        color: var(--secondary-text-color); }
-  .strip-toggle .chev { font-size: 12px; }
   .teachlist { margin-top: 6px; }
   .teachrow { display: flex; align-items: center; gap: 12px;
         padding: 8px 6px; border-bottom: 1px solid var(--divider-color);
@@ -831,16 +837,11 @@ _PAGE_HTML = r"""
 <div class="wrap">
   <div class="updatebanner" id="updatebanner"></div>
   <header>
-    <div><h1>Bearded Dragon <span class="accent">Detector</span></h1>
+    <div><h1>Animal <span class="accent">Detector</span></h1>
     <div class="subtitle">Pet Life — Spike</div></div>
     <div class="headpills"><span id="versionpill" class="verpill" hidden></span><span id="camstate" class="badge"><span class="dot"></span>…</span></div>
   </header>
   <nav class="jumpnav" aria-label="Sections"><a href="#hero">Live</a><a href="#sec-presence">Presence</a><a href="#sec-teach">Teach</a><a href="#sec-zones">Zones</a><a href="#sec-settings">Settings</a></nav>
-  <h2 id="sec-settings">Settings</h2>
-  <div class="panelbox">
-    <div id="settings"><span class="sub">…</span></div>
-    <div id="savemsg"></div>
-  </div>
   <div class="artbanner"><img src="art/hero.jpg" alt="Spike, the bearded dragon"></div>
   <div class="hero" id="hero">
     <div class="noframe" id="noframe">Waiting for the first frame…</div>
@@ -851,7 +852,7 @@ _PAGE_HTML = r"""
     <div class="herochips" id="herochips"></div>
   </div>
   <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
-  <div class="camerarow"><span class="dot" id="cameradot"></span><span id="camerasource">Camera: RTSP stream — Connecting to RTSP stream</span></div>
+  <div class="camerarow"><span class="dot" id="cameradot"></span><span id="camerasource">Camera: Home Assistant — Connecting to Home Assistant camera</span></div>
 
   <h2>Today at a glance</h2>
   <div class="tiles" id="today"><span class="sub">…</span></div>
@@ -861,12 +862,6 @@ _PAGE_HTML = r"""
 
   <h2>Events</h2>
   <div class="panelbox" id="events"><span class="sub">No presence changes yet.</span></div>
-
-  <h2>Audio & handling</h2>
-  <div class="panelbox">
-    <div id="audio"><span class="sub">Audio listening is off.</span></div>
-    <p class="sub">The detector only measures how loud the room is — no audio is recorded or stored. A loud noise plus Spike appearing or disappearing is logged as a possible handling, never a certainty: sound alone cannot prove what made the noise.</p>
-  </div>
 
   <h2>Snapshots</h2>
   <div class="snaps" id="snaps"><span class="sub">None yet.</span></div>
@@ -915,6 +910,12 @@ _PAGE_HTML = r"""
     <div id="zonesmsg"></div>
   </div>
 
+  <h2 id="sec-settings">Settings</h2>
+  <div class="panelbox">
+    <div id="settings"><span class="sub">…</span></div>
+    <div id="savemsg"></div>
+  </div>
+
 
   <p class="foot">This page shows what the detector sees. Its controls
     do two things only: edit this app's own settings (saved through
@@ -957,8 +958,8 @@ function setHero(s){
   $("chipcam").textContent = s.camera_entity;
   let img = hero.querySelector("img");
   if (s.live){
-    $("chipmode").textContent = s.live_source === "rtsp"
-      ? "● LIVE · RTSP stream" : "● LIVE";
+    $("chipmode").textContent = s.live_source === "ha"
+      ? "● LIVE · Home Assistant" : "● LIVE";
     if (!img || img.dataset.kind !== "live"){
       hero.querySelectorAll("img").forEach(i => i.remove());
       img = document.createElement("img");
@@ -1099,44 +1100,6 @@ function renderToday(s){
     '<div class="tile"><div class="k">' + esc(t[0]) + '</div>' +
     '<div class="v ' + t[2] + '">' + esc(t[1]) + '</div></div>').join("");
 }
-// Audio & handling (v1.11.0): the RTSP stream's audio track,
-// measured for loudness and discarded — no audio is recorded
-// or stored. status()["audio"] carries the state; the last
-// handling event (if any) is shown with its time.
-function renderAudio(s){
-  const box = $("audio");
-  if (!box) return;
-  const a = s.audio || {};
-  if (!a.enabled){
-    box.innerHTML = '<span class="sub">Audio listening is off — turn it on in Settings (Camera &amp; scanning) to hear handling noises.</span>';
-    return;
-  }
-  const st = a.status || "no_audio";
-  let html;
-  if (st === "listening"){
-    html = "Listening — measuring how loud the room is.";
-  } else if (st === "no_audio"){
-    html = "The stream has no audio track, so handling noises cannot be heard.";
-  } else if (st === "error"){
-    html = "Audio is not working: " + esc(a.error || "unknown error");
-  } else {
-    html = "Audio: " + esc(st);
-  }
-  if (a.last_rms !== null && a.last_rms !== undefined)
-    html += ' <div class="meta">Last noise level: RMS ' +
-      Number(a.last_rms).toFixed(2) + '</div>';
-  if (a.last_spike_at)
-    html += ' <div class="meta">Last loud noise: ' +
-      fmtTime(a.last_spike_at) + '</div>';
-  const h = a.last_handling;
-  if (h){
-    const dir = h.direction === "taken_out" ? "taken out of the cage"
-      : h.direction === "put_in" ? "put back in the cage" : "handled";
-    html += ' <div class="meta">Last possible handling: Spike ' +
-      esc(dir) + ' — ' + fmtTime(h.at) + '</div>';
-  }
-  box.innerHTML = html;
-}
 function render(s){
   // Pick up the current form token first (v1.5.5): if the app
   // restarted since this page loaded, this is a new boot's
@@ -1170,16 +1133,17 @@ function render(s){
   $("modetext").textContent = (s.mode === "model" ? "AI model" : "Motion only") +
     " · " + s.camera_entity;
   $("frameat").textContent = s.live
-    ? (s.live_source === "rtsp" ? "Live through RTSP stream" : "")
+    ? (s.live_source === "ha" ? "Live through Home Assistant" : "")
     : s.live_mode === "snapshots"
       ? "Snapshots — the camera's stream didn't answer, showing " +
         "the newest pictures instead"
       : (s.frame_at ? "Frame " + ageText(s.frame_at) + " · " + new Date(s.frame_at).toLocaleTimeString() : "");
-  // Camera (v1.11.0): the status row that says what detection
-  // is actually using — always the RTSP stream — so
-  // the owner can see the stream's state without digging out
-  // the full report. The live view above is the same stream's
-  // picture (its source is the "Live through …" line).
+  // Camera (v1.10.4): the status row that says what detection
+  // is actually using — always the Home Assistant camera — so
+  // the owner can see the camera's state without digging out
+  // the full report. The live view above is a separate picture
+  // (its source is the "Live through …" line) and never feeds
+  // detection.
   const fs = $("camerasource");
   if (fs){
     // Plain words end to end (v1.9.10): the worker sends
@@ -1188,10 +1152,10 @@ function render(s){
     // the words beside it. Connected = green, connecting =
     // amber (unsure), every failure = red.
     const _cs = String(s.camera_status ||
-      "Connecting to RTSP stream");
-    let t = "Camera: RTSP stream — " + _cs;
+      "Connecting to Home Assistant camera");
+    let t = "Camera: Home Assistant — " + _cs;
     if (s.frame_source && s.frame_source !== "none"){
-      t += " · frame from RTSP stream (" + s.frame_source + ")";
+      t += " · frame from Home Assistant (" + s.frame_source + ")";
     }
     if (s.camera_last_frame_at){
       t += " · last frame " +
@@ -1207,14 +1171,13 @@ function render(s){
       cd.className = "dot " + ((_cs === "connected" ||
         _cs === "Connected — receiving frames") ? "ok" :
         (_cs === "connecting" ||
-         _cs === "Connecting to RTSP stream") ? "warn" : "bad");
+         _cs === "Connecting to Home Assistant camera") ? "warn" : "bad");
     }
   }
   setHero(s);
   renderHeroDetections(s);
   renderHeroChips(s);
   renderToday(s);
-  renderAudio(s);
   $("cards").innerHTML = s.classes.map(c =>
     '<div class="card"><div class="name">' + esc(c.name.replace(/_/g, " ")) + '</div>' +
     '<div class="verdict ' + (c.present ? "present" : "absent") + '">' +
@@ -1443,7 +1406,7 @@ async function copyReport(){
   }
 }
 const SETTINGS_GROUPS = [
-  {title: "Camera & scanning", keys: ["camera_entity", "scan_interval", "analysis_width", "live_stream_url", "audio_enabled", "audio_threshold"]},
+  {title: "Camera & scanning", keys: ["camera_entity", "scan_interval", "analysis_width"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
   {title: "Notifications", keys: ["notify_service", "notify_events", "quiet_hours_start", "quiet_hours_end"]},
@@ -1455,12 +1418,7 @@ function fieldHtmlFor(f, st){
   if (f.kind === "bool"){
     return '<div class="field check"><input type="checkbox" id="f_' + k +
       '" name="' + k + '"' + (v ? " checked" : "") + '><label for="f_' + k +
-      '">' + esc(label(k)) + '</label></div>' +
-      (k === "audio_enabled"
-        ? '<div class="hint">Listen to the camera\'s microphone ' +
-          'for handling noises. Off by default — no audio is ' +
-          'recorded or stored.</div>'
-        : "");
+      '">' + esc(label(k)) + '</label></div>';
   } else if (f.kind === "password"){
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
       '</label><input type="password" id="f_' + k + '" name="' + k +
@@ -1469,12 +1427,9 @@ function fieldHtmlFor(f, st){
       '<div class="hint">' + (v === "set" ? "Saved. " : "") +
       'Leave blank to keep the current value.</div>' +
       (k === "live_stream_url"
-        ? '<div class="hint">The ONLY source for the picture and ' +
-          'detection — the camera\'s RTSP stream URL, with the ' +
-          'camera-account login from the Tapo app. Blank means ' +
-          'no picture and no detection. This connection ' +
-          'permanently uses one of the camera\'s two stream ' +
-          'slots.</div>'
+        ? '<div class="hint">Optional — only for a smoother ' +
+          'picture. The live view already works without it: it ' +
+          'uses the camera Home Assistant already watches.</div>'
         : "") + '</div>';
   } else if (f.kind === "log_level"){
     const opts = (f.choices || []).map(c =>
@@ -1487,11 +1442,7 @@ function fieldHtmlFor(f, st){
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
       '</label><input type="number" step="' + (f.kind === "float" ? "any" : "1") +
       '" id="f_' + k + '" name="' + k + '" value="' +
-      esc(v === null || v === undefined ? "" : v) + '"></div>' +
-      (k === "audio_threshold"
-        ? '<div class="hint">How loud (RMS 0.01–0.9) a noise must ' +
-          'be to count — lower hears quieter noises.</div>'
-        : "");
+      esc(v === null || v === undefined ? "" : v) + '"></div>';
   } else if (f.kind === "zone"){
     // Not rendered anywhere since v1.6.0 (the owner's
     // draw-only ruling): zone values are drawn in the Zones
@@ -1688,17 +1639,16 @@ function renderSettings(s){
   // zones_json (v1.7.0) is the Zones drawer's storage, not a
   // settings-menu field either — same fence as the zone keys.
   if (byKey["zones_json"]) rendered.add("zones_json");
-  // panel_enabled is NOT a settings-menu field (v1.9.4, the
-  // owner's "don't need live view and panel"): the panel is
-  // the app itself, so it is not a setting to change from
-  // inside the panel. Marking it rendered keeps it out of
-  // the leftover "Other" menu; the save handler skips it
-  // when absent, so a settings save can never clear it (an
-  // absent bool would parse as False and switch the panel
-  // off — see _save_settings). live_stream_url IS a field
-  // again (v1.11.0, RTSP-only): it is the only source for
-  // picture and detection, so it sits in Camera & scanning.
-  for (const lk of ["panel_enabled"])
+  // panel_enabled / live_stream_url are NOT settings-menu
+  // fields either (v1.9.4, the owner's "don't need live view
+  // and panel"): the live view already works without a URL
+  // and the panel is the app itself, so neither is a setting
+  // to change from inside the panel. Marking them rendered
+  // keeps them out of the leftover "Other" menu; the save
+  // handler skips them when absent, so a settings save can
+  // never clear them (an absent bool would parse as False
+  // and switch the panel off — see _save_settings).
+  for (const lk of ["panel_enabled", "live_stream_url"])
     if (byKey[lk]) rendered.add(lk);
   // The Detection / Zones & behaviour / AI model menus are
   // gone (v1.10.4, the owner's call) — their 12 options are
@@ -1887,14 +1837,14 @@ function renderTeach(s){
 let teachLiveMode = "";
 let teachSnapFrameAt = "";
 function renderTeachLive(s){
-  // Live-source modes (v1.11.0, RTSP-only): "live" is the
-  // RTSP stream; "snapshots" is the honest fallback when
-  // that stream didn't answer — the newest scan pictures,
-  // auto-refreshed and labelled as snapshots, never dressed
-  // up as a feed; "nolive" is no source at all (no URL set).
-  // The v1.7.1 overlay paints on both picture modes:
-  // stream=true on the stream, stream=false (frame-paired
-  // boxes only) on snapshots.
+  // Live-source modes (v1.8.0): "live" is a real stream (through
+  // Home Assistant by default, or the optional RTSP override);
+  // "snapshots" is the honest fallback when that stream didn't
+  // answer — the newest scan pictures, auto-refreshed and
+  // labelled as snapshots, never dressed up as a feed; "nolive"
+  // is no source at all. The v1.7.1 overlay paints on both
+  // picture modes: stream=true on the stream, stream=false
+  // (frame-paired boxes only) on snapshots.
   const mode = s.live ? "live"
     : (s.live_mode === "snapshots" ? "snapshots" : "nolive");
   const key = mode + ":" + (s.live_source || "");
@@ -1908,8 +1858,8 @@ function renderTeachLive(s){
         '<div class="detoverlay" id="teachoverlay"></div>' +
         '<div class="detcaption" id="teachdetcaption" hidden></div></div>' +
         '<div class="hint">' +
-        (s.live_source === "rtsp"
-          ? 'Live through RTSP stream'
+        (s.live_source === "ha"
+          ? 'Live through Home Assistant'
           : 'Live view') +
         ' — when the AI spots your ' +
         'animal, the box is drawn on the picture: solid when ' +
@@ -2164,34 +2114,19 @@ function renderTeachList(s){
 // (verdicts.jsonl + the filed pictures, via feedback.py).
 // Capped server-side; when there are more than shown, a line
 // says so. No undo, no buttons — display only. Rebuilt only
-// when the lessons change. Collapsed by default (v1.11.0:
-// the owner found 25 big thumbnails too congested and long)
-// — a header row with the count, tap to expand/collapse.
-// Collapsing hides the list only; the lessons themselves
-// (verdicts + filed pictures) are training data and are
-// never deleted.
+// when the lessons change.
 let lessonsKey = "";
-let lessonsOpen = false;
 function renderLessons(s){
   const lessons = Array.isArray(s.lessons) ? s.lessons : [];
   const total = s.lessons_total || 0;
   const key = lessons.map(l => l.verdict + ":" + l.stored_name +
-    ":" + l.ts).join(",") + "|" + total + "|" +
-    (lessonsOpen ? "open" : "shut");
+    ":" + l.ts).join(",") + "|" + total;
   if (key === lessonsKey) return;
   lessonsKey = key;
-  let html = '<div class="striplabel"><button type="button" ' +
-    'class="strip-toggle" data-lessons-toggle aria-expanded="' +
-    (lessonsOpen ? "true" : "false") + '">' +
-    'Lessons you\'ve given (' + total + ')' +
-    '<span class="chev" aria-hidden="true">' +
-    (lessonsOpen ? "▾" : "▸") + '</span></button></div>';
+  let html = '<div class="striplabel">Lessons you\'ve given</div>';
   if (!lessons.length){
     html += '<div class="sub">No lessons yet — answers you ' +
       'give above will show up here.</div>';
-  } else if (!lessonsOpen){
-    html += '<div class="sub">Collapsed — tap above to see the ' +
-      'latest ' + lessons.length + ' lessons.</div>';
   } else {
     if (total > lessons.length)
       html += '<div class="sub">Showing latest ' +
@@ -2209,12 +2144,6 @@ function renderLessons(s){
       '</div></div></div>').join("");
   }
   $("lessons").innerHTML = html;
-  const btn = document.querySelector("[data-lessons-toggle]");
-  if (btn) btn.addEventListener("click", () => {
-    lessonsOpen = !lessonsOpen;
-    lessonsKey = "";  // force a rebuild with the new state
-    renderLessons(s);
-  });
 }
 // Learning progress (v1.9.7): a readout of whether the AI
 // is actually detecting, and how its learning is going —
@@ -2912,40 +2841,24 @@ class PanelState:
         # the picture. None until the first good frame.
         self._frame_source: str | None = None
         self._frame_entity: str | None = None
-        # Camera status (v1.11.0): the worker's plain-words
-        # connection state ("Connecting to RTSP stream",
-        # "Connected — receiving frames", "RTSP stream
-        # unavailable — retrying"), when the last good frame
-        # arrived, how many frame fetches failed in a row,
-        # and the last failure — the panel home's "Camera:
-        # RTSP stream" line and the full report show it
-        # as-is. A machine value handed in via update() is
-        # translated to plain words there.
-        self._camera_status = "Connecting to RTSP stream"
+        # Camera status (v1.10.4): the worker's plain-words
+        # connection state ("Connecting to Home Assistant
+        # camera", "Connected — receiving frames", "Home
+        # Assistant camera unavailable — retrying"), when the
+        # last good frame arrived, how many frame fetches
+        # failed in a row, and the last failure — the panel
+        # home's "Camera: Home Assistant" line and the full
+        # report show it as-is. A machine value handed in via
+        # update() is translated to plain words there.
+        self._camera_status = "Connecting to Home Assistant camera"
         self._camera_last_frame_at: str | None = None
         self._camera_failures = 0
         self._camera_last_error: str | None = None
-        # Audio / handling (v1.11.0): whether listening is
-        # on, the audio track's state ("off" / "listening" /
-        # "no_audio" / "error"), the last loudness level and
-        # spike time, the last possible-handling event, and
-        # the last audio error. Plain data only — never audio.
-        self._audio_enabled = False
-        self._audio_status = "off"
-        self._audio_last_rms: float | None = None
-        self._audio_last_spike_at: str | None = None
-        self._audio_last_handling: dict | None = None
-        self._audio_error: str | None = None
-        # Video decode (v1.11.0, old hardware): "vaapi"
-        # (GPU) or "cpu", and whether the VA-API attempt
-        # failed and fell back to CPU.
-        self._hwaccel = "cpu"
-        self._vaapi_fallback = False
         self._stale = False
         self._failures_today = 0
         self._meta: dict = {}
         self._events: deque = deque(maxlen=60)
-        self._live = None  # RTSP source (app/rtsp_source.py)
+        self._live = None  # LiveView-like source (app/liveview.py)
         # Teach-live overlay (v1.6.0): the worker's current best
         # detection candidate {"label", "confidence", "box"} as
         # handed in via update(candidate=...), or None when the
@@ -3029,9 +2942,11 @@ class PanelState:
     def live_acquire(self) -> bool:
         """Register one stream viewer with the attached source.
 
-        The RTSP source (v1.11.0) is always on: acquire is a
-        no-op that always accepts. The method stays so the
-        streaming handler need not know the source kind."""
+        Viewer-gated sources (the through-Home-Assistant stream,
+        v1.8.0) start their upstream on the first viewer and can
+        refuse while a recent failure cools down; the return is
+        False only in that case. Always-on sources (the RTSP
+        grabber) have no gate and always accept."""
         source = self.live_source()
         if source is None:
             return False
@@ -3041,8 +2956,8 @@ class PanelState:
         return bool(acquire())
 
     def live_release(self) -> None:
-        """Unregister one stream viewer (a no-op for the
-        always-on RTSP source)."""
+        """Unregister one stream viewer; a gated source stops its
+        upstream when the last viewer goes away."""
         source = self.live_source()
         if source is None:
             return
@@ -3051,7 +2966,8 @@ class PanelState:
             release()
 
     def live_failed(self) -> bool:
-        """True when the attached source reports a failed stream."""
+        """True when the attached source reports a failed stream
+        (only gated sources can); always-on sources never do."""
         source = self.live_source()
         if source is None:
             return False
@@ -3228,11 +3144,6 @@ class PanelState:
     # passes one) sets it — including a zero failure
     # count, which means "receiving frames".
     _CAMERA_UNSET = object()
-    # Same sentinel discipline for the audio state
-    # (v1.11.0): "not passed" keeps the last reported
-    # audio state, while an explicit value sets it —
-    # including an explicit None, which clears it.
-    _AUDIO_UNSET = object()
 
     def attach_tracker(self, tracker) -> None:
         """v1.10.0: the activity tracker for history/feeding."""
@@ -3268,7 +3179,7 @@ class PanelState:
                 "at": None}
 
     def test_connection(self) -> dict:
-        """Test the RTSP stream via the worker callable."""
+        """Test the Home Assistant camera via the worker callable."""
         fn = self._test_connection
         if fn is None:
             return {"ok": False,
@@ -3314,34 +3225,25 @@ class PanelState:
         """v1.10.0: hourly + trend + timeline for the panel/report."""
         if self._tracker is None:
             return {"hourly": [], "trend": [], "timeline": [],
-                    "feeding_log": [], "feeding_events": [],
-                    "handling_events": []}
+                    "feeding_log": [], "feeding_events": []}
         try:
             cls = "bearded_dragon"
-            timeline = self._tracker.timeline(cls, limit=20)
             return {
                 "hourly": self._tracker.hourly_summary(cls),
                 "trend": self._tracker.daily_trend(cls, days=7),
-                "timeline": timeline,
+                "timeline": self._tracker.timeline(cls, limit=20),
                 "feeding_log": self._tracker.list_feeding_log(limit=20),
                 "feeding_events": [
                     e for e in self._tracker.timeline(cls, limit=50)
                     if e.get("type") == "feeding_possible"][:10],
-                # Handling / noise events (v1.11.0): the same
-                # timeline, filtered to the audio events.
-                "handling_events": [
-                    e for e in timeline
-                    if e.get("type") in ("handling_possible",
-                                         "noise_heard")],
             }
         except Exception:
             return {"hourly": [], "trend": [], "timeline": [],
-                    "feeding_log": [], "feeding_events": [],
-                    "handling_events": []}
+                    "feeding_log": [], "feeding_events": []}
 
     def diagnostics_report(self) -> str:
         """Plain-text diagnostics report (v1.10.0)."""
-        out = ["Bearded Dragon Detector — diagnostics report",
+        out = ["Animal Detector — diagnostics report",
                "Generated: " + datetime.now().astimezone().isoformat()]
         result = self.run_diagnostics()
         out.append("Summary: " + str(result.get("summary") or "not available"))
@@ -3352,13 +3254,6 @@ class PanelState:
         for check in checks:
             out.append(f"- {check.get('label')}: {check.get('status')} — "
                        f"{check.get('detail')}")
-        st = self.status()
-        audio = st.get("audio") or {}
-        out.append("")
-        out.append("Audio & handling: listening "
-                   + ("on" if audio.get("enabled") else "off")
-                   + ", status " + str(audio.get("status") or "off")
-                   + " — no audio is recorded or stored.")
         out.append("")
         out.append("Frame source history:")
         hist = list(self._source_history)
@@ -3392,14 +3287,6 @@ class PanelState:
                last_frame_at=_CAMERA_UNSET,
                frame_failures=_CAMERA_UNSET,
                last_error=_CAMERA_UNSET,
-               audio_enabled=_AUDIO_UNSET,
-               audio_status=_AUDIO_UNSET,
-               audio_last_rms=_AUDIO_UNSET,
-               audio_last_spike_at=_AUDIO_UNSET,
-               audio_last_handling=_AUDIO_UNSET,
-               audio_error=_AUDIO_UNSET,
-               hwaccel=_CAMERA_UNSET,
-               vaapi_fallback=_CAMERA_UNSET,
                source_history=None,
                inference_reused=None,
                inference_runs=None) -> None:
@@ -3435,12 +3322,12 @@ class PanelState:
                 # Plain words end to end (v1.9.10 worker +
                 # spec tests hand in plain words; a machine
                 # value is translated, anything else falls
-                # back to "Connecting to RTSP stream").
+                # back to "Connecting to Home Assistant camera").
                 _cs = str(camera_status or "connecting")
                 if _cs in PanelState._CAMERA_STATUS_TEXT:
                     _cs = PanelState._CAMERA_STATUS_TEXT[_cs]
                 elif _cs not in PanelState._CAMERA_STATUS_TEXT.values():
-                    _cs = "Connecting to RTSP stream"
+                    _cs = "Connecting to Home Assistant camera"
                 self._camera_status = _cs
             if last_frame_at is not PanelState._CAMERA_UNSET:
                 self._camera_last_frame_at = last_frame_at or None
@@ -3448,24 +3335,6 @@ class PanelState:
                 self._camera_failures = int(frame_failures or 0)
             if last_error is not PanelState._CAMERA_UNSET:
                 self._camera_last_error = last_error or None
-            if audio_enabled is not PanelState._AUDIO_UNSET:
-                self._audio_enabled = bool(audio_enabled)
-            if audio_status is not PanelState._AUDIO_UNSET:
-                self._audio_status = str(audio_status or "off")
-            if audio_last_rms is not PanelState._AUDIO_UNSET:
-                self._audio_last_rms = (
-                    None if audio_last_rms is None
-                    else float(audio_last_rms))
-            if audio_last_spike_at is not PanelState._AUDIO_UNSET:
-                self._audio_last_spike_at = audio_last_spike_at or None
-            if audio_last_handling is not PanelState._AUDIO_UNSET:
-                self._audio_last_handling = audio_last_handling
-            if audio_error is not PanelState._AUDIO_UNSET:
-                self._audio_error = audio_error or None
-            if hwaccel is not PanelState._CAMERA_UNSET:
-                self._hwaccel = str(hwaccel or "cpu")
-            if vaapi_fallback is not PanelState._CAMERA_UNSET:
-                self._vaapi_fallback = bool(vaapi_fallback)
             det_passed = detections is not PanelState._DETECTIONS_UNSET
             cand_passed = candidate is not PanelState._CANDIDATE_UNSET
             if det_passed:
@@ -3640,32 +3509,17 @@ class PanelState:
                 "cpu_percent": None, "cpu_temp_c": None,
                 "mem_percent": None, "load1": None, "gpu_percent": None,
             }
-        # Camera status (v1.11.0, RTSP-only): detection_source
-        # is always the RTSP stream, and camera_status is the
+        # Camera status (v1.10.4): detection_source is always
+        # the Home Assistant camera, and camera_status is the
         # worker's plain-words connection state, with the last
         # frame time, consecutive failures, and last error
-        # alongside it. The live view is the same stream's
-        # picture (live_source below).
-        base["detection_source"] = "RTSP stream (live stream URL)"
+        # alongside it. The live view is a separate picture
+        # (live_source below) and never feeds detection.
+        base["detection_source"] = "Home Assistant camera"
         base["camera_status"] = self._camera_status
         base["camera_last_frame_at"] = self._camera_last_frame_at
         base["frame_failures"] = self._camera_failures
         base["camera_last_error"] = self._camera_last_error
-        base["hwaccel"] = self._hwaccel
-        base["vaapi_fallback"] = self._vaapi_fallback
-        # Audio & handling (v1.11.0): whether listening is
-        # on, the audio track's state, the last loudness
-        # level + spike time, the last possible-handling
-        # event, and the last audio error. Plain data only —
-        # never audio, never the stream URL.
-        base["audio"] = {
-            "enabled": self._audio_enabled,
-            "status": self._audio_status,
-            "last_rms": self._audio_last_rms,
-            "last_spike_at": self._audio_last_spike_at,
-            "last_handling": self._audio_last_handling,
-            "error": self._audio_error,
-        }
         base["source_history"] = list(self._source_history)
         base["diagnostics"] = self._diagnostics_last
         base["inference_reused"] = self._inference_reused
@@ -3681,14 +3535,16 @@ class PanelState:
         base["behaviour"] = behaviour
         base["feeding"] = {"log": behaviour.get("feeding_log") or [],
                            "events": behaviour.get("feeding_events") or []}
-        # Live source labelling (v1.11.0, RTSP-only): which
-        # source the page should show, and in which mode.
-        # "live" is the EFFECTIVE flag the page's stream
-        # surfaces key off: the RTSP source is always on, so
-        # live means frames are actually arriving (ok()), and
-        # a failed stream flips the page to its stills
-        # surfaces, which label themselves through
-        # live_mode/live_source instead of faking a feed.
+        # Live source labelling (v1.8.0): which source the page
+        # should show, and in which mode. "live" is the EFFECTIVE
+        # flag the page's stream surfaces key off: for an RTSP
+        # source it is exactly the pre-v1.8.0 meaning (a source is
+        # attached); for the through-Home-Assistant source it is
+        # true only while that source is available (streaming, not
+        # yet tried, or past a failure's cooldown — the gated
+        # source itself decides), so a failed stream flips the
+        # page to its stills surfaces, which label themselves
+        # through live_mode/live_source instead of faking a feed.
         if live_source is None:
             base["live"] = False
             base["live_ok"] = False
@@ -3698,8 +3554,14 @@ class PanelState:
             base["live_source"] = getattr(
                 live_source, "source_kind", "rtsp")
             base["live_ok"] = bool(live_source.ok())
-            base["live"] = bool(live_source.ok())
-            base["live_mode"] = "live" if base["live"] else "snapshots"
+            if base["live_source"] in ("ha",):
+                available = getattr(live_source, "available", None)
+                base["live"] = bool(available()) \
+                    if available is not None else True
+                base["live_mode"] = "live" if base["live"] else "snapshots"
+            else:
+                base["live"] = True
+                base["live_mode"] = "live"
         # Teach-live overlay (v1.6.0): the worker's current best
         # candidate, or None. "uncertain" is computed against the
         # same band the uncertain-frame collector uses — the
@@ -3736,36 +3598,37 @@ class PanelState:
         return base
 
     #: Machine camera status -> the report's plain words
-    #: (v1.9.10, rebased v1.11.0). status() carries the
+    #: (v1.9.10, rebased v1.10.4). status() carries the
     #: machine value; the reports and the panel home
     #: translate through here, so the same state never reads
     #: two different ways.
     _CAMERA_STATUS_TEXT = {
-        "discovering": "Connecting to RTSP stream",
-        "connecting": "Connecting to RTSP stream",
+        "discovering": "Connecting to Home Assistant camera",
+        "connecting": "Connecting to Home Assistant camera",
         "connected": "Connected — receiving frames",
-        "unavailable": "RTSP stream unavailable — retrying",
+        "unavailable": "Home Assistant camera unavailable — retrying",
     }
 
 
     @staticmethod
     def _detection_source_text(settings: dict) -> str:
-        """The detection-source line for reports (v1.11.0).
+        """The detection-source line for reports (v1.10.4).
 
-        Always the RTSP stream (live stream URL). The
-        settings argument stays so callers need not change.
+        Always the Home Assistant camera. The settings
+        argument stays so callers need not change.
         """
-        return "RTSP stream (live stream URL)"
+        return "Home Assistant camera"
     @staticmethod
     def _camera_status_lines(st: dict) -> list[str]:
         """The camera status block, for both reports.
 
-        Detection source (always the RTSP stream), the
-        worker's plain-words connection status, the last
-        good frame time, consecutive failed frames, and the
-        last failure — so a report handed to Muse shows
-        exactly what the stream is doing and why detection
-        is or is not running, with no digging.
+        Detection source (always the Home Assistant
+        camera), the worker's plain-words connection
+        status, the last good frame time, consecutive
+        failed frames, and the last failure — so a report
+        handed to Muse shows exactly what the camera is
+        doing and why detection is or is not running,
+        with no digging.
         """
         _raw = str(st.get("camera_status") or "connecting")
         status_text = PanelState._CAMERA_STATUS_TEXT.get(_raw)
@@ -3775,25 +3638,13 @@ class PanelState:
             if _raw in PanelState._CAMERA_STATUS_TEXT.values():
                 status_text = _raw
             else:
-                status_text = "Connecting to RTSP stream"
+                status_text = "Connecting to Home Assistant camera"
         lines = [
             "Detection source: "
             + PanelState._detection_source_text(
                 st.get("settings") or {}),
             "Camera status: " + status_text,
         ]
-        # Video decode (v1.11.0, old hardware): VA-API (GPU)
-        # or CPU, and whether VA-API failed and fell back.
-        hwaccel = str(st.get("hwaccel") or "cpu")
-        decode = ("VA-API (GPU)" if hwaccel == "vaapi" else "CPU")
-        if st.get("vaapi_fallback"):
-            decode += " (VA-API failed, fell back to CPU)"
-        lines.append("Video decode: " + decode)
-        # The RTSP connection permanently uses one of the
-        # camera's two stream slots — the owner was told,
-        # and the report says so too.
-        lines.append("Stream slots: this RTSP connection uses one "
-                     "of the camera's two stream slots.")
         if st.get("camera_last_frame_at"):
             lines.append("Last frame: "
                          + str(st["camera_last_frame_at"]))
@@ -3809,9 +3660,9 @@ class PanelState:
         """One plain line on the camera, for both reports.
 
         Shared by the full report and the learning report
-        (v1.11.0): the RTSP stream's plain-words status, so
-        the line never claims anything other than the one
-        stream detection uses.
+        (v1.10.4): the Home Assistant camera's plain-words
+        status, so the line never claims anything other
+        than the one camera detection uses.
         """
         _raw = str(st.get("camera_status") or "connecting")
         status_text = PanelState._CAMERA_STATUS_TEXT.get(_raw)
@@ -3819,7 +3670,7 @@ class PanelState:
             if _raw in PanelState._CAMERA_STATUS_TEXT.values():
                 status_text = _raw
             else:
-                status_text = "Connecting to RTSP stream"
+                status_text = "Connecting to Home Assistant camera"
         return "Camera: " + status_text
 
     def full_report(self) -> str:
@@ -3858,7 +3709,7 @@ class PanelState:
             return (f"{float(value):.1f}"
                     if isinstance(value, (int, float)) else "—")
 
-        line("Bearded Dragon Detector — full report")
+        line("Animal Detector — full report")
         line("Generated: "
              + datetime.now().astimezone().isoformat())
         update = st.get("update") or {}
@@ -3910,31 +3761,6 @@ class PanelState:
         line(self._camera_report_line(st, settings))
         for _fl in self._camera_status_lines(st):
             line(_fl)
-
-        section("Audio & handling")
-        audio = st.get("audio") or {}
-        line("Audio listening: "
-             + ("on" if audio.get("enabled") else "off"))
-        line("Audio status: " + str(audio.get("status") or "off"))
-        line("Privacy: no audio is recorded or stored — the "
-             "detector only measures how loud the room is, "
-             "then discards the samples.")
-        if audio.get("last_rms") is not None:
-            line(f"Last noise level: RMS {audio.get('last_rms'):.2f}")
-        if audio.get("last_spike_at"):
-            line("Last loud noise: " + str(audio["last_spike_at"]))
-        handling = audio.get("last_handling") or {}
-        if handling:
-            direction = handling.get("direction")
-            what = ("taken out" if direction == "taken_out"
-                    else "put in" if direction == "put_in"
-                    else "handled")
-            line("Last possible handling: Spike " + what + " at "
-                 + str(handling.get("at") or "unknown time")
-                 + " — a loud noise plus a presence change, "
-                 "not proof of a handling.")
-        else:
-            line("Last possible handling: none yet.")
 
         section("Presence")
         tracked = st.get("classes") or []
@@ -4191,7 +4017,7 @@ class PanelState:
             line(title)
             line("-" * len(title))
 
-        line("Bearded Dragon Detector — learning report")
+        line("Animal Detector — learning report")
         line("Generated: "
              + datetime.now().astimezone().isoformat())
         update = st.get("update") or {}
@@ -4606,20 +4432,21 @@ def _make_handler(state: PanelState):
             writes each fresh frame as one multipart part. Runs until
             the viewer goes away or the panel server stops.
 
-            RTSP-only (v1.11.0): the source is always on (the
-            worker's shared ffmpeg session), so there is no
-            viewer gate — acquire/release are no-ops. The
-            request still waits briefly for the first frame or
-            the failure, so a stream that cannot deliver gets
-            an honest error answer, not an empty stream, and a
-            source that fails mid-stream ends the request so
-            the page falls back to its labelled stills instead
-            of staring at a dead feed. The request captures the
-            source it acquired and releases THAT same object
-            in the finally — the panel may swap in a different
-            live source mid-request, and the in-flight request
-            must keep its old source and never release the new
-            one.
+            Viewer gate (v1.8.0): the viewer is registered with the
+            source for the life of this request — a gated source
+            (the through-Home-Assistant stream) starts its one
+            shared upstream on the first viewer and stops it when
+            the last viewer leaves, and can refuse while a recent
+            failure cools down; a gated source that fails before
+            its first frame, or mid-stream, ends the request so
+            the page falls back to its labelled stills instead of
+            staring at a dead feed. Always-on sources (the RTSP
+            grabber) have no gate: behaviour is exactly as before.
+            The request captures the source it acquired and
+            releases THAT same object in the finally — the
+            panel may swap in a different live source
+            mid-request, and the in-flight request must keep
+            its old source and never release the new one.
             """
             source = state.acquire_live_source()
             if source is None:
@@ -4631,35 +4458,23 @@ def _make_handler(state: PanelState):
                                "text/plain")
                 return
             try:
-                # Wait briefly for the first frame or the
-                # failure, so a stream that cannot deliver gets
-                # an honest error answer, not an empty stream.
-                # The frame this wait finds is KEPT and written
-                # first below — a source that hands out a fresh
-                # frame per latest() call must not lose it here.
-                first_data, first_seq = None, 0
-                deadline = time.monotonic() + 5.0
-                while time.monotonic() < deadline:
-                    data, seq = source.latest()
-                    if data is not None:
-                        first_data, first_seq = data, seq
-                        break
-                    if source.failed():
-                        self._send(
-                            503, b"camera stream unavailable",
-                            "text/plain")
-                        return
-                    time.sleep(0.05)
-                else:
-                    # No frame in 5s and no failure reported:
-                    # still nothing to stream — say so.
-                    data, seq = source.latest()
-                    if data is None:
-                        self._send(
-                            503, b"camera stream unavailable",
-                            "text/plain")
-                        return
-                    first_data, first_seq = data, seq
+                gated = getattr(source, "source_kind", "rtsp") in (
+                    "ha",)
+                if gated:
+                    # Wait briefly for the first frame or the
+                    # failure, so a camera that cannot stream gets
+                    # an honest error answer, not an empty stream.
+                    deadline = time.monotonic() + 5.0
+                    while time.monotonic() < deadline:
+                        data, _seq = source.latest()
+                        if data is not None:
+                            break
+                        if source.failed():
+                            self._send(
+                                503, b"camera stream unavailable",
+                                "text/plain")
+                            return
+                        time.sleep(0.05)
                 self.send_response(200)
                 self.send_header(
                     "Content-Type",
@@ -4667,19 +4482,10 @@ def _make_handler(state: PanelState):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 last_seq = 0
-                if first_data is not None:
-                    last_seq = first_seq
-                    self.wfile.write(
-                        b"--frame\r\n"
-                        b"Content-Type: image/jpeg\r\n"
-                        b"Content-Length: "
-                        + str(len(first_data)).encode("ascii")
-                        + b"\r\n\r\n" + first_data + b"\r\n")
-                    self.wfile.flush()
                 try:
                     while not getattr(
                             self.server, "_panel_stopping", False):
-                        if source.failed():
+                        if gated and source.failed():
                             break  # the page falls back to stills
                         data, seq = source.latest()
                         if data is not None and seq != last_seq:
@@ -4835,19 +4641,16 @@ def _make_handler(state: PanelState):
                 # (the Teach chooser's field) nor the zone keys
                 # or zones_json (the Zones drawer's — no zone
                 # numbers appear in the settings menus at all),
-                # nor panel_enabled (v1.9.4: no "Live view &
-                # panel" menu — the panel is the app itself),
-                # nor the 12 fenced Detection / Zones &
+                # nor panel_enabled / live_stream_url (v1.9.4:
+                # no "Live view & panel" menu — the live view
+                # works without a URL and the panel is the app
+                # itself), nor the 12 fenced Detection / Zones &
                 # behaviour / AI model options (v1.10.4: their
                 # menus are gone but the detector keeps using
                 # them), so all are skipped when absent rather
-                # than fabricated. live_stream_url IS in the
-                # form now (v1.11.0, RTSP-only — Camera &
-                # scanning), so it is parsed, never skipped:
-                # blank means "keep current" (password field).
-                # The bool matters most: an absent
-                # panel_enabled would parse as False and a
-                # plain save would switch the panel off; an
+                # than fabricated. The bool matters most: an
+                # absent panel_enabled would parse as False and
+                # a plain save would switch the panel off; an
                 # absent activity_enabled would do the same to
                 # activity tracking, and an absent number would
                 # fail the save.
@@ -4855,6 +4658,7 @@ def _make_handler(state: PanelState):
                     form, skip_absent={
                         "model_path", "basking_zone", "hide_zone",
                         "feed_zone", "zones_json", "panel_enabled",
+                        "live_stream_url",
                         "motion_threshold", "min_blob_area",
                         "confidence_threshold",
                         "moving_motion_threshold",

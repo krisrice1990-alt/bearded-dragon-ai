@@ -50,53 +50,8 @@ def synthetic_jpeg() -> bytes:
 
 
 class FakeHA:
-    """Home Assistant stand-in: notify only (RTSP-only)."""
-
-    def notify(self, service, title, message):
-        pass
-
-
-class FakeRtspSource:
-    """RtspSource stand-in: always delivers the synthetic JPEG."""
-
-    source_kind = "rtsp"
-
-    def __init__(self):
-        self.frame = synthetic_jpeg()
-        self.status = "listening"
-        self.audio_status = "off"
-        self.last_rms = None
-        self.last_spike_at = None
-        self.last_error = None
-        self._seq = 0
-        self._failed = False
-
-    def latest(self):
-        if self.frame is None:
-            return None, self._seq
-        self._seq += 1
-        return self.frame, self._seq
-
-    def ok(self):
-        return self.frame is not None and not self._failed
-
-    def failed(self):
-        return self._failed
-
-    def acquire(self):
-        return True
-
-    def release(self):
-        pass
-
-    def poll_audio(self):
-        return []
-
-    def start(self):
-        return True
-
-    def stop(self):
-        pass
+    def fetch_snapshot(self, entity_id):
+        return synthetic_jpeg()
 
 
 class FakeClient:
@@ -157,17 +112,11 @@ class TestPublishOnChange(unittest.TestCase):
         pub._on_connect(client, None, None, 0)
         collector = UncertainFrameCollector(os.path.join(tmp, "uncertain"), 10)
         det = MutableDetector()
-        cfg = dict(
-            CFG,
-            snapshot_dir=os.path.join(tmp, "snapshots"),
-            live_stream_url="rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
-            audio_enabled=False,
-            audio_threshold=0.08)
-        # RTSP only (v1.11.0): frames come from the shared
-        # RTSP source (FakeRtspSource).
-        worker = worker_main.Worker(
-            cfg, FakeHA(), det, pub, collector,
-            rtsp_source=FakeRtspSource())
+        cfg = dict(CFG, snapshot_dir=os.path.join(tmp, "snapshots"))
+        # Home Assistant camera only (v1.10.4): frames come
+        # from the held-open stream, then camera_proxy
+        # snapshots (FakeHA.fetch_snapshot).
+        worker = worker_main.Worker(cfg, FakeHA(), det, pub, collector)
         client.published.clear()  # ignore discovery/availability traffic
         return worker, client, det
 

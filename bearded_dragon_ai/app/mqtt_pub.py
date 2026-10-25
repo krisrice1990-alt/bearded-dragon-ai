@@ -157,8 +157,8 @@ class MqttPublisher:
     def _device_block(self) -> dict:
         return {
             "identifiers": [self.device_id],
-            "name": f"Bearded Dragon Detector {self.camera_entity}",
-            "manufacturer": "Bearded Dragon Detector",
+            "name": f"Animal Detector {self.camera_entity}",
+            "manufacturer": "Animal Detector",
             "model": "Generic camera animal detector",
         }
 
