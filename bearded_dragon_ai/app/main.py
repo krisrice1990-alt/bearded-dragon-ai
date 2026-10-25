@@ -77,7 +77,7 @@ from frigate import (FrigateError, FrigateLive, auto_detect,  # noqa: E402
                     fetch_latest_jpeg, match_camera,
                     test_connection as frigate_test_connection)
 from tracker import SpikeTracker  # noqa: E402
-from ha_api import HAError, HomeAssistantAPI  # noqa: E402
+from ha_api import CameraUnavailable, HAError, HomeAssistantAPI  # noqa: E402
 from hastream import HaCameraStream  # noqa: E402
 from liveview import LiveView  # noqa: E402
 from model_download import ModelDownloader  # noqa: E402
@@ -722,14 +722,20 @@ class Worker:
         (1) the ONE held-open MJPEG stream (HaCameraStream) —
         acquired once and held while Frigate is down, so the
         camera pays one stream slot, not one per cycle; a
-        failed stream releases the hold and falls through;
+        failed stream releases the hold and falls through; a
+        merely stale stream takes NO snapshot while its
+        session is held (v1.10.3 — snapshotting while
+        streaming is what saturates the camera's 2-stream
+        limit);
         (2) camera_proxy snapshots — the configured entity
-        first, then the other cameras Home Assistant knows
-        about, each with fetch_snapshot's own one retry on a
-        5xx. Returns (jpeg_bytes, "stream"|"snapshot",
-        entity_id). Raises HAError when every HA path failed
-        too — the message names what was tried, so the panel
-        can say so instead of guessing.
+        only on a 5xx (the camera is full; the other cameras
+        would hit the same full camera), the other cameras
+        Home Assistant knows about only when the configured
+        one is missing (404). No retry into saturation.
+        Returns (jpeg_bytes, "stream"|"snapshot", entity_id).
+        Raises HAError when every HA path failed too — the
+        message names what was tried, so the panel can say so
+        instead of guessing.
         """
         stream = self.stream
         if stream is not None:
@@ -759,7 +765,23 @@ class Worker:
                     failed = False
                 if failed:
                     self._release_detection_stream()
-        # Snapshots. The fetch function is looked up, not
+                else:
+                    # v1.10.3: the stream session is still held
+                    # (stale, not dead). Snapshotting now would
+                    # open a second session on the same Tapo
+                    # sub-stream while the stream session is
+                    # alive — the pattern that saturates the
+                    # camera's 2-stream limit. No snapshot this
+                    # cycle: the stream may recover on its own,
+                    # and the stall detector marks it failed
+                    # soon enough for snapshots to take over.
+                    raise HAError(
+                        "Home Assistant camera stream is stale "
+                        "(no fresh frame) and no snapshot was "
+                        "taken while the stream session is held")
+        # Snapshots — only reached when NO stream session is
+        # held (a held stale stream raised above instead of
+        # snapshotting). The fetch function is looked up, not
         # assumed: a Home Assistant client without one cannot
         # serve snapshots, and that is a plain error, never a
         # crash in the scan cycle.
@@ -768,29 +790,41 @@ class Worker:
             raise HAError(
                 "Home Assistant camera fetch is not available "
                 "in this run — no snapshot path to fall back to")
-        entities = [self.entity]
+        # v1.10.3: a 5xx means the camera is saturated, so only
+        # the configured entity is tried — the other cameras
+        # would hit the same full camera with more sessions.
+        # Only a 404 (that entity is gone) earns a try of the
+        # other cameras Home Assistant knows about.
         try:
-            others = [c for c in
-                      (self.ha.list_camera_entities() or [])
-                      if c != self.entity]
-        except Exception:
-            others = []
-        entities.extend(sorted(others))
-        last_error: Exception | None = None
-        for entity in entities:
+            jpeg = fetch_snapshot(self.entity)
+        except CameraUnavailable as exc:
+            last_error: Exception | None = exc
             try:
-                jpeg = fetch_snapshot(entity)
-            except Exception as exc:  # HAError and friends
-                last_error = exc
-                continue
-            self._last_frame_source = "snapshot"
-            return jpeg, "snapshot", entity
-        raise HAError(
-            "Home Assistant camera "
-            + (f"{self.entity} (and {len(entities) - 1} other "
-               f"camera(s))" if len(entities) > 1 else self.entity)
-            + " could not serve a frame"
-            + (f": {last_error}" if last_error is not None else ""))
+                others = [c for c in
+                          (self.ha.list_camera_entities() or [])
+                          if c != self.entity]
+            except Exception:
+                others = []
+            for entity in sorted(others):
+                try:
+                    jpeg = fetch_snapshot(entity)
+                except CameraUnavailable as exc2:
+                    last_error = exc2
+                    continue
+                except HAError:
+                    # Another camera failing any other way is
+                    # saturation again, not a missing entity.
+                    raise
+                self._last_frame_source = "snapshot"
+                return jpeg, "snapshot", entity
+            raise HAError(
+                "Home Assistant camera "
+                + (f"{self.entity} (and {len(others)} other "
+                   f"camera(s))" if others else self.entity)
+                + " could not serve a frame"
+                + (f": {last_error}" if last_error is not None else ""))
+        self._last_frame_source = "snapshot"
+        return jpeg, "snapshot", self.entity
 
     def _fetch_frame(self):
         """One frame — Frigate first, Home Assistant when allowed.

@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.10.3 (2026-10-25)
+
+- Tapo session fix: the add-on was adding to the camera's
+  own stream exhaustion. Two faults found by research and
+  removed: (1) it took camera_proxy snapshots while the
+  held-open stream session was still alive (a stale stream
+  kept its hold and snapshots opened a second session on
+  the same sub-stream — the Tapo integration author says to
+  run snapshots when NOT looking at the stream); now a
+  stale-but-held stream takes no snapshot at all, the cycle
+  counts as a failure, the hold is kept so the stream can
+  recover, and the stall detector still marks it failed
+  soon enough for snapshots to take over. (2) on a 5xx the
+  camera is saturated, so snapshots now try ONLY the
+  configured entity — the other cameras are tried only
+  when the configured one is missing (404); and the v1.9.3
+  one-retry-on-5xx in fetch_snapshot is gone, because a
+  retry only opens another doomed session into a full
+  camera — the cycle backoff spaces the next attempt
+  instead. Honest caveat: this removes the add-on's own
+  excess load, but it cannot free slots the Tapo app or
+  Home Assistant dashboard camera cards hold — those still
+  count against the camera's 2-stream limit.
+
 ## 1.10.2 (2026-10-25)
 
 - Camera source option (new setting `camera_source` in

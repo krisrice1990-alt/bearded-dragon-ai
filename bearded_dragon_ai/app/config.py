@@ -79,8 +79,10 @@ DEFAULTS = {
     # stream, no snapshot, no other camera, ever.
     # "frigate_or_ha" adds the Home Assistant camera path as a
     # fallback, Frigate first: one held-open HA MJPEG stream,
-    # then camera_proxy snapshots (configured entity first,
-    # then the other cameras Home Assistant knows about).
+    # then camera_proxy snapshots (configured entity only on
+    # a 5xx — the camera is full — the other cameras only
+    # when the configured one is missing, a 404; v1.10.3
+    # never snapshots while the stream session is held).
     # The Tapo C200's 2-stream limit is still real — the HA
     # path was flaky before (camera_proxy 500s when the slots
     # fill up) — so the panel, the full report and the

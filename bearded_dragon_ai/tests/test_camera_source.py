@@ -9,13 +9,16 @@ beside Frigate — not as a silent replacement. New option
   snapshot, no other camera, ever.
 * "frigate_or_ha" — Frigate first, then ONE held-open Home
   Assistant MJPEG stream, then camera_proxy snapshots
-  (configured entity first, then the other cameras Home
-  Assistant knows about). The Tapo C200's 2-stream limit is
-  still real — the HA path was flaky before (camera_proxy
-  500s) and can be flaky again — so the panel, the full
-  report and the diagnostics must always say which path each
-  frame actually came from, never dress a Home Assistant
-  picture up as a Frigate one.
+  (configured entity first; the other cameras Home
+  Assistant knows about only when the configured one is
+  missing — a 404 — never on a 5xx, when the camera is
+  saturated). v1.10.3: never a snapshot while the stream
+  session is held, and no retry into saturation. The Tapo
+  C200's 2-stream limit is still real — the HA path was
+  flaky before (camera_proxy 500s) and can be flaky again —
+  so the panel, the full report and the diagnostics must
+  always say which path each frame actually came from, never
+  dress a Home Assistant picture up as a Frigate one.
 
 Everything runs on fakes — no network, no real camera.
 """
@@ -33,7 +36,7 @@ from config import DEFAULTS, ConfigError, validate_config
 from detector import Detection
 from diagnostics import run_checks
 from frigate import FrigateError
-from ha_api import HAError
+from ha_api import CameraUnavailable, HAError
 from mqtt_pub import MqttPublisher
 from selfconfig import OPTION_KINDS, settings_fields
 from uncertain import UncertainFrameCollector
@@ -95,12 +98,16 @@ class FakeHA:
     def __init__(self):
         self.notifications = []
         self.fail_entities = set()
+        self.fail_404_entities = set()
         self.jpeg = JPEG_A
         self.cameras = ["camera.terrarium"]
         self.snapshot_calls = []
 
     def fetch_snapshot(self, entity_id):
         self.snapshot_calls.append(entity_id)
+        if entity_id in self.fail_404_entities:
+            raise CameraUnavailable(
+                f"camera {entity_id} not found (HTTP 404).")
         if entity_id in self.fail_entities:
             raise HAError("camera offline (fake)")
         return self.jpeg
@@ -123,10 +130,13 @@ class FakeStream:
         self.acquires = 0
         self.releases = 0
         self._failed = False
+        # False simulates HaCameraStream refusing an acquire
+        # inside its post-failure cooldown (v1.10.3).
+        self.acquire_ok = True
 
     def acquire(self):
         self.acquires += 1
-        return True
+        return self.acquire_ok
 
     def release(self):
         self.releases += 1
@@ -164,6 +174,7 @@ class RecordingPanel:
 
 
 def make_worker(tmp, stream=None, cameras=None, fail_entities=None,
+                fail_404_entities=None,
                 frigate_auto_detect=None, **cfg_over):
     client = FakeClient()
     pub = MqttPublisher(
@@ -177,6 +188,8 @@ def make_worker(tmp, stream=None, cameras=None, fail_entities=None,
         ha.cameras = list(cameras)
     if fail_entities is not None:
         ha.fail_entities = set(fail_entities)
+    if fail_404_entities is not None:
+        ha.fail_404_entities = set(fail_404_entities)
     cfg = {
         "camera_entity": "camera.terrarium",
         "confidence_threshold": 0.45,
@@ -301,7 +314,17 @@ class TestWorkerHaFallback(unittest.TestCase):
             self.assertEqual(stream.acquires, 1)
             self.assertEqual(panel.updates[-1]["frame_source"], "stream")
 
-    def test_stale_stream_falls_to_snapshot(self):
+    def test_stale_stream_takes_no_snapshot(self):
+        # v1.10.3: a held stream that is stale (no fresh frame)
+        # but NOT failed still holds its Tapo session. Taking
+        # a snapshot now would open a second session on the
+        # same sub-stream while the stream session is alive —
+        # the exact pattern that saturates the camera's
+        # 2-stream limit. So this cycle takes no snapshot and
+        # counts as a camera failure; the hold is kept so the
+        # stream can recover on its own, and the stall
+        # detector marks it failed soon enough for snapshots
+        # to take over.
         with tempfile.TemporaryDirectory() as tmp:
             stream = FakeStream(frame=None)  # held, but no fresh frame
             worker, _client, ha = make_worker(
@@ -316,11 +339,22 @@ class TestWorkerHaFallback(unittest.TestCase):
                     worker_main, "fetch_latest_jpeg",
                     side_effect=FrigateError("timed out")):
                 summary = worker.run_once()
+            self.assertFalse(summary["camera_ok"])
+            self.assertEqual(ha.snapshot_calls, [])
+            # The hold is kept (not released): the stream may
+            # still recover, and no second session was opened.
+            self.assertEqual(stream.acquires, 1)
+            self.assertEqual(stream.releases, 0)
+            # The stream recovers on its own: the next cycle
+            # uses its frames again, still with no snapshot.
+            stream.frame = JPEG_A
+            with mock.patch.object(
+                    worker_main, "fetch_latest_jpeg",
+                    side_effect=FrigateError("timed out")):
+                summary = worker.run_once()
             self.assertTrue(summary["camera_ok"])
-            self.assertEqual(panel.updates[-1]["frame_source"], "snapshot")
-            self.assertEqual(
-                panel.updates[-1]["frame_entity"], "camera.terrarium")
-            self.assertEqual(ha.snapshot_calls, ["camera.terrarium"])
+            self.assertEqual(panel.updates[-1]["frame_source"], "stream")
+            self.assertEqual(ha.snapshot_calls, [])
 
     def test_failed_stream_releases_hold_and_uses_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -351,7 +385,60 @@ class TestWorkerHaFallback(unittest.TestCase):
             self.assertEqual(stream.releases, 1)
             self.assertEqual(panel.updates[-1]["frame_source"], "snapshot")
 
-    def test_snapshot_tries_other_ha_cameras(self):
+    def test_stream_reacquire_waits_out_cooldown(self):
+        # v1.10.3: after the stream fails and the hold is
+        # released, the worker must NOT force a re-acquire
+        # while the stream is inside its cooldown — acquire()
+        # refusing is accepted (one attempt per cycle, never
+        # hammered), and the cycle snapshots once, configured
+        # entity only, with no retry into saturation.
+        with tempfile.TemporaryDirectory() as tmp:
+            stream = FakeStream(frame=JPEG_A)
+            worker, _client, ha = make_worker(
+                tmp, stream=stream,
+                camera_source="frigate_or_ha",
+                frigate_url="http://ccab4aaf-frigate:5000",
+                frigate_camera="spikesroom",
+                frigate_auto_detect=no_frigate,
+                fail_entities={"camera.terrarium"})
+            panel = RecordingPanel()
+            worker.panel = panel
+            with mock.patch.object(
+                    worker_main, "fetch_latest_jpeg",
+                    side_effect=FrigateError("timed out")):
+                summary = worker.run_once()
+            self.assertTrue(summary["camera_ok"])
+            self.assertEqual(stream.acquires, 1)
+            # The stream dies: the next cycle releases the
+            # hold and falls through to the (failing) snapshot.
+            stream._failed = True
+            stream.frame = None
+            with mock.patch.object(
+                    worker_main, "fetch_latest_jpeg",
+                    side_effect=FrigateError("timed out")):
+                summary = worker.run_once()
+            self.assertFalse(summary["camera_ok"])
+            self.assertEqual(stream.releases, 1)
+            self.assertEqual(ha.snapshot_calls, ["camera.terrarium"])
+            # Cooldown: acquire() refuses. The worker accepts
+            # that — one acquire attempt, no hold, one snapshot
+            # attempt (configured entity only), no retry.
+            stream.acquire_ok = False
+            with mock.patch.object(
+                    worker_main, "fetch_latest_jpeg",
+                    side_effect=FrigateError("timed out")):
+                summary = worker.run_once()
+            self.assertFalse(summary["camera_ok"])
+            self.assertEqual(stream.acquires, 2)
+            self.assertEqual(stream.releases, 1)
+            self.assertEqual(ha.snapshot_calls,
+                             ["camera.terrarium", "camera.terrarium"])
+
+    def test_snapshot_5xx_tries_configured_entity_only(self):
+        # v1.10.3: a 5xx means the camera is saturated. Trying
+        # the other entity would hit the same full camera with
+        # another session, so only the configured entity is
+        # tried and the cycle fails instead of piling on.
         with tempfile.TemporaryDirectory() as tmp:
             worker, _client, ha = make_worker(
                 tmp, stream=None,
@@ -361,6 +448,27 @@ class TestWorkerHaFallback(unittest.TestCase):
                 frigate_auto_detect=no_frigate,
                 cameras=["camera.terrarium", "camera.other"],
                 fail_entities={"camera.terrarium"})
+            panel = RecordingPanel()
+            worker.panel = panel
+            with mock.patch.object(
+                    worker_main, "fetch_latest_jpeg",
+                    side_effect=FrigateError("timed out")):
+                summary = worker.run_once()
+            self.assertFalse(summary["camera_ok"])
+            self.assertEqual(ha.snapshot_calls, ["camera.terrarium"])
+
+    def test_snapshot_404_tries_other_ha_cameras(self):
+        # A 404 is entity-specific (that camera is gone), not
+        # saturation — the other camera may genuinely answer.
+        with tempfile.TemporaryDirectory() as tmp:
+            worker, _client, ha = make_worker(
+                tmp, stream=None,
+                camera_source="frigate_or_ha",
+                frigate_url="http://ccab4aaf-frigate:5000",
+                frigate_camera="spikesroom",
+                frigate_auto_detect=no_frigate,
+                cameras=["camera.terrarium", "camera.other"],
+                fail_404_entities={"camera.terrarium"})
             panel = RecordingPanel()
             worker.panel = panel
             with mock.patch.object(

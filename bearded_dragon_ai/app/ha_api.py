@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 import urllib.error
 import urllib.request
 
@@ -123,27 +122,21 @@ class HomeAssistantAPI:
         }
         return sorted(cameras)
 
-    #: Pause before the one snapshot retry (v1.9.3, see fetch_snapshot).
-    _SNAPSHOT_RETRY_SECONDS = 2.0
-
     def fetch_snapshot(self, entity_id: str, _sleep=None) -> bytes:
         """Fetch one JPEG frame via camera_proxy. No stream is opened.
 
-        A 5xx answer gets one retry after a short pause (v1.9.3):
-        Home Assistant's proxy fails flakily — the owner's camera
-        recovered on its own twice in one evening while the proxy
-        kept 500ing in between — and a single retry turns a flaky
-        cycle into a good frame instead of a counted failure. A
-        404 stays immediate: a missing entity does not appear in
-        two seconds. `_sleep` is injectable for tests; production
-        uses time.sleep.
+        No retry on a 5xx (v1.10.3 — the v1.9.3 retry is gone):
+        under the saturation the owner's Tapo camera actually
+        has, a retry only opens another doomed session into a
+        camera that allows 2 concurrent streams — the retry
+        itself is part of the load that keeps the camera full.
+        A 5xx fails at once and the worker's cycle backoff
+        spaces the next attempt instead. A 404 stays
+        immediate: a missing entity does not appear in two
+        seconds. `_sleep` is kept for the test interface; it
+        is no longer called.
         """
-        sleep = _sleep if _sleep is not None else time.sleep
         status, body = self._request("GET", f"/core/api/camera_proxy/{entity_id}")
-        if status in (500, 502, 503, 504):
-            sleep(self._SNAPSHOT_RETRY_SECONDS)
-            status, body = self._request(
-                "GET", f"/core/api/camera_proxy/{entity_id}")
         if status == 404:
             raise CameraUnavailable(
                 f"camera {entity_id} not found (HTTP 404). "

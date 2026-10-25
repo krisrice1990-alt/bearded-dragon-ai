@@ -160,13 +160,17 @@ class TestListCameraEntities(unittest.TestCase):
 
 
 class TestFetchSnapshotRetry(unittest.TestCase):
-    """fetch_snapshot retries once on a 5xx (v1.9.3).
+    """fetch_snapshot does NOT retry on a 5xx (v1.10.3).
 
-    Home Assistant's camera proxy fails flakily — the owner's
-    camera recovered on its own twice in one evening — so one
-    retry after a short pause turns a flaky cycle into a good
-    frame instead of a counted failure. A 404 stays immediate:
-    a missing entity does not appear in two seconds.
+    The v1.9.3 retry assumed a flaky proxy: one retry after a
+    short pause turns a flaky cycle into a good frame. But
+    under the saturation the owner's camera actually has, a
+    retry only opens another doomed Tapo session into a
+    camera that allows 2 concurrent streams — the retry
+    itself is part of the load that keeps the camera full.
+    So a 5xx fails at once and the cycle backoff spaces the
+    next attempt instead. A 404 stays immediate: a missing
+    entity does not appear in two seconds.
     """
     JPEG = b"\xff\xd8" + b"x" * 200
 
@@ -181,23 +185,14 @@ class TestFetchSnapshotRetry(unittest.TestCase):
         api._request = fake_request
         return api, calls
 
-    def test_retries_once_on_500_then_succeeds(self):
-        api, calls = self.make_api([(500, b""), (200, self.JPEG)])
-        sleeps = []
-        out = api.fetch_snapshot(
-            "camera.terrarium", _sleep=sleeps.append)
-        self.assertEqual(out, self.JPEG)
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(sleeps, [2.0])
-
-    def test_gives_up_after_retry(self):
-        api, calls = self.make_api([(500, b""), (500, b"")])
+    def test_no_retry_on_500(self):
+        api, calls = self.make_api([(500, b"")])
         sleeps = []
         with self.assertRaises(CameraError):
             api.fetch_snapshot(
                 "camera.terrarium", _sleep=sleeps.append)
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(sleeps, [2.0])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sleeps, [])
 
     def test_no_retry_on_404(self):
         api, calls = self.make_api([(404, b"")])
