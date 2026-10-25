@@ -5,11 +5,14 @@
 - Explicit inference-source choice (outside review of 1.10.4
   on Felisha): a new setting `source_mode` (Settings, Camera
   & scanning, first in the menu) — `direct_rtsp` (default:
-  the healthy go2rtc RTSP feed) or `home_assistant_camera`.
-  The owner picks one; there is no silent auto-pick between
-  sources and no silent fallback either way. Default is
-  direct_rtsp because the go2rtc feed is the healthy one and
-  the HA entities are gone.
+  the healthy go2rtc RTSP feed), `home_assistant_camera`
+  (one exact camera), or `home_assistant_auto`
+  (auto-detect). Auto-detect is its OWN mode, a mode the
+  owner picks — not a blank entity field and not a magic
+  word in camera mode. The owner picks one; there is no
+  silent auto-pick between sources and no silent fallback
+  either way. Default is direct_rtsp because the go2rtc
+  feed is the healthy one and the HA entities are gone.
 - Direct RTSP mode: the v1.11.0 RtspSource exactly as it is
   (one shared ffmpeg session; `live_stream_url` in Settings;
   blank URL = no source and detection waits; failure =
@@ -25,16 +28,21 @@
   entity is reported plainly as "camera not found in Home
   Assistant", not as a generic failure. The HA chain is dead
   code in RTSP mode and never runs there.
-- HA auto-selection is an explicit opt-in, not a blank
-  entity: only the literal word `auto` in `camera_entity`
-  opts in to auto-detect; blank means "no camera configured"
-  and detection waits. With `auto` and more than one HA
-  camera, the add-on does NOT silently pick the first sorted
-  entity id — the panel shows the candidates (Camera choice)
-  and the owner must pick one, which is then persisted as
-  `camera_entity`. Exactly one camera is selected and
-  recorded; none found means detection waits with a clear
-  message.
+- HA auto-selection is an explicit mode, not a blank
+  entity: only `home_assistant_auto` auto-detects; blank
+  means "no camera configured" and detection waits. With
+  auto mode and more than one HA camera, the add-on does
+  NOT silently pick the first sorted entity id — the panel
+  shows the candidates (Camera choice) and the owner must
+  pick one. Picking a camera makes the config EXPLICIT:
+  the save writes source_mode home_assistant_camera
+  alongside the entity, so the next start watches that
+  exact camera instead of re-detecting — and the pick is
+  validated against the shown candidates on the server
+  (the panel's Camera-choice form now goes through the
+  same validated confirm_camera path the tests cover).
+  Exactly one camera is selected and recorded; none found
+  means detection waits with a clear message.
 - Panel, full report and diagnostics name the active source
   and which camera/URL it is: RTSP shows the host only
   (never the full URL — it holds credentials), HA shows the
@@ -45,16 +53,48 @@
   (mtime, exactly-at-retention kept) and then by count.
 - Model provenance is pinned and shown (review finding):
   the detector records engine, the real inference provider
-  (probed at startup — CPUExecutionProvider on this box,
-  NCNN (CPU) on armv7; never a claimed GPU), the model
-  SHA-256 and whether it is verified, the label-map path /
-  SHA and where the class names came from. A configured SHA
-  that does not match is a hard failure at load (motion
-  fallback, recorded in the provenance and the panel).
+  (probed with a REAL inference at load — a dummy frame
+  through the session, so the reported provider is proven
+  to execute; named in plain words in diagnostics and the
+  report, "CPU (ONNX Runtime)" / "CPU (NCNN)", never a
+  claimed GPU), the model SHA-256 and whether it is
+  verified, the model version (v1.0.0 only when the file
+  matches the pinned v1 download), the label-map path /
+  SHA / version, and where the class names came from. The
+  label map is versioned (the shipped map is v1 — a
+  `# version: 1` header in the file the downloader writes).
+  A label map whose class count does not match the model's
+  output layer fails visibly at load (motion fallback, the
+  reason recorded) — a shifted class order can no longer
+  run silently. A configured SHA that does not match is a
+  hard failure at load (motion fallback, recorded in the
+  provenance and the panel). The training dataset revision
+  and validation metrics are NOT recorded anywhere in this
+  codebase — the report and provenance say "not recorded"
+  instead of inventing them.
   Upgrade migration is explicit: a model configured with
   NO recorded SHA still runs — it is not silently degraded
   to motion — with its hash adopted and reported, and the
   diagnostics + report say to pin it in the add-on options.
+- RTSP checklist closed (review finding): the shared source
+  now tracks its reconnect count (surfaced in diagnostics —
+  the Frames check says how many times the stream
+  reconnected this run), and the URL/credentials never
+  appear in logs, diagnostics, the full report, or the
+  panel payload (the panel settings are masked to
+  "set"/"not set" before they ever leave the worker; the
+  panel shows the RTSP host only). Invalid (non-RTSP) URLs
+  are rejected at config load; a blank URL is not a startup
+  rejection — the add-on still starts so the owner can
+  paste the URL in the panel, and detection waits.
+- No-AVX CPU (review finding): Felisha's Core 2 Duo E7500
+  has no AVX/AVX2 — the legacy-CPU runtime
+  (requirements-legacy-cpu.txt, onnxruntime 1.17.3 + numpy
+  1.26.4) is picked by the Dockerfile when the build host
+  lacks AVX2 (QEMU-verified down to the SSE3 baseline), and
+  the add-on now reports the host's AVX2 presence in
+  diagnostics (the model check says "Legacy-CPU runtime"
+  on a no-AVX2 host).
 - /dev/dri removed from the manifest (second review): no
   device mapping in the generic config — a mandatory mapping
   breaks CPU-only hosts and defeats the CPU fallback. VA-API
