@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.12.6 (2026-10-25)
+
+In-app Kaggle login for "Learn on its own" (the add-on panel,
+not a PC script, not a new Home Assistant login — the panel
+is already behind Home Assistant Ingress login).
+
+- New "Sign in to Kaggle" section in the Teach tab: Kaggle
+  username + API key form, Test login, and Log out. Kaggle
+  has no sign-in popup/OAuth for this API, so the username +
+  key form IS the Kaggle login — the panel says so plainly.
+  Test login checks exactly what was typed, saves nothing,
+  trains nothing, uploads nothing. When connected the panel
+  shows "Logged in as <username>" — the key is never shown
+  back. Signing in alone does NOT turn learning on; learning
+  stays opt-in and off until turned on separately.
+- The key lives ONLY in Supervisor options
+  (learn_kaggle_username str, learn_kaggle_api_key schema
+  password, blank on save = keep). It is never in learn
+  state, diagnostics, reports, exports, logs, or any panel
+  response — only "set" / "not set" is ever shown. The panel
+  warns in plain words: a Kaggle API key is account-wide,
+  Kaggle offers no read-only/scoped key, anyone with Home
+  Assistant admin access to this box could in principle use
+  it, photos go only to the user's own private Kaggle
+  dataset, and the key can be revoked on Kaggle at any time.
+- Behind the login: new app/learn.py (trigger, lesson merge,
+  promotion gate, SHA-pinned install with rollback, notify
+  text), wired into config/schema/selfconfig and fenced in
+  the panel so a Settings save can never clear a sign-in.
+  Two fixes found while wiring: the Kaggle key is now in
+  the panel secret-masking and report secret lists, and
+  log out now explicitly clears the key (a blank password
+  means "keep" in the options writer, so a blank log out
+  would have kept it).
+- Not yet in this version: the weekly trigger loop in the
+  worker, the panel cycle/approval/rollback endpoints, and
+  the Kaggle CLI inside the container image — without the
+  CLI a cycle must refuse cleanly, never silently. The PC
+  orchestrator in training/auto_retrain/ is not part of
+  this release; it stays as a local advanced alternative.
 ## 1.12.5 (2026-10-25)
 
 - Live stream stays up (owner: "We need it live stream" —

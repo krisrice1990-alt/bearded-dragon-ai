@@ -6,7 +6,7 @@ description: >-
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
   any switching. Local only, no cloud, no subscriptions.
-version: "1.12.5"
+version: "1.12.6"
 slug: bearded_dragon_ai
 init: false
 arch:
@@ -67,6 +67,22 @@ options:
   model_path: ""
   model_sha256: ""
   labelmap_path: ""
+  # Learn on its own (in-app Kaggle auto-retrain, opt-in, off by
+  # default): Kaggle username + API key are Supervisor options.
+  # The key is schema type password: blank on save means KEEP,
+  # it is never sent to the panel, never logged, never in
+  # diagnostics/reports. WARNING: a Kaggle API key is
+  # account-wide with no read-only/scoped option — anyone with
+  # HA admin access to this box could in principle use it.
+  # Revoke it on Kaggle (Settings -> API) at any time.
+  learn_enabled: false
+  learn_kaggle_username: ""
+  learn_kaggle_api_key: ""
+  learn_trigger_min_new: 100
+  learn_trigger_min_boxed: 60
+  learn_trigger_min_days: 20
+  learn_time_cap_days: 90
+  learn_auto_promote: false
   mqtt_host: ""
   mqtt_port: 1883
   mqtt_use_tls: false
@@ -115,6 +131,14 @@ schema:
   model_path: str
   model_sha256: str
   labelmap_path: str
+  learn_enabled: bool
+  learn_kaggle_username: str
+  learn_kaggle_api_key: password
+  learn_trigger_min_new: int(10,1000)
+  learn_trigger_min_boxed: int(0,1000)
+  learn_trigger_min_days: int(1,90)
+  learn_time_cap_days: int(7,365)
+  learn_auto_promote: bool
   mqtt_host: str
   mqtt_port: port
   mqtt_use_tls: bool

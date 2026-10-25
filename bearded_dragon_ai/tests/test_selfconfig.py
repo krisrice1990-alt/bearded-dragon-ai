@@ -229,10 +229,12 @@ class TestFieldsMatchSchema(unittest.TestCase):
         self.assertEqual(by_key["log_level"]["choices"], list(LOG_LEVELS))
         self.assertEqual(by_key["mqtt_password"]["kind"], "password")
         self.assertEqual(by_key["live_stream_url"]["kind"], "password")
+        self.assertEqual(by_key["learn_kaggle_api_key"]["kind"], "password")
         self.assertEqual(by_key["mqtt_port"]["kind"], "port")
         self.assertEqual(by_key["basking_zone"]["kind"], "zone")
         self.assertEqual(by_key["zones_json"]["kind"], "zones_json")
-        self.assertEqual(len(OPTION_KINDS), 43)
+        # 43 upstream options + 8 Learn on its own options.
+        self.assertEqual(len(OPTION_KINDS), 51)
 
 
 class TestZonesJsonSync(unittest.TestCase):

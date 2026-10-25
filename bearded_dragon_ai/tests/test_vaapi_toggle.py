@@ -74,18 +74,18 @@ class TestVaapiToggleConfig(unittest.TestCase):
         fields = settings_fields()
         by_key = {f["key"]: f for f in fields}
         self.assertEqual(by_key["use_vaapi"]["kind"], "bool")
-        self.assertEqual(len(OPTION_KINDS), 43)
+        self.assertEqual(len(OPTION_KINDS), 51)
 
     def test_schema_and_defaults(self):
         with open(os.path.join(
                 os.path.dirname(__file__), "..", "config.yaml"),
                 encoding="utf-8") as fh:
             doc = yaml.safe_load(fh)
-        self.assertEqual(doc["version"], "1.12.5")
+        self.assertEqual(doc["version"], "1.12.6")
         self.assertIs(doc["options"]["use_vaapi"], False)
         self.assertEqual(doc["schema"]["use_vaapi"], "bool")
-        self.assertEqual(len(doc["options"]), 43)
-        self.assertEqual(len(doc["schema"]), 43)
+        self.assertEqual(len(doc["options"]), 51)
+        self.assertEqual(len(doc["schema"]), 51)
 
     def test_validate_accepts_real_bools_rejects_the_rest(self):
         for good in (True, False):

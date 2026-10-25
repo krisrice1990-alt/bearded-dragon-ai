@@ -249,9 +249,9 @@ class TestCameraConfig(unittest.TestCase):
         for key in ("camera_source", "frigate_url", "frigate_camera"):
             self.assertNotIn(key, DEFAULTS)
             self.assertNotIn(key, OPTION_KINDS)
-        self.assertEqual(len(OPTION_KINDS), 43)
+        self.assertEqual(len(OPTION_KINDS), 51)
         fields = {f["key"]: f for f in settings_fields()}
-        self.assertEqual(len(fields), 43)
+        self.assertEqual(len(fields), 51)
         self.assertNotIn("camera_source", fields)
 
     def test_stale_frigate_keys_are_dropped_not_honoured(self):

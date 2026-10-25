@@ -38,6 +38,16 @@ module exists, in the narrowest shape that delivers it:
   are TRAINING DATA ONLY: they never reach detection, presence,
   or the running model. Nothing else can be written, and
   detection-only toward the home is unchanged.
+  Later additions, same fence (token-guarded, panel-owned
+  data only): diagnostics/feeding writes, and the Kaggle
+  login writes — POST /api/learn/signin (saves ONLY the
+  add-on's own learn_kaggle_username / learn_kaggle_api_key
+  options) and POST /api/learn/logout (wipes them), both
+  through the same Settings writer path. POST
+  /api/learn/test is not a write at all: it tests the typed
+  credentials and saves nothing. The Kaggle key is never
+  logged, never returned by any endpoint, and never stored
+  in PanelState — only the masked "set" marker is.
 - No other path to action. Beyond that callback the handler is
   handed a PanelState (plain data the worker updates each cycle)
   and nothing else: no API client, no publisher, no config object.
@@ -287,12 +297,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 import feedback
+import learn
 from camera_resolve import AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE
 from config import (ConfigError, parse_zones_json,
                     seed_zones_from_classics, sync_classic_zones)
 from diagnostics import in_quiet_hours
 from hero_art import hero_jpeg
 from model_download import EXPECTED_SHA256
+from selfconfig import CLEAR_PASSWORD
 from sysstats import SysStats
 
 log = logging.getLogger("animal_detector.panel")
@@ -329,7 +341,8 @@ _LIVE_SEND_TIMEOUT_S = 30.0
 #: ever sees them (PANEL_SECRET_KEYS there); the report re-masks
 #: in depth, and any other key whose name smells like a secret
 #: (password / token / secret) gets the same treatment.
-_REPORT_SECRET_KEYS = ("mqtt_password", "live_stream_url")
+_REPORT_SECRET_KEYS = ("mqtt_password", "live_stream_url",
+                       "learn_kaggle_api_key")
 
 
 def _sha256_file(path: str) -> str | None:
@@ -942,6 +955,42 @@ _PAGE_HTML = r"""
   <div class="panelbox">
     <div id="learning"><span class="sub">…</span></div>
     <div class="reportrow"><a id="learningreport" class="savebtn outline" href="api/learning-report" download="animal-detector-learning-report.txt">Download learning report</a><span class="sub">Hand this to Muse — it is the AI's feedback on what it is getting wrong and what it still needs to learn.</span></div>
+  </div>
+
+  <h2 id="sec-learn">Sign in to Kaggle</h2>
+  <div class="panelbox" id="learn">
+    <p class="sub">This is how the detector learns on its own. Kaggle has no
+    sign-in popup for this — your Kaggle username and API key below
+    <em>are</em> the Kaggle login. You already logged in to Home
+    Assistant to see this page; that is a different login.</p>
+    <p class="sub"><strong>Where to get the key:</strong> create a free
+    account at kaggle.com, then Kaggle → Settings → API →
+    Create New Token. Paste the username and key here once — you
+    do not need to place the downloaded file anywhere for this app.</p>
+    <p class="sub"><strong>Warning:</strong> a Kaggle API key is
+    account-wide. Kaggle offers no read-only or narrowly scoped key
+    for this, so anyone with Home Assistant admin access to this box
+    could in principle use the key stored here. Your home photos are
+    only ever sent to your own private Kaggle dataset, never a public
+    one. You can revoke the key at any time on Kaggle
+    (Settings → API). Learning stays opt-in and off until you turn
+    it on separately — signing in alone starts no training.</p>
+    <form id="learn-signin-form">
+      <div class="field"><label for="learn-username">Kaggle username</label>
+      <input type="text" id="learn-username" name="learn_kaggle_username" autocomplete="off"></div>
+      <div class="field"><label for="learn-kaggle-key">Kaggle API key</label>
+      <input type="password" id="learn-kaggle-key" name="learn_kaggle_api_key" autocomplete="new-password" placeholder="Leave blank to keep the saved key">
+      <div class="hint">The key is never shown back, never logged, and never included in diagnostics, reports, or exports. Leave it blank on a save to keep the saved key.</div></div>
+      <div class="reportrow">
+        <button type="submit" class="savebtn">Sign in to Kaggle</button>
+        <button type="button" id="learn-test" class="savebtn">Test login</button>
+        <button type="button" id="learn-logout" class="savebtn outline">Log out (wipes key)</button>
+      </div>
+    </form>
+    <p id="learn-login-status"><span class="sub">Not signed in to Kaggle.</span></p>
+    <p class="sub" id="learn-status-text">Learning is off.</p>
+    <p class="sub">Test login checks the username and key you typed — it trains nothing and uploads nothing, and it saves nothing. Sign in saves them, then the app restarts to apply it, like a Settings save.</p>
+    <p class="sub" id="learnmsg"></p>
   </div>
   </section>
 
@@ -1958,6 +2007,20 @@ function renderSettings(s){
     "track_grace_seconds", "feeding_settle_seconds",
     "model_sha256", "labelmap_path"])
     if (byKey[fk]) rendered.add(fk);
+  // Learn on its own keys are NOT settings-menu fields either
+  // (in-app Kaggle auto-retrain): they live in the Learn
+  // section's own form (see learn_panel_fragment.html) and
+  // are saved through that form only. Marking them rendered
+  // keeps them out of the leftover "Other" menu; the save
+  // handler skips them when absent, so a settings save can
+  // never clear a sign-in or switch learning off by accident
+  // (an absent bool would parse as False, an absent number
+  // would fail the save — see _save_settings).
+  for (const lk of ["learn_enabled", "learn_kaggle_username",
+    "learn_kaggle_api_key", "learn_trigger_min_new",
+    "learn_trigger_min_boxed", "learn_trigger_min_days",
+    "learn_time_cap_days", "learn_auto_promote"])
+    if (byKey[lk]) rendered.add(lk);
   const parts = ['<form id="settingsform">',
     '<input type="hidden" name="_form" value="settings">'];
   SETTINGS_GROUPS.forEach((group, gi) => {
@@ -3089,6 +3152,69 @@ const connBtn = $("testconn");
 if (connBtn) connBtn.addEventListener("click", testConnection);
 const feedBtn = $("logfeed");
 if (feedBtn) feedBtn.addEventListener("click", logFeeding);
+// Sign in to Kaggle (Learn on its own): the login section lives
+// in the Teach tab. Status is loaded on page load and after
+// every learn action — not on the 3-second tick, so a test or
+// sign-in is never re-run by a refresh. All three POSTs carry
+// the current form token, like Settings. The key field is never
+// filled from status (status carries token_set only), and the
+// key is never shown back. Test login posts what is typed;
+// sign-in saves it; log out wipes it. A sign-in or log out
+// restarts the app to apply, like a Settings save.
+async function loadLearn(){
+  const statusEl = $("learn-login-status");
+  const textEl = $("learn-status-text");
+  if (!statusEl) return;
+  try {
+    const r = await fetch("api/learn/status", {cache: "no-store"});
+    if (!r.ok) return;
+    const s = await r.json();
+    if (s.token_set && s.username){
+      statusEl.innerHTML = "Logged in as <strong>" + esc(s.username) + "</strong>.";
+    } else {
+      statusEl.innerHTML = '<span class="sub">Not signed in to Kaggle.</span>';
+    }
+    if (textEl){
+      textEl.textContent = s.enabled
+        ? "Learning is on — lessons package at threshold, Kaggle trains, and you approve each new model here."
+        : (s.token_set
+           ? "Signed in, but learning is off — turn it on separately. Signing in alone starts no training."
+           : "Learning is off.");
+    }
+  } catch (e) { /* panel still loading: leave the placeholder */ }
+}
+async function learnPost(path, params, msgEl){
+  params.set("token", FORM_TOKEN);
+  try {
+    const r = await fetch(path, {method: "POST", body: params});
+    const out = await r.json();
+    if (msgEl) msgEl.textContent = out.message || (out.ok ? "Done." : "Failed.");
+    return out;
+  } catch (e) {
+    if (msgEl) msgEl.textContent = "Could not reach the app — it may be restarting. Reload the page and check the login status.";
+    return {ok: false};
+  }
+}
+const learnForm = $("learn-signin-form");
+if (learnForm) learnForm.addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const params = new URLSearchParams(new FormData(ev.target));
+  const out = await learnPost("api/learn/signin", params, $("learnmsg"));
+  if (out.ok) setTimeout(loadLearn, 3000);
+});
+const learnTestBtn = $("learn-test");
+if (learnTestBtn) learnTestBtn.addEventListener("click", async () => {
+  const params = new URLSearchParams();
+  params.set("learn_kaggle_username", $("learn-username") ? $("learn-username").value : "");
+  params.set("learn_kaggle_api_key", $("learn-kaggle-key") ? $("learn-kaggle-key").value : "");
+  await learnPost("api/learn/test", params, $("learnmsg"));
+});
+const learnLogoutBtn = $("learn-logout");
+if (learnLogoutBtn) learnLogoutBtn.addEventListener("click", async () => {
+  const out = await learnPost("api/learn/logout", new URLSearchParams(), $("learnmsg"));
+  if (out.ok) setTimeout(loadLearn, 3000);
+});
+loadLearn();
 setInterval(tick, 3000);
 </script>
 </body>
@@ -3107,7 +3233,8 @@ class PanelState:
                  feedback_root: str = "", model_downloader=None,
                  crash_log_dir: str = "", activity_summary=None,
                  tracker=None, diagnostics_provider=None,
-                 test_connection=None):
+                 test_connection=None, learn_state_path: str = "",
+                 learn_test_runner=None):
         # "What to look for" chooser (v1.5.3): the folder the panel
         # scans, display-only, for model files the owner can pick
         # as model_path (main.py passes /share/animal_detector).
@@ -3141,6 +3268,14 @@ class PanelState:
         self._tracker = tracker
         self._diagnostics_provider = diagnostics_provider
         self._test_connection = test_connection
+        # In-app Kaggle login (Learn on its own): the state file
+        # holds status/counts/metrics/model paths only — never
+        # the key (see app/learn.py). The test runner is
+        # injectable so tests never touch Kaggle; None means
+        # the real Kaggle CLI via learn.test_connection.
+        self._learn_state_path = (learn_state_path
+                                  or learn.DEFAULT_STATE_PATH)
+        self._learn_test_runner = learn_test_runner
         self._diagnostics_last: dict | None = None
         # Frame-source history (v1.10.0, rebased v1.10.4):
         # every frame-source change the worker records,
@@ -3498,6 +3633,104 @@ class PanelState:
                 if zones is not None:
                     for key, rect in sync_classic_zones(zones).items():
                         self._settings[key] = rect
+
+    # -- Kaggle login (Learn on its own, in-app) -------------------
+    # Kaggle has no OAuth popup for this API, so the username +
+    # API key form IS the Kaggle login — the panel says so
+    # plainly and never promises an OAuth redirect.
+    # Storage: ONLY Supervisor options (learn_kaggle_username
+    # str, learn_kaggle_api_key schema password), via the same
+    # on_save callback as Settings (deferred restart, like a
+    # Settings save). The key is never written to the learn
+    # state file, never put into PanelState._settings (the
+    # masked value "set" is stored there instead), never
+    # logged, and never returned by any endpoint — status
+    # carries token_set (bool) and username only.
+    # Test login tests exactly what the user typed, without
+    # saving anything: the panel never receives a saved key
+    # (blank = keep), so a saved key cannot be re-tested
+    # without retyping it — that is the price of never
+    # showing the key back. Signing in does NOT turn
+    # learning on: learn_enabled stays as it was until the
+    # user opts in separately.
+    def learn_status(self) -> dict:
+        state = learn.load_state(self._learn_state_path)
+        settings = dict(self._settings)
+        username = str(settings.get("learn_kaggle_username")
+                       or state.get("username") or "")
+        raw_key = settings.get("learn_kaggle_api_key")
+        token_set = (raw_key == "set") or (
+            isinstance(raw_key, str) and raw_key.strip()
+            not in ("", "not set") and raw_key != "set")
+        # A raw key in settings (only possible in a test fixture
+        # — production settings are masked by panel_settings)
+        # still only counts as token_set; it is never copied out.
+        enabled = bool(settings.get("learn_enabled"))
+        if not token_set:
+            status = "signed_out"
+        elif enabled:
+            status = (state.get("status") if state.get("status")
+                      in ("training", "awaiting_approval", "promoted",
+                          "refused", "failed", "rolled_back")
+                      else "signed_in_ready")
+        else:
+            status = "off"
+        out = learn.public_state(state)
+        out.update({"username": username, "token_set": bool(token_set),
+                    "enabled": enabled, "status": status})
+        return out
+
+    def learn_signin(self, username: str, key: str) -> tuple[bool, str]:
+        username = str(username or "").strip()
+        key = str(key or "")
+        if not username or not key:
+            return False, "Type both a Kaggle username and an API key."
+        if self._on_save is None:
+            return False, "Sign-in cannot be saved from this page."
+        ok, message = self._on_save({
+            "learn_kaggle_username": username,
+            "learn_kaggle_api_key": key})
+        if not ok:
+            return False, message
+        with self._lock:
+            self._settings["learn_kaggle_username"] = username
+            # Masked, never the real key.
+            self._settings["learn_kaggle_api_key"] = "set"
+            state = learn.sign_in_state(
+                learn.load_state(self._learn_state_path), username)
+            state["enabled"] = bool(self._settings.get("learn_enabled"))
+            learn.save_state(self._learn_state_path, state)
+        return True, ("Signed in to Kaggle as " + username
+                      + ". The app is restarting to apply it, "
+                        "like a Settings save.")
+
+    def learn_test(self, username: str, key: str) -> tuple[bool, str]:
+        # Tests the typed credentials only; saves nothing.
+        return learn.test_connection(
+            str(username or "").strip(), str(key or ""),
+            runner=self._learn_test_runner)
+
+    def learn_logout(self) -> tuple[bool, str]:
+        if self._on_save is None:
+            return False, "Log out cannot be saved from this page."
+        # Blank key would mean KEEP (selfconfig blank rule), so
+        # log out must post the explicit CLEAR_PASSWORD sentinel,
+        # which merge_options converts to "" — never written as-is.
+        ok, message = self._on_save({
+            "learn_kaggle_username": "",
+            "learn_kaggle_api_key": CLEAR_PASSWORD})
+        if not ok:
+            return False, message
+        with self._lock:
+            self._settings["learn_kaggle_username"] = ""
+            self._settings["learn_kaggle_api_key"] = "not set"
+            learn.save_state(
+                self._learn_state_path,
+                learn.logout_state(
+                    learn.load_state(self._learn_state_path)))
+        return True, ("Signed out of Kaggle; the key is wiped. "
+                      "The app is restarting to apply it, "
+                      "like a Settings save.")
 
     def add_event(self, kind: str, cls: str, at: str,
                   snapshot: str | None = None) -> None:
@@ -4962,6 +5195,12 @@ def _make_handler(state: PanelState):
             elif path == "/api/status":
                 self._send(200, json.dumps(state.status()).encode("utf-8"),
                            "application/json")
+            elif path == "/api/learn/status":
+                # Kaggle login status: Ingress-authenticated read,
+                # username + token_set only — the key never leaves
+                # the server in any response.
+                self._send(200, json.dumps(state.learn_status()).encode("utf-8"),
+                           "application/json")
             elif path == "/api/report":
                 # Full app report (v1.9.0): a read like
                 # /api/status on the same Ingress-authenticated
@@ -5267,6 +5506,41 @@ def _make_handler(state: PanelState):
                     form.get("event_id"), form.get("verdict", ""))
                 self._send_json(200 if ok else 400,
                                 {"ok": ok, "message": message})
+            elif path == "/api/learn/signin":
+                # Kaggle sign-in: token-guarded, saves ONLY this
+                # add-on's own learn options via on_save (the
+                # Settings writer path, deferred restart).
+                # The key value itself is never logged here.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_signin(
+                    form.get("learn_kaggle_username", ""),
+                    form.get("learn_kaggle_api_key", ""))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/test":
+                # Test login: token-guarded, tests exactly what
+                # was typed, saves nothing, trains nothing.
+                # The key value itself is never logged here.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_test(
+                    form.get("learn_kaggle_username", ""),
+                    form.get("learn_kaggle_api_key", ""))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/logout":
+                # Log out: token-guarded, wipes the stored key
+                # via on_save (logout_options), like a Settings
+                # save with deferred restart.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_logout()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
             else:
                 self._reject()
 
@@ -5372,7 +5646,18 @@ def _make_handler(state: PanelState):
                         "hide_timeout_minutes", "activity_enabled",
                         "activity_gap_seconds", "track_grace_seconds",
                         "feeding_settle_seconds", "model_sha256",
-                        "labelmap_path"})
+                        "labelmap_path",
+                        # Learn on its own keys: saved only via
+                        # the Learn section's own form, never
+                        # via a Settings save that does not
+                        # carry them (see renderSettings fence).
+                        "learn_enabled", "learn_kaggle_username",
+                        "learn_kaggle_api_key",
+                        "learn_trigger_min_new",
+                        "learn_trigger_min_boxed",
+                        "learn_trigger_min_days",
+                        "learn_time_cap_days",
+                        "learn_auto_promote"})
             if error is not None:
                 self._send_json(400, {"ok": False, "message": error})
                 return

@@ -110,7 +110,8 @@ MQTT_RETRY_SECONDS = 30.0
 # Config keys whose values are credentials. The sidebar panel lists
 # settings for the owner, but these are shown as "set" / "not set"
 # only — the values never reach the panel (panel_settings below).
-PANEL_SECRET_KEYS = ("mqtt_password", "live_stream_url")
+PANEL_SECRET_KEYS = ("mqtt_password", "live_stream_url",
+                     "learn_kaggle_api_key")
 
 
 MAX_CRASH_LOGS = 20

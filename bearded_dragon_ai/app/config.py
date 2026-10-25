@@ -20,6 +20,7 @@ KNOWN_NOTIFY_EVENTS = (
     "feeding_possible",
     "handling_possible",
     "crash",
+    "retrain",
 )
 LOG_LEVELS = ("debug", "info", "warning", "error")
 
@@ -145,6 +146,18 @@ DEFAULTS = {
     "model_path": "",
     "model_sha256": "",
     "labelmap_path": "",
+    # Learn on its own (in-app Kaggle auto-retrain, opt-in):
+    # username is not a secret; the API key is schema type
+    # password in config.yaml and must never be logged or
+    # exposed by the panel (see app/learn.py + selfconfig.py).
+    "learn_enabled": False,
+    "learn_kaggle_username": "",
+    "learn_kaggle_api_key": "",
+    "learn_trigger_min_new": 100,
+    "learn_trigger_min_boxed": 60,
+    "learn_trigger_min_days": 20,
+    "learn_time_cap_days": 90,
+    "learn_auto_promote": False,
     # 32-bit ARM (armv7) NCNN engine paths/hashes (app/ncnn_detector.py).
     # Explicit paths win; empty path = derived from model_path at runtime
     # (".onnx" -> ".ncnn.param" / ".ncnn.bin", same folder). Hashes are
@@ -610,5 +623,31 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigError(
             "feeding_settle_seconds must be between 10 and 600 seconds")
     cfg["feeding_settle_seconds"] = int(cfg["feeding_settle_seconds"])
+
+    # Learn on its own: thresholds must be sane, boxed cannot
+    # exceed new, and enabling learning without Kaggle
+    # credentials is a clean rejection, never a silent no-op.
+    # The key value itself is never included in any error.
+    cfg["learn_enabled"] = bool(cfg.get("learn_enabled"))
+    cfg["learn_kaggle_username"] = str(cfg.get("learn_kaggle_username") or "").strip()
+    cfg["learn_kaggle_api_key"] = str(cfg.get("learn_kaggle_api_key") or "")
+    cfg["learn_trigger_min_new"] = int(cfg.get("learn_trigger_min_new", 100))
+    cfg["learn_trigger_min_boxed"] = int(cfg.get("learn_trigger_min_boxed", 60))
+    cfg["learn_trigger_min_days"] = int(cfg.get("learn_trigger_min_days", 20))
+    cfg["learn_time_cap_days"] = int(cfg.get("learn_time_cap_days", 90))
+    cfg["learn_auto_promote"] = bool(cfg.get("learn_auto_promote"))
+    if not 10 <= cfg["learn_trigger_min_new"] <= 1000:
+        raise ConfigError("learn_trigger_min_new must be between 10 and 1000")
+    if not 0 <= cfg["learn_trigger_min_boxed"] <= cfg["learn_trigger_min_new"]:
+        raise ConfigError("learn_trigger_min_boxed must be between 0 and learn_trigger_min_new")
+    if not 1 <= cfg["learn_trigger_min_days"] <= 90:
+        raise ConfigError("learn_trigger_min_days must be between 1 and 90")
+    if not 7 <= cfg["learn_time_cap_days"] <= 365:
+        raise ConfigError("learn_time_cap_days must be between 7 and 365")
+    if cfg["learn_enabled"] and (not cfg["learn_kaggle_username"]
+                                 or not cfg["learn_kaggle_api_key"]):
+        raise ConfigError(
+            "learn_enabled needs a Kaggle username and API key "
+            "— sign in from the panel's Learn on its own section first")
 
     return cfg

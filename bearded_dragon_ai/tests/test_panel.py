@@ -561,7 +561,10 @@ class TestPanelHaRedesign(PanelStateCase):
             "System", "Diagnostics",
             "Presence", "Today at a glance", "Events",
             "Behaviour history", "Feeding",
-            "Teach the AI", "Learning progress", "Zones"])
+            "Teach the AI", "Learning progress",
+            # In-app Kaggle login section, in the Teach tab
+            # after Learning progress, before Zones.
+            "Sign in to Kaggle", "Zones"])
         # The Audio & handling section sits first on Live,
         # before Snapshots; System sits before Diagnostics.
         self.assertLess(text.index(">Audio & handling</h2>"),
@@ -787,6 +790,14 @@ def form_values(fields, **overrides):
     """A plausible submitted value for every field, by kind."""
     values = {}
     for field in fields:
+        # Learn on its own fields live in the Learn section's
+        # own form, not the Settings form — a Settings post
+        # never carries them (webui skip_absent fence), so a
+        # test Settings post must not fabricate them either
+        # (in particular, learn_enabled="on" with no Kaggle
+        # credentials is rightly rejected by validate_config).
+        if field["key"].startswith("learn_"):
+            continue
         kind = field["kind"]
         if kind == "bool":
             # v1.11.0: audio_enabled is the exception — turning
@@ -1121,7 +1132,7 @@ class TestPanelSettingsForm(PanelStateCase):
         # menus group 24 keys. v1.12.4 adds the VA-API decode
         # toggle (use_vaapi) to Camera & scanning, so the
         # menus group 25 keys.
-        self.assertEqual(len(OPTION_KINDS), 43)
+        self.assertEqual(len(OPTION_KINDS), 51)
         self.assertEqual(len(flat), 25)
         self.assertEqual(len(set(flat)), 25, "a key is rendered twice")
         self.assertEqual(
@@ -1138,7 +1149,16 @@ class TestPanelSettingsForm(PanelStateCase):
                                  "activity_gap_seconds",
                                  "track_grace_seconds",
                                  "feeding_settle_seconds",
-                                 "model_sha256", "labelmap_path"})
+                                 "model_sha256", "labelmap_path",
+                                 # Learn on its own keys: own section,
+                                 # not settings menus (see webui fence).
+                                 "learn_enabled", "learn_kaggle_username",
+                                 "learn_kaggle_api_key",
+                                 "learn_trigger_min_new",
+                                 "learn_trigger_min_boxed",
+                                 "learn_trigger_min_days",
+                                 "learn_time_cap_days",
+                                 "learn_auto_promote"})
         for zone_key in ("basking_zone", "hide_zone", "feed_zone",
                          "zones_json"):
             self.assertNotIn(zone_key, flat)
@@ -1160,7 +1180,14 @@ class TestPanelSettingsForm(PanelStateCase):
                          "hide_timeout_minutes", "activity_enabled",
                          "activity_gap_seconds", "track_grace_seconds",
                          "feeding_settle_seconds", "model_sha256",
-                         "labelmap_path"}, panel_keys)
+                         "labelmap_path",
+                         "learn_enabled", "learn_kaggle_username",
+                         "learn_kaggle_api_key",
+                         "learn_trigger_min_new",
+                         "learn_trigger_min_boxed",
+                         "learn_trigger_min_days",
+                         "learn_time_cap_days",
+                         "learn_auto_promote"}, panel_keys)
         self.assertEqual(panel_keys, set(OPTION_KINDS))
 
     def test_removed_env_fields_never_in_page_or_status(self):
@@ -1462,7 +1489,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 43)
+        self.assertEqual(len(fields), 51)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -2240,7 +2267,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 43)
+        self.assertEqual(len(OPTION_KINDS), 51)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",

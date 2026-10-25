@@ -19,7 +19,7 @@ original read-only rule for exactly one write path, fenced in:
 - Nothing here can reach Home Assistant state or services: no
   /core/api calls, no service calls, no other add-on. Detection-
   only toward the home is untouched.
-- The option set is OPTION_KINDS below — the same 43 options the
+- The option set is OPTION_KINDS below — the options the
   Supervisor schema (config.yaml) declares. Internal app tuning
   keys are never written.
 - Credentials (mqtt_password, live_stream_url): the form's
@@ -74,7 +74,16 @@ def _timer_scheduler(delay: float, fn) -> None:
     timer.start()
 
 #: The credential options: blank in a save means "keep current".
-PASSWORD_KEYS = ("mqtt_password", "live_stream_url")
+PASSWORD_KEYS = ("mqtt_password", "live_stream_url", "learn_kaggle_api_key")
+
+#: Explicit clear for a password option: blank cannot mean
+#: "clear", because blank means "keep" (above) — a log out
+#: that posted a blank key would silently KEEP the key.
+#: Posting CLEAR_PASSWORD for a password key writes "".
+#: It is only ever used by the panel's log-out path, never
+#: as a value a user types, and merge_options converts it
+#: to "" — it is never written to options itself.
+CLEAR_PASSWORD = "__CLEAR_PASSWORD__"
 
 #: Every editable option and its form kind, in config.yaml order.
 #: Kinds: bool, int, float, str, password, port, zone ([float] x4),
@@ -111,6 +120,14 @@ OPTION_KINDS = {
     "model_path": "str",
     "model_sha256": "str",
     "labelmap_path": "str",
+    "learn_enabled": "bool",
+    "learn_kaggle_username": "str",
+    "learn_kaggle_api_key": "password",
+    "learn_trigger_min_new": "int",
+    "learn_trigger_min_boxed": "int",
+    "learn_trigger_min_days": "int",
+    "learn_time_cap_days": "int",
+    "learn_auto_promote": "bool",
     "mqtt_host": "str",
     "mqtt_port": "port",
     "mqtt_use_tls": "bool",
@@ -162,6 +179,9 @@ def merge_options(current: dict, submitted: dict) -> dict:
         merged[key] = current.get(key, DEFAULTS.get(key))
     for key, value in submitted.items():
         if key not in OPTION_KINDS:
+            continue
+        if key in PASSWORD_KEYS and value == CLEAR_PASSWORD:
+            merged[key] = ""  # explicit clear (log out), never written as-is
             continue
         if key in PASSWORD_KEYS and (value is None or str(value) == ""):
             continue  # blank password = keep the current value
