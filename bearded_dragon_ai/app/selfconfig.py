@@ -19,7 +19,7 @@ original read-only rule for exactly one write path, fenced in:
 - Nothing here can reach Home Assistant state or services: no
   /core/api calls, no service calls, no other add-on. Detection-
   only toward the home is untouched.
-- The option set is OPTION_KINDS below — the same 34 options the
+- The option set is OPTION_KINDS below — the same 36 options the
   Supervisor schema (config.yaml) declares. Internal app tuning
   keys are never written.
 - Credentials (mqtt_password, live_stream_url): the form's
@@ -93,6 +93,8 @@ OPTION_KINDS = {
     "snapshot_on_event": "bool",
     "panel_enabled": "bool",
     "live_stream_url": "password",
+    "frigate_url": "str",
+    "frigate_camera": "str",
     "max_snapshots": "int",
     "retention_days_observations": "int",
     "retention_days_summaries": "int",

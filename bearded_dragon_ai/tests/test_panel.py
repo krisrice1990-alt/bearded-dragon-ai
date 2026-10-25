@@ -326,6 +326,91 @@ class TestPanelHttp(PanelStateCase):
         self.assertEqual(code, 404)
 
 
+class TestPanelFigmaLook(PanelStateCase):
+    """Figma panel look (v1.9.6): the full Figma frame applied
+    to the panel home — header subtitle + version pill, hero
+    chips from the real detections, a "Today at a glance"
+    section from the real activity counters, and the Figma
+    gradient-card look on every home section. No example
+    numbers anywhere: Figma's 42/18/25/1h05 and 0.70 were
+    labelled examples, never data to bake in."""
+
+    def setUp(self):
+        super().setUp()
+        self.server = PanelServer(self.state, 0)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.base = f"http://127.0.0.1:{self.server.port}"
+
+    def fetch(self, path, method="GET", data=None):
+        req = urllib.request.Request(
+            self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def _figma_state(self, activity=None, update=None):
+        kwargs = {}
+        if activity is not None:
+            kwargs["activity_summary"] = activity
+        if update is not None:
+            kwargs["update_checker"] = update
+        return PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            **kwargs)
+
+    def test_status_carries_activity_today(self):
+        snap = {"class": "bearded_dragon", "date": "2026-10-24",
+                "current_zone": "basking",
+                "basking_minutes": 42.0, "hide_minutes": 18.0,
+                "feed_minutes": 5.0, "elsewhere_minutes": 3.0,
+                "unknown_minutes": 0.0, "active_minutes": 25.0,
+                "rest_minutes": 65.0, "basking_visits": 2,
+                "first_seen": None, "last_seen": None}
+        state = self._figma_state(activity=lambda: [snap])
+        status = state.status()
+        self.assertEqual(status["activity_today"], [snap])
+        # No summary wired: an explicit empty list, never a
+        # missing key — the page renders an honest empty state.
+        self.assertEqual(self.state.status()["activity_today"], [])
+        # A broken summary must never break the status call.
+        broken = self._figma_state(
+            activity=lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+        self.assertEqual(broken.status()["activity_today"], [])
+
+    def test_index_page_has_figma_header_and_today(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        self.assertIn("Pet Life \u2014 Spike", text)
+        self.assertIn('id="versionpill"', text)
+        self.assertIn("Today at a glance", text)
+        self.assertIn('id="today"', text)
+
+    def test_hero_chips_come_from_real_detections(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        self.assertIn('id="herochips"', text)
+        # The chips are built in JS from the live detections /
+        # classes — Figma's 0.70 example must never appear as
+        # static page text.
+        self.assertNotIn("0.70 confidence", text)
+        self.assertIn("herochips", text)
+
+    def test_home_sections_use_figma_card_look(self):
+        code, body = self.fetch("/")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        # Home sections wear the same gradient card as the
+        # settings menus: 20px radius, gradient background.
+        self.assertIn(".panelbox { background: linear-gradient", text)
+        self.assertIn("border-radius: 20px", text)
+        self.assertIn(".tile { background: linear-gradient", text)
+
+
 class FakeSampler:
     """SysStats stand-in returning a fixed collect() dict."""
 
@@ -423,6 +508,13 @@ def form_values(fields, **overrides):
             values[field["key"]] = "info"
         elif kind == "password":
             values[field["key"]] = ""
+        elif field["key"] == "frigate_url":
+            # A plausible Frigate address (v1.9.5): the plain
+            # "x" every other str field gets is not a URL and
+            # the settings validation rightly refuses it.
+            values[field["key"]] = "http://ccab4aaf-frigate:5000"
+        elif field["key"] == "frigate_camera":
+            values[field["key"]] = "spikesroom"
         else:
             values[field["key"]] = "x"
     values.update(overrides)
@@ -559,7 +651,8 @@ class TestPanelSettingsForm(PanelStateCase):
     # from, so pinning it pins the rendered form.
     EXPECTED_GROUPS = [
         ("Camera & scanning",
-         ["camera_entity", "scan_interval", "analysis_width"]),
+         ["camera_entity", "scan_interval", "analysis_width",
+          "frigate_url", "frigate_camera"]),
         ("Detection",
          ["motion_threshold", "min_blob_area", "confidence_threshold",
           "moving_motion_threshold"]),
@@ -663,7 +756,7 @@ class TestPanelSettingsForm(PanelStateCase):
         groups, text = self._groups_from_page(body)
         self.assertEqual(groups, self.EXPECTED_GROUPS)
         flat = [key for _title, keys in groups for key in keys]
-        # The app has 34 options (amendment #3, v1.5.3: the
+        # The app has 36 options (amendment #3, v1.5.3: the
         # removed temperature_entity / humidity_entity exist
         # nowhere — no Environment sensors menu; v1.7.0 added
         # zones_json as the 34th). Since v1.5.4
@@ -684,9 +777,9 @@ class TestPanelSettingsForm(PanelStateCase):
         # to change from inside the panel — both still live in
         # the add-on options and survive every save. The menus
         # therefore group 27 keys.
-        self.assertEqual(len(OPTION_KINDS), 34)
-        self.assertEqual(len(flat), 27)
-        self.assertEqual(len(set(flat)), 27, "a key is rendered twice")
+        self.assertEqual(len(OPTION_KINDS), 36)
+        self.assertEqual(len(flat), 29)
+        self.assertEqual(len(set(flat)), 29, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
@@ -964,7 +1057,7 @@ class TestPanelModelPicker(PanelStateCase):
 class TestPanelEnvOptionsRemoved(PanelStateCase):
     """Amendment #3 (v1.5.3): temperature_entity / humidity_entity
     were removed from the build entirely. The panel's field list
-    is the app's 34 options with no sign of them, and a real panel
+    is the app's 36 options with no sign of them, and a real panel
     save through the real SelfConfigWriter writes exactly those
     34 keys — the removed ones are not written back."""
 
@@ -1007,7 +1100,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 34)
+        self.assertEqual(len(fields), 36)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -1032,7 +1125,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
         written = options_calls[0]["options"]
         # The change went through…
         self.assertEqual(written["scan_interval"], 25)
-        # …and the written set is exactly the app's 34 options.
+        # …and the written set is exactly the app's 36 options.
         self.assertEqual(set(written), set(OPTION_KINDS))
         self.assertNotIn("temperature_entity", written)
         self.assertNotIn("humidity_entity", written)
@@ -1731,7 +1824,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 34)
+        self.assertEqual(len(OPTION_KINDS), 36)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",

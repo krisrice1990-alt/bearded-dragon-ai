@@ -72,6 +72,18 @@ DEFAULTS = {
     # Masked in the add-on form (schema: password) and never
     # logged or exposed by the panel.
     "live_stream_url": "",
+    # Frigate snapshot fallback (v1.9.5, app/frigate.py): when
+    # the held-open stream AND the camera_proxy snapshot both
+    # fail, the worker fetches Frigate's latest.jpg for this
+    # camera — Frigate already holds a stream, so the frame
+    # costs the camera no new session. Both blank (the
+    # default) = the fallback is off. A camera name with a
+    # blank URL means the Home Assistant add-on default
+    # (http://ccab4aaf-frigate:5000, filled in by
+    # validate_config); a URL without a camera name is an
+    # error. The URL is a plain setting, never a secret.
+    "frigate_url": "",
+    "frigate_camera": "",
     "max_snapshots": 200,
     "retention_days_observations": 14,
     "retention_days_summaries": 365,
@@ -385,6 +397,39 @@ def validate_config(cfg: dict) -> dict:
     cfg["activity_enabled"] = bool(cfg["activity_enabled"])
     cfg["panel_enabled"] = bool(cfg["panel_enabled"])
     cfg["live_stream_url"] = str(cfg["live_stream_url"]).strip()
+
+    # Frigate snapshot fallback (v1.9.5): a camera name with a
+    # blank URL means the Home Assistant add-on default; a URL
+    # without a camera name cannot work and is an error; the URL
+    # must be plain http(s), and the camera name a plain Frigate
+    # camera name (no path characters, no whitespace).
+    frigate_url = str(cfg.get("frigate_url") or "").strip()
+    frigate_camera = str(cfg.get("frigate_camera") or "").strip()
+    if frigate_camera and not frigate_url:
+        from frigate import DEFAULT_BASE_URL
+        frigate_url = DEFAULT_BASE_URL
+    if frigate_url and not frigate_camera:
+        raise ConfigError(
+            "frigate_url is set but frigate_camera is empty — "
+            "the fallback needs the camera's name in Frigate"
+        )
+    if frigate_url and not (
+            frigate_url.startswith("http://")
+            or frigate_url.startswith("https://")):
+        raise ConfigError(
+            "frigate_url must start with http:// or https://, "
+            f"got {frigate_url!r}"
+        )
+    if frigate_camera and (
+            any(ch.isspace() for ch in frigate_camera)
+            or any(ch in frigate_camera for ch in "/?#@\\")
+            or ".." in frigate_camera):
+        raise ConfigError(
+            "frigate_camera must be a plain Frigate camera name "
+            f"(no slashes or spaces), got {frigate_camera!r}"
+        )
+    cfg["frigate_url"] = frigate_url
+    cfg["frigate_camera"] = frigate_camera
     if not 30 <= int(cfg["activity_gap_seconds"]) <= 3600:
         raise ConfigError(
             "activity_gap_seconds must be between 30 and 3600 seconds")

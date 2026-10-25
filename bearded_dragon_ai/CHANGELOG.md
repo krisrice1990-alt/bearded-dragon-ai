@@ -1,5 +1,62 @@
 # Changelog
 
+## 1.9.6 (2026-10-24)
+
+- Changed: the panel home wears the full Figma panel look.
+  Header now reads "Animal Detector / Pet Life — Spike"
+  with a version pill from the update check (shown only
+  when the check has actually reported a version); the
+  live-view hero carries chips built from the live
+  detection — label, current zone, confidence — never
+  example numbers; a new "Today at a glance" section
+  shows Basking / Hide / Active / Resting from the real
+  activity counters (the same snapshots the full report
+  uses), with an honest "tracking is off / no data yet"
+  line when there is nothing to show. Presence, Events,
+  Snapshots, System, Settings, Teach and Zones all wear
+  the same Figma gradient card with a 20px radius.
+  Same fields, same saves, same logic — only the look
+  changed, plus the activity counters now ride in
+  status() as activity_today.
+- Tests: new TestPanelFigmaLook (4 tests) written first,
+  failed as expected, then passed.
+
+## 1.9.5 (2026-10-24)
+
+- Fixed: the Tapo camera stopped answering snapshots because
+  it allows only 2 concurrent streams and every snapshot
+  opens another session — the Tapo app, Frigate, and the
+  add-on's own snapshot every 10 seconds were fighting
+  over the slots, and Home Assistant's camera_proxy
+  answered 500/502. Detection now takes its frames from
+  Frigate FIRST when frigate_camera is set — Frigate
+  already holds a stream open, so its latest.jpg costs
+  the camera no new session at all. When Frigate is not
+  set, or it fails, detection reads from ONE held-open
+  MJPEG stream (HaCameraStream, already in the app for
+  the live view — detection holds one permanent reference
+  and panel viewers share it, never a second connection),
+  and only then a camera_proxy snapshot.
+- Added: two new settings in "Camera & scanning":
+  frigate_url (blank = the Home Assistant add-on address
+  http://ccab4aaf-frigate:5000) and frigate_camera (the
+  camera's name in Frigate; blank = Frigate not used).
+  A URL without a camera name is refused, as are URLs
+  that are not http(s) and camera names with slashes,
+  spaces, or "..".
+- Added: while the camera keeps failing, the scan cycle
+  backs off — 10s, then 20s, 30s, up to 60s — instead of
+  hammering a camera that is refusing connections. A good
+  frame resets it. The panel and the full report show
+  which source the last good frame came from: stream,
+  snapshot, or Frigate, and which camera entity it came
+  from. Snapshot failover also tries the other cameras
+  Home Assistant knows about before giving up.
+- Tests: 422 tests OK (skipped=4), config check ALL PASS
+  (version 1.9.5, options==schema 36, every option in
+  DEFAULTS, validate_config passes and rejects bad Frigate
+  values).
+
 ## 1.9.4 (2026-10-24)
 
 - Changed: the settings menus wear the Figma panel look.

@@ -1,10 +1,21 @@
 """Animal Detector add-on worker — headless, outbound-only.
 
 Loop (every ``scan_interval`` seconds):
-  1. Pull one JPEG frame for the configured camera via Home Assistant's
-     authenticated camera_proxy (Supervisor token; detection never uses
-     camera credentials directly — the only credential the add-on may
-     hold is the optional view-only live-stream URL, app/liveview.py).
+  1. Get one JPEG frame, cheapest source that answers
+     (Worker._fetch_frame, v1.9.5): first Frigate's
+     latest.jpg when frigate_camera is set — Frigate
+     already holds a stream open, so its frame costs the
+     camera no new session; then the held-open MJPEG
+     stream for the configured camera (app/hastream.py,
+     one upstream connection shared with the panel's live
+     view — the Tapo C200 allows only 2 concurrent streams
+     and every snapshot opens another session, so a new
+     snapshot every 10s is what 500s once the slots are
+     taken); then a camera_proxy snapshot (the configured
+     entity first, then the other cameras Home Assistant
+     knows). While the camera keeps failing, the cycle backs
+     off (10s -> 20s -> 30s ... capped at 60s) instead of
+     hammering a camera that is refusing connections.
   2. Run the FULL frame through the detector (user's ONNX model, or the
      motion fallback). No motion gate: a motionless animal still counts.
   3. Publish presence per class via MQTT discovery (binary_sensor +
@@ -54,6 +65,7 @@ from activity import ActivityTracker  # noqa: E402
 from camera_resolve import CameraResolveError, resolve_camera_entity  # noqa: E402
 from config import ConfigError, load_config  # noqa: E402
 from detector import make_detector  # noqa: E402
+from frigate import fetch_latest_jpeg  # noqa: E402
 from ha_api import HAError, HomeAssistantAPI  # noqa: E402
 from hastream import HaCameraStream  # noqa: E402
 from liveview import LiveView  # noqa: E402
@@ -180,7 +192,7 @@ class Worker:
     """One poll cycle, factored for testability (run_once)."""
 
     def __init__(self, config: dict, ha, detector, publisher, collector,
-                 tracker=None, panel=None):
+                 tracker=None, panel=None, stream=None):
         self.config = config
         self.ha = ha
         self.detector = detector
@@ -188,6 +200,40 @@ class Worker:
         self.collector = collector
         self.tracker = tracker
         self.panel = panel
+        # Frame sources (v1.9.5): the held-open MJPEG stream
+        # (app/hastream.py, shared with the panel's live view —
+        # one upstream connection, never two) when main() hands
+        # one in, else None and detection starts on snapshots.
+        # _stream_held tracks the worker's one permanent acquire:
+        # acquire once, release once when the stream dies, so the
+        # viewer count never leaks across reconnects.
+        self.stream = stream
+        self._stream_held = False
+        # Frigate frame source (v1.9.5): the FIRST source when
+        # a camera name is configured — Frigate already holds
+        # a stream open, so its frame costs the camera no new
+        # session. A blank URL was already defaulted to the
+        # Home Assistant add-on address by validate_config.
+        self._frigate_url = str(config.get("frigate_url") or "").strip()
+        self._frigate_camera = str(
+            config.get("frigate_camera") or "").strip()
+        # Snapshot failover order (v1.9.5): the configured entity
+        # first, then the other cameras Home Assistant knows
+        # about, so a snapshot can still land from the second
+        # stream when the first entity's proxy is refusing.
+        # Best-effort: a list call that fails leaves just the
+        # configured entity, exactly as before.
+        self._snapshot_entities = [config["camera_entity"]]
+        list_cameras = getattr(ha, "list_camera_entities", None)
+        if callable(list_cameras):
+            try:
+                cameras = list_cameras()
+            except Exception:
+                cameras = []
+            for camera in cameras or []:
+                if camera != config["camera_entity"] \
+                        and camera not in self._snapshot_entities:
+                    self._snapshot_entities.append(camera)
         self._panel_conf: dict = {}
         self._activity_published: dict[str, tuple] = {}
         self.threshold = float(config.get("confidence_threshold", 0.45))
@@ -234,6 +280,74 @@ class Worker:
         )
         self.max_snapshots = int(config.get("max_snapshots", 200))
 
+    def _fetch_frame(self):
+        """One frame from the cheapest source that answers.
+
+        1. Frigate's latest.jpg when frigate_camera is set —
+           Frigate already holds a stream open, so its frame
+           costs the camera no new session; that is why it
+           goes first. (A stale Frigate frame is caught the
+           same way as any frozen picture: the worker's
+           no-change staleness check.)
+        2. The held-open MJPEG stream (one camera session,
+           held, shared with the panel's live view) when it
+           has a fresh frame. The worker holds one permanent
+           acquire; when the stream dies it lets go, so the
+           next cycle re-acquires after the stream's cooldown
+           instead of leaking viewer counts.
+        3. A camera_proxy snapshot — the configured entity
+           first, then the other cameras Home Assistant knows.
+        Raises HAError when nothing answers.
+        Returns (jpeg_bytes, source, entity_id) with source one
+        of "frigate", "stream", "snapshot".
+        """
+        last_exc = None
+        if self._frigate_camera:
+            try:
+                return (
+                    fetch_latest_jpeg(
+                        self._frigate_url, self._frigate_camera),
+                    "frigate", self.entity)
+            except Exception as exc:
+                last_exc = exc
+        if self.stream is not None:
+            if not self._stream_held:
+                try:
+                    self._stream_held = bool(self.stream.acquire())
+                except Exception:
+                    self._stream_held = False
+            if self._stream_held:
+                if self.stream.failed():
+                    try:
+                        self.stream.release()
+                    except Exception:
+                        pass
+                    self._stream_held = False
+                elif self.stream.ok():
+                    jpeg, _seq = self.stream.latest()
+                    if jpeg:
+                        return jpeg, "stream", self.entity
+        for entity in self._snapshot_entities:
+            try:
+                return self.ha.fetch_snapshot(entity), "snapshot", entity
+            except HAError as exc:
+                last_exc = exc
+        raise HAError(
+            str(last_exc) if last_exc else "no frame source available")
+
+    def cycle_interval(self) -> float:
+        """Seconds to wait between scan cycles.
+
+        The base scan_interval while the camera answers; while
+        it keeps failing, the wait grows by 10s per 3
+        consecutive failures, capped at 60s, so a camera that
+        is refusing connections is not hammered every 10
+        seconds. A good frame resets it (via _consec_failures).
+        """
+        base = int(self.config.get("scan_interval", 10))
+        step = self._consec_failures // 3
+        return float(min(60, base + 10 * step))
+
     def run_once(self) -> dict:
         """One frame -> detect -> publish cycle. Returns a summary dict."""
         summary = {
@@ -243,7 +357,7 @@ class Worker:
             "snapshot_saved": None,
         }
         try:
-            jpeg = self.ha.fetch_snapshot(self.entity)
+            jpeg, frame_source, frame_entity = self._fetch_frame()
         except HAError as exc:
             # Camera down ≠ animal absent: publish nothing this cycle.
             log.warning("camera fetch failed: %s", exc)
@@ -401,6 +515,8 @@ class Worker:
                 stale=self._stale,
                 failures_today=self._failures_today,
                 camera_error=None,
+                frame_source=frame_source,
+                frame_entity=frame_entity,
                 candidate=candidate,
                 detections=panel_detections)
         return summary
@@ -615,10 +731,14 @@ class Worker:
             except Exception:  # keep the worker alive across surprises
                 log.exception("poll cycle failed")
             elapsed = time.time() - started
-            time.sleep(max(1.0, interval - elapsed))
+            # Back off while the camera keeps failing (v1.9.5):
+            # the wait grows with consecutive failures instead
+            # of hammering a refusing camera every 10 seconds.
+            wait = max(1.0, self.cycle_interval() - elapsed)
+            time.sleep(wait)
 
 
-def make_live_source(config: dict, ha):
+def make_live_source(config: dict, ha, shared_stream=None):
     """The panel's live-view source (v1.8.0).
 
     Precedence: a configured ``live_stream_url`` (the optional
@@ -627,12 +747,20 @@ def make_live_source(config: dict, ha):
     With no URL set — the default — the source is the camera the
     app already watches, streamed through Home Assistant
     (app/hastream.py): viewer-gated, so nothing is started here;
-    the panel starts it when a viewer arrives. Detection never
-    uses either source.
+    the panel starts it when a viewer arrives. Detection reads
+    its frames from that same shared stream when no RTSP
+    override is set (v1.9.5) — one upstream connection for
+    both, never two.
+    v1.9.5: when main() already built the shared detection
+    stream for the same camera, that one instance is reused —
+    detection and the panel share ONE upstream connection,
+    never two (the Tapo C200 allows only 2 concurrent streams).
     """
     live_url = str(config.get("live_stream_url", "")).strip()
     if live_url:
         return LiveView(live_url)
+    if shared_stream is not None:
+        return shared_stream
     return HaCameraStream(
         str(config.get("camera_entity", "")), ha.open_camera_stream)
 
@@ -801,8 +929,26 @@ def main() -> int:
                 uncertainty_low=float(
                     config.get("uncertainty_low", 0.20)),
             )
+        # One shared MJPEG stream (v1.9.5): detection reads its
+        # frames from it and the panel's live view shares it —
+        # one upstream connection, never two. Only when no RTSP
+        # override is set; with one, detection falls back to
+        # snapshots and the panel keeps its own RTSP source.
+        # Best-effort: a stream that cannot even be constructed
+        # (no opener on this host) leaves detection on
+        # snapshots instead of failing startup.
+        shared_stream = None
+        if not str(config.get("live_stream_url", "")).strip():
+            try:
+                shared_stream = HaCameraStream(
+                    config["camera_entity"], ha.open_camera_stream)
+            except Exception:
+                log.warning(
+                    "shared camera stream unavailable; detection "
+                    "will use snapshots", exc_info=True)
+                shared_stream = None
         worker = Worker(config, ha, detector, publisher, collector,
-                        tracker=tracker, panel=panel)
+                        tracker=tracker, panel=panel, stream=shared_stream)
         panel_server = None
         if panel is not None:
             panel_server = PanelServer(
@@ -823,7 +969,7 @@ def main() -> int:
             # viewer-gated, so it is attached but NOT started here
             # (the panel starts it when a viewer arrives). The
             # optional RTSP override keeps its always-on behaviour.
-            live_view = make_live_source(config, ha)
+            live_view = make_live_source(config, ha, shared_stream)
             panel.attach_live(live_view)
             if isinstance(live_view, LiveView):
                 live_view.start()
@@ -836,6 +982,10 @@ def main() -> int:
         finally:
             if live_view is not None:
                 live_view.stop()
+            elif shared_stream is not None:
+                # No panel, so no live view owns the stream:
+                # detection held it alone.
+                shared_stream.stop()
             if panel_server is not None:
                 panel_server.stop()
             publisher.disconnect()

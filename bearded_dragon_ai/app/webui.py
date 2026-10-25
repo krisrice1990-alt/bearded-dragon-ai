@@ -475,6 +475,17 @@ _PAGE_HTML = r"""
            gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
   h1 { font-size: 24px; margin: 0; letter-spacing: .2px; }
   h1 .accent { color: var(--mint); }
+  .subtitle { color: var(--dim); font-size: 13px; margin-top: 2px; }
+  .headpills { display: flex; gap: 8px; align-items: center; }
+  .verpill { display: inline-flex; align-items: center; padding: 5px 12px;
+        border-radius: 999px; font-size: 12.5px; font-weight: 600;
+        background: #1a2820; color: var(--ink); border: 1px solid var(--line); }
+  .herochips { position: absolute; right: 12px; bottom: 12px; display: flex;
+        gap: 8px; flex-wrap: wrap; justify-content: flex-end;
+        max-width: 70%; pointer-events: none; }
+  .herochips .hchip { padding: 6px 12px; border-radius: 999px; font-size: 12.5px;
+        font-weight: 600; background: rgba(10,16,12,.72); color: var(--ink);
+        backdrop-filter: blur(6px); }
   h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1.6px;
        color: var(--dim); margin: 24px 0 10px; }
   .badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px;
@@ -506,7 +517,7 @@ _PAGE_HTML = r"""
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
            gap: 12px; }
   .card { background: linear-gradient(165deg, #182720, var(--card));
-          border: 1px solid var(--line); border-radius: 18px; padding: 16px;
+          border: 1px solid var(--line); border-radius: 20px; padding: 16px;
           box-shadow: 0 10px 24px rgba(0,0,0,.35); }
   .card .name { font-size: 13px; color: var(--dim); text-transform: capitalize; }
   .card .verdict { font-size: 21px; font-weight: 700; margin: 3px 0 8px; }
@@ -515,8 +526,9 @@ _PAGE_HTML = r"""
   .bar i { display: block; height: 100%; border-radius: 99px;
            background: linear-gradient(90deg, #2f9e68, var(--mint)); }
   .card .meta { font-size: 12.5px; color: var(--dim); margin-top: 8px; }
-  .panelbox { background: var(--card); border: 1px solid var(--line);
-              border-radius: 18px; padding: 8px 16px;
+  .panelbox { background: linear-gradient(165deg, #182720, var(--card));
+              border: 1px solid var(--line);
+              border-radius: 20px; padding: 8px 16px;
               box-shadow: 0 10px 24px rgba(0,0,0,.3); }
   .event { display: flex; align-items: center; gap: 12px; padding: 10px 0;
            border-bottom: 1px solid #1d2a21; }
@@ -535,7 +547,8 @@ _PAGE_HTML = r"""
   .snap .cap { font-size: 11.5px; color: var(--dim); margin-top: 5px; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
            gap: 12px; }
-  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+  .tile { background: linear-gradient(165deg, #182720, var(--card));
+          border: 1px solid var(--line); border-radius: 20px;
           padding: 13px 15px; }
   .tile .k { font-size: 12px; color: var(--dim); }
   .tile .v { font-size: 24px; font-weight: 700; margin-top: 3px; color: var(--mint); }
@@ -707,8 +720,9 @@ _PAGE_HTML = r"""
 <div class="wrap">
   <div class="updatebanner" id="updatebanner"></div>
   <header>
-    <h1>Animal <span class="accent">Detector</span></h1>
-    <span id="camstate" class="badge"><span class="dot"></span>…</span>
+    <div><h1>Animal <span class="accent">Detector</span></h1>
+    <div class="subtitle">Pet Life — Spike</div></div>
+    <div class="headpills"><span id="versionpill" class="verpill" hidden></span><span id="camstate" class="badge"><span class="dot"></span>…</span></div>
   </header>
   <div class="artbanner"><img src="art/hero.jpg" alt="Spike, the bearded dragon"></div>
   <div class="hero" id="hero">
@@ -717,8 +731,12 @@ _PAGE_HTML = r"""
     <span class="chip right" id="chipmode">Latest frame</span>
     <div class="detoverlay" id="herooverlay"></div>
     <div class="detcaption" id="herocaption" hidden></div>
+    <div class="herochips" id="herochips"></div>
   </div>
   <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
+
+  <h2>Today at a glance</h2>
+  <div class="tiles" id="today"><span class="sub">…</span></div>
 
   <h2>Presence</h2>
   <div class="cards" id="cards"></div>
@@ -878,6 +896,65 @@ function paintDetections(overlay, caption, s, stream){
 function renderHeroDetections(s){
   paintDetections($("herooverlay"), $("herocaption"), s, !!s.live);
 }
+// Hero chips (v1.9.6, Figma): built ONLY from the live
+// status — the top detection's label and confidence, and
+// the animal's current zone from today's activity. No
+// detection, no chips; nothing here is ever an example.
+function renderHeroChips(s){
+  const box = $("herochips");
+  if (!box) return;
+  const dets = Array.isArray(s.detections) ? s.detections : [];
+  const top = dets.length ? dets[0]
+    : (s.live_candidate && s.live_candidate.uncertain
+      ? s.live_candidate : null);
+  if (!top || top.confidence === null || top.confidence === undefined){
+    box.innerHTML = ""; return;
+  }
+  const label = String(top.label || top.name || "candidate")
+    .replace(/_/g, " ");
+  const chips = [esc(label),
+    Math.round(top.confidence * 100) + "% confidence"];
+  const act = Array.isArray(s.activity_today) && s.activity_today.length
+    ? s.activity_today[0] : null;
+  const zone = act && act.current_zone;
+  if (zone && zone !== "unknown")
+    chips.splice(1, 0, esc(String(zone).replace(/_/g, " ")) + " zone");
+  box.innerHTML = chips.map(c =>
+    '<span class="hchip">' + c + '</span>').join("");
+}
+function fmtDur(mins){
+  if (mins === null || mins === undefined || isNaN(mins)) return "—";
+  const m = Math.round(mins);
+  if (m < 60) return m + " min";
+  return Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0") + " min";
+}
+// Today at a glance (v1.9.6, Figma): Basking / Hide /
+// Active / Resting from status().activity_today — the
+// same ActivityTracker snapshots the full report uses.
+// Tracking off or no data yet: an honest line, never
+// Figma's example numbers.
+function renderToday(s){
+  const box = $("today");
+  if (!box) return;
+  const act = Array.isArray(s.activity_today) && s.activity_today.length
+    ? s.activity_today[0] : null;
+  if (!act){
+    const off = s.settings && s.settings.activity_enabled === false;
+    box.innerHTML = '<span class="sub">' +
+      (off ? "Activity tracking is off."
+           : "No activity data yet today.") + '</span>';
+    return;
+  }
+  const tiles = [
+    ["Basking", fmtDur(act.basking_minutes), ""],
+    ["Hide", fmtDur(act.hide_minutes), ""],
+    ["Active", fmtDur(act.active_minutes), ""],
+    ["Resting", fmtDur(act.rest_minutes), ""],
+  ];
+  box.innerHTML = tiles.map(t =>
+    '<div class="tile"><div class="k">' + esc(t[0]) + '</div>' +
+    '<div class="v ' + t[2] + '">' + esc(t[1]) + '</div></div>').join("");
+}
 function render(s){
   // Pick up the current form token first (v1.5.5): if the app
   // restarted since this page loaded, this is a new boot's
@@ -899,6 +976,15 @@ function render(s){
   else if (s.stale){ cam.innerHTML = '<span class="dot"></span>Frozen frame'; cam.className = "badge warn"; }
   else { cam.innerHTML = '<span class="dot"></span>Camera OK'; cam.className = "badge"; }
   cam.title = s.camera_error || "";
+  // Version pill (v1.9.6, Figma header): the running
+  // add-on's version from the update check, when the
+  // check has actually reported one — never guessed.
+  const vp = $("versionpill");
+  if (vp){
+    const cur = s.update && s.update.current;
+    if (cur){ vp.hidden = false; vp.textContent = "v" + cur; }
+    else vp.hidden = true;
+  }
   $("modetext").textContent = (s.mode === "model" ? "AI model" : "Motion only") +
     " · " + s.camera_entity;
   $("frameat").textContent = s.live
@@ -909,6 +995,8 @@ function render(s){
       : (s.frame_at ? "Frame " + ageText(s.frame_at) + " · " + new Date(s.frame_at).toLocaleTimeString() : "");
   setHero(s);
   renderHeroDetections(s);
+  renderHeroChips(s);
+  renderToday(s);
   $("cards").innerHTML = s.classes.map(c =>
     '<div class="card"><div class="name">' + esc(c.name.replace(/_/g, " ")) + '</div>' +
     '<div class="verdict ' + (c.present ? "present" : "absent") + '">' +
@@ -1005,7 +1093,7 @@ async function copyReport(){
   }
 }
 const SETTINGS_GROUPS = [
-  {title: "Camera & scanning", keys: ["camera_entity", "scan_interval", "analysis_width"]},
+  {title: "Camera & scanning", keys: ["camera_entity", "scan_interval", "analysis_width", "frigate_url", "frigate_camera"]},
   {title: "Detection", keys: ["motion_threshold", "min_blob_area", "confidence_threshold", "moving_motion_threshold"]},
   {title: "Zones & behaviour", keys: ["basking_settle_seconds", "hide_timeout_minutes", "activity_enabled", "activity_gap_seconds"]},
   {title: "AI model", keys: ["model_sha256", "labelmap_path"]},
@@ -1074,7 +1162,12 @@ function fieldHtmlFor(f, st){
   } else {
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
       '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
-      esc(v === null || v === undefined ? "" : v) + '"></div>';
+      esc(v === null || v === undefined ? "" : v) + '">' +
+      (k === "frigate_url"
+        ? '<div class="hint">Optional &mdash; Frigate&rsquo;s address, only when Frigate should be the first frame source. Leave blank to use the Home Assistant add-on address.</div>'
+        : k === "frigate_camera"
+        ? '<div class="hint">Optional &mdash; the camera&rsquo;s name in Frigate. Set it and Frigate becomes the first frame source; blank means Frigate is not used.</div>'
+        : "") + '</div>';
   }
 }
 // "What to look for" chooser (v1.5.3; in the bottom "Teach the
@@ -2369,6 +2462,13 @@ class PanelState:
         # and the full report so the panel says WHY the camera
         # is down, not just that it is. None while fetching.
         self._camera_error: str | None = None
+        # Frame source (v1.9.5): where the last good frame came
+        # from — "stream", "snapshot" or "frigate" — and which
+        # camera entity it came from. Shown in status() and the
+        # full report so the owner can see which workaround is
+        # carrying the picture. None until the first good frame.
+        self._frame_source: str | None = None
+        self._frame_entity: str | None = None
         self._stale = False
         self._failures_today = 0
         self._meta: dict = {}
@@ -2626,6 +2726,12 @@ class PanelState:
     _CAMERA_ERROR_UNSET = object()
     # Same sentinel discipline for update(detections=...).
     _DETECTIONS_UNSET = object()
+    # Same sentinel discipline for update(frame_source=...) /
+    # update(frame_entity=...): "not passed" (a failed cycle)
+    # must not clear the source the last good frame came from,
+    # while an explicit value (a good frame) must set it.
+    _FRAME_SOURCE_UNSET = object()
+    _FRAME_ENTITY_UNSET = object()
 
     @staticmethod
     def _norm_detection(item) -> dict:
@@ -2640,7 +2746,9 @@ class PanelState:
                stale=None, failures_today=None,
                camera_error=_CAMERA_ERROR_UNSET,
                candidate=_CANDIDATE_UNSET,
-               detections=_DETECTIONS_UNSET) -> None:
+               detections=_DETECTIONS_UNSET,
+               frame_source=_FRAME_SOURCE_UNSET,
+               frame_entity=_FRAME_ENTITY_UNSET) -> None:
         with self._lock:
             if frame is not None:
                 self._frame = frame
@@ -2659,6 +2767,10 @@ class PanelState:
                 self._failures_today = int(failures_today)
             if camera_error is not PanelState._CAMERA_ERROR_UNSET:
                 self._camera_error = camera_error
+            if frame_source is not PanelState._FRAME_SOURCE_UNSET:
+                self._frame_source = frame_source
+            if frame_entity is not PanelState._FRAME_ENTITY_UNSET:
+                self._frame_entity = frame_entity
             det_passed = detections is not PanelState._DETECTIONS_UNSET
             cand_passed = candidate is not PanelState._CANDIDATE_UNSET
             if det_passed:
@@ -2752,6 +2864,8 @@ class PanelState:
                 "mode": self.mode,
                 "camera_ok": self._camera_ok,
                 "camera_error": self._camera_error,
+                "frame_source": self._frame_source,
+                "frame_entity": self._frame_entity,
                 "stale": self._stale,
                 "failures_today": self._failures_today,
                 "frame_at": self._frame_at,
@@ -2774,6 +2888,18 @@ class PanelState:
         lessons, lessons_total = self.lessons_status()
         base["lessons"] = lessons
         base["lessons_total"] = lessons_total
+        # Today at a glance (v1.9.6): the same activity
+        # snapshots the full report uses, so the panel home
+        # shows real counters, never example numbers. A
+        # broken callable means an empty list, never a
+        # broken status call.
+        try:
+            summaries = self._activity_summary() \
+                if self._activity_summary is not None else []
+        except Exception:
+            summaries = []
+        base["activity_today"] = summaries \
+            if isinstance(summaries, list) else []
         # Form token (v1.5.5 hotfix): status carries the CURRENT
         # token on the same Ingress-authenticated channel the
         # page itself arrives on, so a page left open across an
@@ -2963,6 +3089,9 @@ class PanelState:
         line("Camera failures today: " + str(st.get("failures_today")))
         if st.get("camera_error"):
             line("Camera last error: " + str(st.get("camera_error")))
+        _fs = st.get("frame_source")
+        _fe = st.get("frame_entity")
+        line("Frame source: " + (f"{_fs} ({_fe})" if _fs else "none yet"))
 
         section("Presence")
         tracked = st.get("classes") or []
