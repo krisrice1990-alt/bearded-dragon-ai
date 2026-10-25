@@ -1,0 +1,888 @@
+# Changelog
+
+## 1.10.3 (2026-10-25)
+
+- Tapo session fix: the add-on was adding to the camera's
+  own stream exhaustion. Two faults found by research and
+  removed: (1) it took camera_proxy snapshots while the
+  held-open stream session was still alive (a stale stream
+  kept its hold and snapshots opened a second session on
+  the same sub-stream — the Tapo integration author says to
+  run snapshots when NOT looking at the stream); now a
+  stale-but-held stream takes no snapshot at all, the cycle
+  counts as a failure, the hold is kept so the stream can
+  recover, and the stall detector still marks it failed
+  soon enough for snapshots to take over. (2) on a 5xx the
+  camera is saturated, so snapshots now try ONLY the
+  configured entity — the other cameras are tried only
+  when the configured one is missing (404); and the v1.9.3
+  one-retry-on-5xx in fetch_snapshot is gone, because a
+  retry only opens another doomed session into a full
+  camera — the cycle backoff spaces the next attempt
+  instead. Honest caveat: this removes the add-on's own
+  excess load, but it cannot free slots the Tapo app or
+  Home Assistant dashboard camera cards hold — those still
+  count against the camera's 2-stream limit.
+
+## 1.10.2 (2026-10-25)
+
+- Camera source option (new setting `camera_source` in
+  Camera & scanning, 41 options): "frigate" (default —
+  Frigate only, exactly as before) or "frigate_or_ha"
+  (Frigate first, Home Assistant camera as fallback). In
+  the fallback mode a Frigate failure falls through to the
+  old chain — one held-open Home Assistant MJPEG stream,
+  then camera_proxy snapshots (configured entity first,
+  then the other cameras Home Assistant knows about) —
+  with the same backoff while failing instead of hammering
+  a refusing camera, and the stream hold is released the
+  moment Frigate answers again, freeing the Tapo stream
+  slot. The panel, full report, learning report and
+  diagnostics all say which mode is active and which path
+  each frame actually came from — a frame the Home
+  Assistant camera delivered is never dressed up as a
+  Frigate one. Diagnostics treat a missing or unreachable
+  Frigate as a warning in fallback mode (detection keeps
+  running on the Home Assistant camera), still a failure
+  in Frigate-only mode.
+- Honest caveat: the Home Assistant path was flaky before
+  and still can be — the Tapo camera only allows a few
+  streams at once, so camera_proxy snapshots fail with
+  500s while other apps are watching it. That limit is in
+  the camera, not the add-on, and the fallback does not
+  remove it.
+
+## 1.10.1 (2026-10-25)
+
+- UI redesign (presentation only, approved Stage 2 design):
+  the panel now uses Home Assistant theme variables (page /
+  card background, primary / secondary text, dividers, HA
+  blue as the main accent) with light/dark following
+  prefers-color-scheme, instead of the hard-coded dark
+  palette, gradients and heavy shadows; flat cards, 12px
+  corners, 1px divider borders, 15px semibold section
+  titles, 14px base type, nothing below 12px. Same single
+  page, same content, two moves: Settings to the bottom
+  (after Zones) and Diagnostics / Behaviour history /
+  Feeding after System; a slim jump row (Live, Presence,
+  Teach, Zones, Settings) under the header; Frigate status
+  is a proper status row (dot + words + last frame time +
+  Retry button) under the live view; the art banner is a
+  small rounded header image (72px) so the live view is
+  what you see first; primary actions in HA blue, Teach Yes
+  green, No amber-outline, Download / Copy report outlined;
+  mobile is one column with tiles and snapshots 2 across,
+  Teach rows stacked, zone controls wrapping at 44px
+  minimum touch height, Settings Save full width. Detection
+  boxes stay mint solid / amber dashed, and status keeps
+  words, not just colour. Also fixed the 1.10.0 nesting
+  slip: Diagnostics / Behaviour history / Feeding were
+  nested inside the Learning progress card — each section
+  is its own card now. Also fixed a pre-existing v1.10.0
+  bug the redesign verification caught: the Diagnostics /
+  Behaviour history / Feeding script functions were written
+  with $(\"id\") — a backslash-quote outside any string —
+  which is a JS syntax error that kills the whole panel
+  script in a browser (no tick, no rendering, no settings
+  form). The calls now use plain $(\"id\"), like every other
+  $() call in the script; the panel script parses cleanly
+  and a regression test pins it. Also fixed the empty
+  version pill: .verpill's display:inline-flex overrode
+  its hidden attribute, so it showed as an empty pill
+  outline whenever the update check had not reported a
+  version yet — .verpill[hidden] now hides it. No backend,
+  API, Frigate, detection, entity, setting or default
+  changed.
+- Tests: panel tests updated to the new markup (HA card
+  look, section order, jump row, Frigate row, mobile
+  rules); full suite green, config check ALL PASS
+  (version 1.10.1, options==schema 40).
+
+## 1.10.0 (2026-10-25)
+
+- Rebased onto Frigate-only 1.9.10 (was built on 1.9.9): Frigate
+  remains the ONLY detection source — no snapshot/stream
+  fallbacks were reintroduced. The v1.10.0 features were
+  ported onto the 1.9.10 base: SpikeTracker cross-frame
+  tracking (centroid + IoU, 30s grace), hourly behaviour
+  buckets + timeline + 7-day trend, possible-feeding events
+  (confidence capped 0.90, "possible" wording) with
+  confirm/correct + manual feeding log, quiet hours, 1-hour
+  alert dedup, inference reuse on byte-identical frames
+  (real ONNX/NCNN detectors only), and Run-all-checks
+  diagnostics + Test Frigate connection + downloadable
+  diagnostics report. Frame-source history now tracks
+  Frigate connection states, not source switches. Also
+  fixed seven 1.9.10 bugs the rebase exposed: Worker called
+  a missing _update_frigate_status() (every good Frigate
+  fetch crashed); _camera_labels the attribute shadowed the
+  method of the same name (auto-detect matching crashed);
+  frigate.py used _FRESH_SECONDS without defining it
+  (FrigateLive.ok() crashed); the panel had no
+  set_frigate_rediscover() for main() to call at startup;
+  the panel had no rediscover_frigate() and no POST
+  /frigate/rediscover route (only retry_frigate() /
+  /frigate/retry), so the retry button and its tests had
+  nothing to call; the panel stored machine-value Frigate
+  statuses while the worker sends plain words, so its
+  status lines always read "Discovering Frigate"; and the
+  worker never passed frigate_selection to the panel, so a
+  multiple-cameras pick was never shown.
+- Safety unchanged: notify-only (ha_api.py), no heater/light/
+  UVB/thermostat/plug code, observations are never presented
+  as a veterinary diagnosis.
+- Tests: 542 tests OK (skipped=4), config check ALL PASS
+  (version 1.10.0, options==schema 40, every option in
+  DEFAULTS, validate_config passes and rejects bad values).
+
+## 1.9.10 (2026-10-24)
+
+- Changed: Frigate-only detection — Frigate is now the ONLY
+  source of frames for AI detection. The Home Assistant
+  snapshot and held-open MJPEG stream fallbacks are gone from
+  the detection path entirely: when Frigate cannot serve a
+  valid frame, the cycle counts as a camera failure, presence
+  is not published from a missing frame, and detection waits
+  and retries with bounded exponential backoff (10s, doubling
+  every 3 consecutive failures to 20s, 40s, capped at 60s,
+  reset on the next good frame) instead of
+  silently switching to another camera. This replaces the
+  1.9.9 behaviour, which fell back to the Home Assistant
+  stream when Frigate was not found — so the panel just
+  stayed on that stream and never said Frigate was missing.
+- Added: camera matching in auto-detect — with several
+  Frigate cameras, the add-on now matches the Frigate names
+  against the enclosure camera's Home Assistant entity id
+  and friendly name (exact match first, then a unique
+  contains-match) and adopts exactly one credible match;
+  several matches are still never guessed. A Frigate with
+  no cameras is "Camera not found", not a fallback.
+- Added: Frigate connection status, visible on the panel
+  home as "Camera source: Frigate only — <status>", in the
+  full and learning reports, and in status(): Discovering
+  Frigate, Connecting to Frigate, Connected — receiving
+  frames, Frigate unavailable — retrying, Camera not found,
+  Multiple possible cameras — selection required, Invalid
+  frame received, Authentication or permission error — plus
+  the selected camera, last frame time, consecutive failed
+  frames, and last error. The panel live view stays a
+  separate picture (labelled "Live through Frigate" or
+  "Live through Home Assistant") and never feeds detection.
+- Added: a "Retry Frigate discovery" button on the panel
+  home (POST /frigate/rediscover, token-guarded like the
+  model download) that re-runs discovery now instead of
+  waiting for the next automatic retry, and says what it
+  found. Frigate errors are classified (unavailable /
+  invalid frame / auth / not found) so the status names the
+  problem, and identical repeated fetch failures log once
+  per error instead of every scan.
+- Tests: 503 tests OK (skipped=4), config check ALL PASS
+  (version 1.9.10, options==schema 36, every option in
+  DEFAULTS, validate_config passes).
+
+## 1.9.9 (2026-10-24)
+
+- Added: Frigate auto-detect — the add-on now finds Frigate
+  itself instead of needing the camera's name typed in. At
+  startup (and again, at most every 30 minutes, while nothing
+  is adopted — so a Frigate installed later is picked up
+  without a restart) it asks Frigate's /api/config on the
+  known Frigate add-on addresses in order — standard, old-CPU
+  (the variant the owner's host needs, no AVX), full-access,
+  beta, full-access beta — and adopts the camera automatically
+  when Frigate has exactly one. Several cameras: the list is
+  recorded in the panel and the full report, and no camera is
+  guessed — set frigate_camera to pick one. No Frigate
+  answering: nothing changes, detection carries on through
+  the held-open stream and snapshots exactly as before. An
+  explicitly configured frigate_camera always wins and is
+  never probed. A frigate_url with no camera is now valid
+  (it is probed first); blank + blank probes the candidates.
+- Changed: when Frigate is adopted, the panel live view comes
+  from Frigate's latest.jpg (FrigateLive, polling about every
+  2 seconds, viewer-gated like the Home Assistant stream)
+  instead of the Home Assistant stream that keeps going in
+  and out as the Tapo C200's stream slots are taken — so the
+  video stops dropping. A camera adopted mid-run swaps the
+  live view in safely (a viewer already streaming keeps the
+  source it acquired; the RTSP override, when set, still
+  wins). Adoption also frees the worker's held stream acquire,
+  so a Tapo stream slot is given back. The panel and the full
+  report say plainly what auto-detect found: the adopted
+  camera, the several cameras needing a pick (names listed),
+  or that no Frigate answered.
+- Tests: 469 tests OK (skipped=4), config check ALL PASS
+  (version 1.9.9, options==schema 36, every option in
+  DEFAULTS, validate_config passes).
+
+## 1.9.8 (2026-10-24)
+
+- Fixed: the "Download learning report" button in the
+  Learning progress section overlapped the readout text on
+  a phone — the button is an <a> styled with .savebtn, and
+  an anchor is display:inline, so its padding painted over
+  the lines above it instead of pushing them apart (it
+  covered "frames waiting for your answer: 14"). The
+  button is now inline-block, and its row is a flex row so
+  button and hint sit side by side and wrap cleanly on
+  narrow screens.
+- Tests: 435 tests OK (skipped=4), config check ALL PASS
+  (version 1.9.8, options==schema 36, every option in
+  DEFAULTS, validate_config passes).
+
+## 1.9.7 (2026-10-24)
+
+- Added: a "Learning progress" section in the panel, and a
+  downloadable learning report (GET /api/learning-report) —
+  the AI's feedback to Muse. It reads out whether the AI is
+  actually detecting with its model right now (AI model on,
+  with the model file and SHA, or motion only), what it is
+  seeing and with what confidence, plus how its learning is
+  going: lessons given (yes / no / boxed), frames still
+  waiting for an answer, the newest lessons, and what it is
+  getting wrong — the "no" verdicts, where it said Spike and
+  was corrected. The report says plainly that lessons are
+  training data for the next model and never change the
+  running detector. Kris hands the download to Muse, and
+  Muse uses it to help the AI learn.
+- Tests: 434 tests OK (skipped=4), config check ALL PASS
+  (version 1.9.7, options==schema 36, every option in
+  DEFAULTS, validate_config passes).
+
+## 1.9.6 (2026-10-24)
+
+- Changed: the panel home wears the full Figma panel look.
+  Header now reads "Animal Detector / Pet Life — Spike"
+  with a version pill from the update check (shown only
+  when the check has actually reported a version); the
+  live-view hero carries chips built from the live
+  detection — label, current zone, confidence — never
+  example numbers; a new "Today at a glance" section
+  shows Basking / Hide / Active / Resting from the real
+  activity counters (the same snapshots the full report
+  uses), with an honest "tracking is off / no data yet"
+  line when there is nothing to show. Presence, Events,
+  Snapshots, System, Settings, Teach and Zones all wear
+  the same Figma gradient card with a 20px radius.
+  Same fields, same saves, same logic — only the look
+  changed, plus the activity counters now ride in
+  status() as activity_today.
+- Tests: new TestPanelFigmaLook (4 tests) written first,
+  failed as expected, then passed.
+
+## 1.9.5 (2026-10-24)
+
+- Fixed: the Tapo camera stopped answering snapshots because
+  it allows only 2 concurrent streams and every snapshot
+  opens another session — the Tapo app, Frigate, and the
+  add-on's own snapshot every 10 seconds were fighting
+  over the slots, and Home Assistant's camera_proxy
+  answered 500/502. Detection now takes its frames from
+  Frigate FIRST when frigate_camera is set — Frigate
+  already holds a stream open, so its latest.jpg costs
+  the camera no new session at all. When Frigate is not
+  set, or it fails, detection reads from ONE held-open
+  MJPEG stream (HaCameraStream, already in the app for
+  the live view — detection holds one permanent reference
+  and panel viewers share it, never a second connection),
+  and only then a camera_proxy snapshot.
+- Added: two new settings in "Camera & scanning":
+  frigate_url (blank = the Home Assistant add-on address
+  http://ccab4aaf-frigate:5000) and frigate_camera (the
+  camera's name in Frigate; blank = Frigate not used).
+  A URL without a camera name is refused, as are URLs
+  that are not http(s) and camera names with slashes,
+  spaces, or "..".
+- Added: while the camera keeps failing, the scan cycle
+  backs off — 10s, then 20s, 30s, up to 60s — instead of
+  hammering a camera that is refusing connections. A good
+  frame resets it. The panel and the full report show
+  which source the last good frame came from: stream,
+  snapshot, or Frigate, and which camera entity it came
+  from. Snapshot failover also tries the other cameras
+  Home Assistant knows about before giving up.
+- Tests: 422 tests OK (skipped=4), config check ALL PASS
+  (version 1.9.5, options==schema 36, every option in
+  DEFAULTS, validate_config passes and rejects bad Frigate
+  values).
+
+## 1.9.4 (2026-10-24)
+
+- Changed: the settings menus wear the Figma panel look.
+  Gradient cards with a 20px radius, an amber edge on the
+  open menu, amber focus on fields, amber checkboxes, and
+  an amber Save settings button. Same fields, same save —
+  only the look changed.
+- Removed: the "Live view & panel" settings menu, the
+  owner's call. The live view already works without a URL
+  to type, and the panel is the app itself, so neither is
+  a setting to change from inside the panel. Both options
+  still live in the add-on options and survive every save
+  — the save handler skips them when absent, so an absent
+  panel_enabled can never parse as False and switch the
+  panel off. Eight menus now, 27 fields.
+
+## 1.9.3 (2026-10-24)
+
+- Fixed: a flaky camera proxy no longer kills a whole scan
+  cycle on the first failure. fetch_snapshot retries once,
+  two seconds later, on a 5xx answer (500/502/503/504) —
+  the owner's camera recovered on its own twice in one
+  evening while the proxy kept 500ing in between. A 404
+  stays immediate: a missing camera does not appear in
+  two seconds.
+- Added: the panel now says WHY the camera is down, not
+  just that it is. The worker keeps the last fetch error
+  verbatim (e.g. "camera_proxy ... returned HTTP 500") and
+  it shows in the panel status, in the full report (Camera
+  section and Problems), and as a hover tooltip on the
+  "Camera unreachable" badge. Cleared on the next good
+  frame. No more pulling the add-on logs to tell a dead
+  camera from a broken proxy path.
+
+## 1.9.2 (2026-10-24)
+
+- Added: Spike art inside the app. The panel now opens
+  with the woodblock-style bearded dragon banner above
+  the live view, served at GET /art/hero.jpg. The art
+  lives in app/hero_art.py as base64 text, so it ships
+  with the code and is there on a fresh install — no
+  extra file to upload.
+
+## 1.9.1 (2026-10-24)
+
+- Fixed: removing a zone in the Zones drawer didn't stick.
+  The save itself reached the Supervisor — Feed and Hide
+  were already gone in the saved options — but the panel
+  kept reporting its startup settings, so the next
+  3-second refresh put the removed zone straight back on
+  the picture, and tapping "Save zones" after that (as the
+  hint told you to) re-saved it for real. The panel now
+  refreshes its own settings from a save that succeeded,
+  so a removal shows as gone at once, before the restart.
+  The hint under the drawer now says removals save right
+  away.
+
+## 1.9.0 (2026-10-24)
+
+- Added: Teach from the list: every waiting picture in one
+  list — tap one, answer, next. The pictures the AI was
+  unsure about are no longer just a thumbnail strip: in
+  the Teach the AI section they are now a full list, newest
+  first, each row with a bigger thumbnail, the time, and
+  what the app thought — how sure the AI was, or "from
+  motion" when the AI isn't on and movement set the picture
+  aside. The list's count is the same "Frames to label"
+  count shown in System (one count, one source). Tap a row
+  and the same "Is this Spike?" ask opens on that picture
+  with all three answers (Yes / No / draw the box); the
+  answered row leaves the list and the counts update, no
+  page reload. When nothing is waiting, the list says so.
+- Added: teach from any snapshot. Every picture in the
+  Snapshots gallery now has a "Teach" button that opens
+  the same ask on that snapshot — before, only the latest
+  snapshot could be asked about. The lesson is filed as a
+  copy, marked in the lesson record as coming from that
+  snapshot; the snapshot itself stays in the gallery.
+- Added: "Lessons you've given" — a read-only list under
+  the teach list showing the lessons you have already
+  filed, newest first: the picture, your answer (Yes / No /
+  Boxed), and when you gave it. When there are more than
+  the latest 20 it says "Showing latest 20 of N lessons".
+  There is no undo in this version — the list is there so
+  you can see what you have taught. Answers are still
+  training data only and never change the running
+  detector, and the page's writes are unchanged: lessons
+  still file through the same answer path as before.
+- Added: "Copy full report" — a button under the System
+  tiles that copies a plain-text report of the whole app
+  (detector + model SHA-256 from disk, camera,
+  presence/activity, zones, counts, all non-secret
+  settings, PC health, MQTT, problems including crash
+  report names) so you can paste it to your AI for a
+  check. Passwords print "set" / "not set" only, never
+  their values; nothing is posted anywhere.
+
+## 1.8.0 (2026-10-24)
+
+- Changed: Live view just works — no address to type; the
+  app uses the camera it already watches through Home
+  Assistant. Before, the panel's live video only worked if
+  you pasted your camera's stream address into a setting.
+  Now the live picture on the main page and in the Teach
+  the AI spot comes through Home Assistant from the camera
+  the app already checks, using the same sign-in the app
+  already uses to fetch its check pictures — nothing new
+  to set up, no new password, nothing new opened up. The
+  stream only runs while someone is looking at the page;
+  it isn't held open all day for nobody. If the camera's
+  stream doesn't answer, the page doesn't fake a feed and
+  doesn't go black: it shows the newest check pictures
+  instead and says so ("Snapshots — the camera's stream
+  didn't answer, showing the newest pictures instead"),
+  and it offers the live stream again after a short wait
+  in case the camera comes back. The detection box from
+  1.7.1 is drawn on this live picture exactly as before —
+  solid when the AI is sure, dashed when it's only maybe,
+  with the "from the … check" note — and freezing a frame
+  to teach from, or to draw zones on, uses the live
+  stream's newest frame while it's running and the newest
+  snapshot when it isn't, and the page keeps saying which.
+- Changed: the `live_stream_url` setting is now optional —
+  an advanced override for a smoother picture only. If you
+  do set a stream address there, it is used instead, as
+  before; leave it blank (most people should) and the live
+  view works through Home Assistant as above.
+
+## 1.7.1 (2026-10-24)
+
+- Added: show the detection. When the AI spots your
+  animal, the picture shows the box around it — solid
+  when it's sure, dashed when it's only maybe — so you
+  can see it detecting him, tail and all. The box is
+  drawn on the panel's main picture and on the Teach
+  the AI live view: a solid box with a "bearded_dragon
+  · 87%"-style label and score for every detection the
+  AI is sure of, and a dashed amber "maybe · 35%" box
+  when it nearly saw him (only a tail, say) but isn't
+  sure enough to count it. When it sees nothing, no box
+  is drawn. A box is only ever drawn on the picture it
+  was worked out from; on the live video the box comes
+  with a "from the … check" note saying which scan it
+  came from, because the app checks still pictures —
+  it doesn't pretend to track him between checks.
+
+## 1.7.0 (2026-10-24)
+
+- Changed: the Zones section can now remove zones. Every
+  zone on the picture has a "Remove this zone" button —
+  removing the Basking, Hide or Feed zone unsets it (draw
+  it again any time to bring it back), and removing one of
+  your own marks deletes it. Before, a zone that was drawn
+  could never be taken off the screen.
+- Added: your own marks. "Add a mark" lets you name
+  anything in the enclosure — Rock, Log, Supply tub, Water
+  dish, whatever it actually is — and draw it, in its own
+  colour, alongside the three zones. There is no limit on
+  how many marks you can add. The Basking, Hide and Feed
+  zones are still the ones the app tracks time in; your
+  marks are labels on the picture, and the section says so.
+- Added: outline drawing. As well as dragging a rectangle,
+  you can now draw an outline: tap points around the thing
+  itself, then tap the first point again (or "Finish
+  outline") to close it — with Undo point and Cancel if a
+  tap lands wrong. Zones and marks are drawn on the
+  picture as filled outlines with their names, so what is
+  marked is plain to see.
+- Zones are now stored together (a new `zones_json`
+  setting holds every zone and mark); the Basking, Hide
+  and Feed values the app tracks time with are kept in
+  step with what you draw, and a calibration you already
+  have loads exactly as it was.
+
+## 1.6.0 (2026-10-24)
+
+- Fixed: buttons on the page dying after the app restarts.
+  Every settings save restarts the app, and the page's
+  security token died with the old start — a page left open
+  across a save (or an update) showed "invalid form token"
+  and its buttons stopped working. The page now picks up
+  the current token from the status it already polls, so
+  open pages keep working across restarts. (The token
+  travels the same signed-in page channel as before; an old
+  token is still refused.)
+- Fixed: a settings save racing its own restart. The app
+  now restarts a couple of seconds AFTER the save's answer
+  has been sent, instead of immediately, so the answer can
+  no longer be cut off mid-flight (which showed a raw
+  "SyntaxError" message under the setting). If an answer is
+  ever cut off anyway, the page waits for the app to come
+  back and confirms "Saved — the app restarted to apply it"
+  once it can see the new values — raw error text is never
+  shown again.
+- Fixed: after downloading Spike's model, the "What to look
+  for" chooser just sat on "None" with no sign the model
+  had arrived or what to do next. With a model present but
+  none picked yet it now says "Model downloaded — pick it
+  here and tap Save choice."
+- Fixed: the ask card could caption a picture "the AI was
+  …% sure" when the picture had actually been set aside by
+  movement and the AI isn't on. It now captions those
+  "Movement set this one aside — the AI isn't on yet", and
+  answers on them still save as lessons for the next
+  training, same as always.
+
+- Changed: the Teach the AI section now opens with the live
+  view. The live feed shows large at the top of the section,
+  with the AI's current best candidate drawn on it as a box
+  with a label and confidence chip when it has one (no
+  candidate, no box — nothing is drawn up). If no live stream
+  is set up, the card says so plainly ("Live view isn't set
+  up — add the camera's stream address in the Live view &
+  panel menu") and teaching from photos still works.
+- Changed: the "Is this Spike?" ask now sits directly under
+  the live picture and asks about what is in the live view
+  right now when the AI is unsure about it. The pictures the
+  AI was unsure about before are now a review strip under
+  the live card ("Still to answer") — tap one to answer
+  about that photo instead — and the latest snapshot gets
+  an "Ask about this picture" button that opens the same
+  ask on it.
+- Added: a third answer — "He's there — draw the box".
+  Choosing it freezes the picture (for a live question, the
+  current live frame is frozen — nobody can draw on moving
+  video) and lets you drag a rectangle around the animal,
+  redraw until happy, and save. The picture is filed under
+  `/share/animal_detector/feedback/boxed/` with a YOLO label
+  file beside it holding the box, so it is a real training
+  example; the answer is also recorded in `verdicts.jsonl`
+  with the box. "No" answers now also drop an empty label
+  file beside the filed picture, so negatives are
+  training-ready too (image + empty label). All answers
+  stay training data only — they never change the running
+  detector.
+- Added: a Zones section (its own section, not inside
+  Settings) where the cage zones are drawn instead of typed
+  as coordinates. It shows a frozen frame from the live
+  view — or the newest snapshot when no live frame is
+  available, and the section says which — with the basking,
+  hide and feed zones outlined in labelled colours. Tap a
+  zone's name, drag its new rectangle, repeat, then "Save
+  zones". Saving rides the same settings save as everything
+  else (only the three zone values are sent; every other
+  setting is preserved). The numeric zone fields are gone
+  from the Settings menus entirely — zones are drawn, not
+  typed — while the stored values themselves are unchanged:
+  a calibration you already have loads into the drawer
+  exactly as it was and survives saving. With no picture
+  yet, the section says so and offers no drawing.
+
+## 1.5.4 (2026-10-24)
+
+- Added: the Teach the AI spot can download Spike's model
+  itself — one tap, fingerprint-checked; no file copying.
+  When no model files are in `/share/animal_detector`, the
+  spot shows a "Download Spike's model" button instead of
+  asking you to copy files by hand. One tap downloads the
+  pinned model from the project's own GitHub release (and
+  only that file — no address to type, nothing else it can
+  fetch), checks its SHA-256 fingerprint before anything
+  lands, and writes the class-names file beside it; the
+  chooser then offers the model straight away. A download
+  that fails, is too big, or doesn't match the fingerprint
+  keeps nothing and says so plainly.
+- Added: the ask spot — when the AI isn't sure it saw your
+  animal, the Teach the AI area shows the picture and asks
+  "Is this Spike?"; your Yes/No answers are saved with the
+  picture as lessons for the next training. Answers never
+  change the running detector. The card (in the Teach the AI
+  section at the bottom of the panel page) shows the newest
+  picture the AI was unsure about, when it was taken and how
+  sure the AI was, with "Yes — that's Spike" and "No" buttons;
+  underneath it keeps count ("Waiting to ask: N · Lessons
+  saved: X yes, Y no"). Answered pictures are filed under
+  `/share/animal_detector/feedback/` (`yes/` and `no/`, with a
+  `verdicts.jsonl` index) and removed from the waiting list,
+  so each picture is asked about once. When there is nothing
+  to ask, the card says so; when AI detection is off (motion
+  only), it says the ask spot needs AI detection on. This is
+  the panel's second token-guarded write (POST /answer, the
+  same per-boot token as the settings form): a verdict writes
+  only into the feedback folder and removes the answered
+  picture from the uncertain folder — nothing else changes.
+- Changed: the "Teach the AI" spot is now its own section at
+  the bottom of the panel page (the owner's placement),
+  holding the "What to look for" chooser and the ask spot —
+  it is no longer a menu inside Settings, which is back to
+  nine menus. The chooser is its own small form that saves
+  only the model choice through the same settings save, and
+  a Settings save no longer carries the model choice at all:
+  neither form can clear the other's values.
+
+## 1.5.3 (2026-10-24)
+
+- Changed: the sidebar panel's Settings form is now grouped
+  into collapsible menus (Camera & scanning, Detection, Zones
+  & behaviour, Teach the AI, AI model, Snapshots & storage,
+  Live view & panel, Connection (MQTT), Notifications,
+  System) instead of one long list. It is still one form with
+  one Save button, and nothing else changed — the save flow,
+  validation, and settings themselves are exactly as in 1.5.2.
+- Removed: the `temperature_entity` / `humidity_entity`
+  settings and the temperature/humidity figures in the daily
+  activity summaries are gone — the add-on no longer asks for
+  enclosure temperature/humidity sensors or reads them. (The
+  owner has no such sensors; the settings were dead weight.)
+  Existing activity databases keep working unchanged — the
+  old columns are simply left unused — and an options file
+  saved by 1.5.2 that still lists the two settings loads fine;
+  they are ignored.
+- Added: a "Teach the AI" spot in the settings — its own menu,
+  with a "What to look for" chooser. Instead of typing a file
+  path, pick the model from a dropdown of the model files
+  actually in `/share/animal_detector` (`.onnx` and
+  `.ncnn.param` files, in that folder or one subfolder deep),
+  or "None — motion only". If no model files are there, the
+  menu says so plainly ("No model files in the app folder yet
+  — the AI has nothing to look for") and the path field stays
+  as a fallback. Under the chooser the menu shows, in plain
+  words, whether AI detection is on (the app's real detector
+  mode) and what the model looks for — the class names from
+  its labelmap, or "class names unavailable" when that file
+  can't be read. The `model_sha256` and `labelmap_path`
+  fields stay in the AI model menu below as advanced fields,
+  unchanged. Picking a file saves through the same settings
+  save as everything else; the folder scan and labelmap read
+  are display-only.
+
+## 1.5.2 (2026-10-24)
+
+- Added: the sidebar panel's System section now shows a live
+  view of the PC's stats — CPU use, CPU temperature, memory use
+  and load, plus GPU use where the host reports it. A reading
+  the host does not expose shows as "not available"; nothing is
+  estimated. The tiles flag red when the PC runs hot (80 °C+)
+  or overloaded. These stats are DISPLAY ONLY: the app takes no
+  action on the computer — no throttling, no pausing, nothing.
+- Changed: the panel's Settings section is now an editable form
+  for every add-on option — settings can be changed from the
+  sidebar page instead of the Configuration tab. **This changes
+  the panel's rule: it is no longer read-only.** The one thing
+  it can change is this add-on's own settings: saving validates
+  the values, writes them through the Supervisor API for this
+  add-on only, and restarts the add-on so they apply (if the
+  restart can't be requested, the page says "Saved — restart
+  the app to apply"). The page is still reachable only inside
+  Home Assistant's authenticated Ingress, the form is guarded
+  by a per-boot token, and detection-only toward the home is
+  unchanged — the panel still calls no Home Assistant service
+  and controls nothing in the home. The two credential settings
+  (MQTT password, live stream URL) are never shown: their
+  fields start empty, the status view lists them only as
+  "set" / "not set", and leaving a field blank on save keeps
+  the saved value.
+- Added: an update banner on the panel. When a newer version of
+  the add-on is waiting, the top of the page says "Update
+  available" and links to the add-on's page in Home Assistant
+  to install it. The update itself is still done by Home
+  Assistant — it does not allow an app to update itself.
+- Fixed: startup no longer exits the first time the MQTT broker
+  isn't available. After a host reboot the broker add-on can
+  start slower than this one, and the old behaviour left the
+  detector dead with "MQTT unavailable". Startup now waits,
+  retrying the broker every 30 seconds for up to 10 minutes;
+  only then does it exit with the same clear message.
+
+## 1.5.1 (2026-10-24)
+
+- Fixed: the 1.5.0 image crash-looped on older x86-64 PCs (CPUs
+  without AVX2, the legacy-CPU install path). The live-view
+  packages were installed in a separate step after the legacy
+  set, and that second step upgraded numpy from the legacy
+  set's pinned 1.26.4 to a 2.x build whose wheel needs
+  x86-64-v2 — so the add-on died at startup with "NumPy was
+  built with baseline optimizations: (X86_V2) but your machine
+  doesn't support: (X86_V2)". The base set and the live-view
+  set are now installed in a single pass, so the resolver keeps
+  the pinned numpy and picks the compatible live-view build.
+  No behaviour or settings change.
+
+## 1.5.0 (2026-10-24)
+
+- Added: a sidebar panel, "Animal Detector", served through Home
+  Assistant Ingress while the add-on is running. It is read-only
+  and shows the latest frame the detector fetched, presence per
+  class with confidence and last-seen time, an Events list
+  (appearances and disappearances, with the snapshot saved at the
+  moment of the change), the saved snapshots gallery, and a
+  System section: detector mode, scan interval, confidence
+  threshold, camera failures today, snapshot count, and how many
+  uncertain frames are waiting to be labelled.
+- Added: a `panel_enabled` option (default on) that turns the
+  sidebar panel off.
+- Added: optional live camera view on the panel. Paste your
+  camera's RTSP stream URL into the new `live_stream_url` option
+  (stored masked in the configuration form) and the panel's frame
+  view becomes smooth live video (MJPEG). The stream is view-only
+  — detection still runs on frames fetched through Home Assistant
+  and is unchanged. On armv7 there is no decoder wheel available,
+  so the live view is unavailable there and the panel falls back
+  to the latest-frame view.
+- Security note: the panel is the one deliberate exception to
+  this add-on's previous no-web-UI posture. It is reachable only
+  through Home Assistant's authenticated Ingress — the viewer
+  must already be logged in to Home Assistant — and no port is
+  published on the host or the network. The page has no controls
+  or actions and never calls a Home Assistant service; detection
+  remains detection-only, and all other traffic (camera proxy
+  frames in, MQTT presence out) is unchanged.
+
+## 1.4.1
+
+- Camera auto-detect: leave the Camera entity setting blank (or
+  "auto") and the add-on finds the camera itself at startup. It asks
+  Home Assistant for its cameras once; with one camera it watches
+  it, with several it watches the first and logs the full list plus
+  how to override, and with none it stops with a clear message
+  instead of guessing. Typing an entity id in the setting still
+  always wins, and existing installs keep the camera they already
+  have set.
+- The add-on now ships an icon and logo, shown in the App store and
+  on the add-on page.
+
+## 1.4.0
+
+- 32-bit ARM (armv7) support: Home Assistant installs on armv7
+  hardware now get a working build. ONNX Runtime publishes no
+  32-bit ARM build, so the armv7 image runs the same trained model
+  converted to NCNN format (release assets
+  `bearded_dragon.ncnn.param` / `bearded_dragon.ncnn.bin`). The
+  add-on detects the machine and selects the engine itself — there
+  is nothing to configure. Measured equivalence on the project's
+  70-image test set: every image agreed on presence, and confidence
+  differed by at most 0.0012 (the reference photo: 0.6984 NCNN vs
+  0.6979 ONNX).
+- The documented PC minimum is now a tested one: any 64-bit x86
+  CPU with SSE3 (in practice every 64-bit PC CPU from about 2005
+  on). The legacy dependency set was verified under CPU-restricted
+  emulation — the restriction proven by instruction traps — down
+  to that floor; below SSE3 its numpy refuses to start, and
+  nothing is claimed below the tested floor. One detection scan
+  peaks at about 110 MB of memory.
+- The README gains a "What it runs on" section, and the install
+  guide's model step now branches by architecture.
+- No change to detection behaviour on 64-bit machines: the ONNX
+  path is unchanged.
+- Also folds in the interim App Store visibility fix (already on
+  main between 1.3.0 and this release): the invalid
+  `watchdog: true` line removed, and the zone/event schema syntax
+  corrected to Supervisor's `[float]` / `[str]` form, so the
+  add-on validates under Supervisor's strict config schema.
+
+## 1.3.0
+
+- Fixed: activity daily summaries and the routine baseline now
+  actually reach Home Assistant. The add-on published them to an
+  attributes topic that no sensor was connected to; the basking
+  minutes sensor now carries them as attributes, as the 1.2.0 notes
+  promised.
+- Camera notifications that were listed in the settings but never
+  sent now work: with a notify service configured, `camera_offline`
+  fires once after 3 failed frames in a row, and `camera_recovered`
+  once when the camera comes back. A new opt-in `camera_stale` event
+  covers a frozen camera (below).
+- With activity tracking on, three camera-health sensors are
+  published: camera status (ok / offline / stale), last successful
+  frame time, and failed frames today. Frozen-frame detection: if
+  the camera sends the identical image for 10 minutes, that time
+  counts as unknown in the activity record (never as basking or
+  absence) until a different frame arrives.
+- Feeding zone: a third configurable zone (`feed_zone`) with its own
+  daily minutes sensor, alongside basking and hide. A new zone
+  calibration tool (`tools/zone_calibrator/index.html`) lets you
+  draw the three zones on a snapshot from your camera and copy the
+  exact settings values — no more estimating coordinates.
+- Activity history export: daily summaries and session records are
+  written as CSV files to `/share/animal_detector/exports/`, and the
+  activity database is backed up to `/share/animal_detector/backups/`
+  (newest 7 kept), at startup and at each day rollover.
+- Cleanup from a full code audit: dead code and stale comments and
+  documentation corrected (including the README, which did not
+  mention activity tracking at all). Presence detection behaviour
+  is unchanged.
+
+## 1.2.0
+
+- Optional activity tracking (`activity_enabled`, off by default —
+  presence behaviour is unchanged until you turn it on). Using the
+  detection box you already get every scan, the add-on now estimates
+  how long the animal spends in the configured basking and hide
+  zones, how often it visits the basking zone, and how much of the
+  day it is active vs resting. These are zone-time estimates from a
+  camera, not behaviour recognition: a "basking" total means the
+  animal's position was inside the basking zone rectangle, nothing
+  more.
+- New MQTT sensors per animal when activity tracking is on: current
+  zone, basking minutes today, basking visits today, hide minutes
+  today, active minutes today, rest minutes today — plus the full
+  daily snapshot (including the recent-routine baseline, once a week
+  of history exists) as sensor attributes.
+- Activity history is kept locally in a small database: closed
+  zone sessions for `retention_days_observations` (default 14 days),
+  daily summaries for `retention_days_summaries` (default 365 days).
+  Time when the animal is not detected — or the camera is down —
+  counts as unknown, never as basking, hiding, or absence.
+- The `hiding_long` notification now actually fires: the animal in
+  its hide zone, or not detected while the camera works, for longer
+  than `hide_timeout_minutes`.
+- Optional enclosure correlation: set `temperature_entity` and/or
+  `humidity_entity` to existing Home Assistant sensors and their
+  daily min/max/average is recorded alongside the activity summaries
+  for comparison. Read-only — the add-on still never controls
+  anything.
+- Optional `activity_unusual` notification (add it to
+  `notify_events` to use it): once at least 14 days of history
+  exist, a day whose basking time by late afternoon is under half
+  the usual full day is flagged as an unusual pattern worth a look.
+  It is a pattern flag for you to review, never a health claim.
+
+## 1.1.5
+
+- Clearer MQTT startup failure: if the broker is configured but
+  cannot be reached, the add-on now logs a plain
+  `MQTT unavailable: cannot reach MQTT broker at <host>:<port>`
+  error and stops — the same clean exit as a missing broker —
+  instead of writing a crash report for an expected failure.
+- Install guide corrected: the model setup steps now download the
+  released model file (`bearded_dragon.onnx` from the project's
+  GitHub release) instead of pointing at a local training folder,
+  so an install done purely from GitHub has everything it needs.
+
+## 1.1.4
+
+- Older Intel PCs now work: Home Assistant builds the add-on on your
+  own machine, so the build checks the CPU — an x86_64 processor
+  without AVX2 (older Intel, e.g. pre-Haswell) automatically gets a
+  compatible set of runtime libraries (onnxruntime 1.17.3 / numpy
+  1.26.4) instead of the current ones, whose binaries cannot run on
+  those CPUs. Machines with AVX2 and ARM machines are unchanged.
+
+## 1.1.3
+
+- Crash logs: a fatal crash now writes a timestamped report to
+  `/share/animal_detector/logs/` before the add-on exits (newest 20
+  kept). The Supervisor watchdog is enabled, so the add-on restarts
+  by itself; on the next start the crash is surfaced in the log and,
+  if a `notify_service` is set with the new `crash` notify event,
+  sent as a Home Assistant notification (phone app, email — whatever
+  notify service you point it at).
+
+## 1.1.2
+
+- `scan_interval` range widened: pick anything from 2 seconds to
+  1 hour (3600 seconds). Default stays 10 seconds.
+
+## 1.1.1
+
+- `scan_interval` default back to 10 seconds (owner's choice). The
+  2–300 second range stays, so near-live checks are still one setting
+  away; publish-on-change, heartbeat and event snapshots from 1.1.0
+  are unchanged.
+
+## 1.1.0
+
+- Near-live by default: `scan_interval` default is now 3 seconds
+  (was 10), and the allowed range widened to 2–300 seconds.
+- Presence is published on change, with a retained-state heartbeat
+  refresh about once a minute — near-live scanning without flooding
+  MQTT or Home Assistant's history.
+- Snapshots: on every presence change the frame is saved as a photo
+  to `/share/animal_detector/snapshots/` (newest 200 kept;
+  `snapshot_on_event` / `max_snapshots` options — they existed in the
+  options and are now wired in).
+
+## 1.0.0
+
+- Initial release: train-your-own animal detection for Home Assistant
+  (full-frame detection via camera_proxy, MQTT discovery presence +
+  last-seen sensors, outbound-only, detection only).
