@@ -1,3 +1,28 @@
+## 1.12.39 — Live noise bar in Audio & handling only
+
+One bar + one small graph, right under the "Listening — measuring
+how loud the room is." line in the Audio & handling card, before
+the no-recording paragraph. No bar on the Live hero, no bar on
+any snapshot/JPEG picture, no bar in Zones/Teach/Cage.
+
+- Bar: horizontal fill from the existing status audio last_rms
+  (0..~1, clamped), updated on the panel tick.
+- Graph: last 20 tick values (~60 seconds), plain div bars, no
+  library, no canvas.
+- States in plain words: audio off — "Audio listening is off —
+  bar shows nothing until audio is on."; no audio track — "The
+  stream has no audio track, so no live noise can be heard.";
+  error — plain error. No bar in any of those states.
+- Nothing else changed: no source-mode, video, detection,
+  RTSP/JPEG, audio-capture, or threshold change. No audio is
+  played, recorded, stored, or sent anywhere — the bar only
+  displays the loudness number the app already measures.
+- The bar only moves when audio is actually listening on a
+  source with an audio track (audio on + the RTSP audio track;
+  in HTTP-JPEG mode that is the separate RTSP audio listener
+  from 1.12.37). With audio off, or no audio track, it shows
+  the plain message and no moving bar.
+
 ## 1.12.38 — Teach + Learn, simplified: one Send button, the rest in Advanced
 
 User directive 2026-10-26: not so complicated, user friendly, no dozen

@@ -684,6 +684,18 @@ _PAGE_HTML = r"""
   .bar { height: 7px; border-radius: 99px; background: var(--divider-color); overflow: hidden; }
   .bar i { display: block; height: 100%; border-radius: 99px;
            background: var(--success-color); }
+  /* Live noise bar + graph (Audio & handling only): one bar and
+     one small history graph, rendered inside #audio only — never
+     on the Live hero and never on a snapshot/JPEG picture. */
+  .noise-bar { height: 14px; border-radius: 99px;
+               background: var(--divider-color); overflow: hidden;
+               margin: 8px 0; }
+  .noise-bar i { display: block; height: 100%; border-radius: 99px;
+                 background: var(--success-color); }
+  .noise-graph { display: flex; align-items: flex-end; gap: 2px;
+                 height: 40px; margin: 0 0 4px; }
+  .noise-graph i { flex: 1; background: var(--success-color);
+                   border-radius: 2px 2px 0 0; min-height: 2px; }
   .card .meta { font-size: 12.5px; color: var(--secondary-text-color); margin-top: 8px; }
   .panelbox { background: var(--card-background-color);
               border: 1px solid var(--divider-color);
@@ -1915,23 +1927,58 @@ function renderToday(s){
 // measured for loudness and discarded — no audio is recorded
 // or stored. status()["audio"] carries the state; the last
 // handling event (if any) is shown with its time.
+// Live noise bar (v1.12.39, Audio & handling only, under the Listening
+// line, before the no-recording paragraph): one horizontal bar
+// from status audio last_rms (0..~1, clamped) plus a small
+// graph of the last 20 tick values (~60s at the 3s tick).
+// No audio is played, recorded, stored, or sent anywhere, and
+// nothing is overlaid on the Live hero or on any snapshot.
+let audioNoiseHistory = [];
+function audioNoisePct(rms){
+  const v = Number(rms);
+  if (!isFinite(v)) return 0;
+  return Math.max(0, Math.min(100, Math.round(v * 100)));
+}
 function renderAudio(s){
   const box = $("audio");
   if (!box) return;
   const a = s.audio || {};
   if (!a.enabled){
-    box.innerHTML = '<span class="sub">Audio listening is off — turn it on in Settings (Camera &amp; scanning) to hear handling noises.</span>';
+    audioNoiseHistory = [];
+    box.innerHTML = '<span class="sub">Audio listening is off — bar shows nothing until audio is on. Turn it on in Settings (Camera &amp; scanning) to hear handling noises.</span>';
     return;
   }
   const st = a.status || "no_audio";
   let html;
+  let noiseBarHtml = "";
   if (st === "listening"){
     html = "Listening — measuring how loud the room is.";
+    const rms = (a.last_rms !== null && a.last_rms !== undefined)
+      ? Number(a.last_rms) : null;
+    if (rms !== null && isFinite(rms)){
+      audioNoiseHistory.push(audioNoisePct(rms));
+      if (audioNoiseHistory.length > 20)
+        audioNoiseHistory = audioNoiseHistory.slice(-20);
+      // Bar under BOTH the Listening line and the Last noise
+      // level line below (appended after the metas), still
+      // inside #audio, before the no-recording paragraph.
+      noiseBarHtml = ' <div class="noise-bar" id="noise-bar"><i style="width:' +
+        audioNoisePct(rms) + '%"></i></div>' +
+        ' <div class="noise-graph" id="noise-graph">' +
+        audioNoiseHistory.map(p =>
+          '<i style="height:' + p + '%"></i>').join("") + '</div>' +
+        ' <div class="meta">Live noise — last 60 seconds, one bar per tick.</div>';
+    } else {
+      html += ' <div class="meta">No noise level yet.</div>';
+    }
   } else if (st === "no_audio"){
-    html = "The stream has no audio track, so handling noises cannot be heard.";
+    audioNoiseHistory = [];
+    html = "The stream has no audio track, so no live noise can be heard.";
   } else if (st === "error"){
+    audioNoiseHistory = [];
     html = "Audio is not working: " + esc(a.error || "unknown error");
   } else {
+    audioNoiseHistory = [];
     html = "Audio: " + esc(st);
   }
   if (a.last_rms !== null && a.last_rms !== undefined)
@@ -1947,6 +1994,7 @@ function renderAudio(s){
     html += ' <div class="meta">Last possible handling: Spike ' +
       esc(dir) + ' — ' + fmtTime(h.at) + '</div>';
   }
+  html += noiseBarHtml;
   box.innerHTML = html;
 }
 function render(s){
