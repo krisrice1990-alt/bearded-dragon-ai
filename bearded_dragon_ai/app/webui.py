@@ -303,6 +303,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+import cage_objects
 import feedback
 import learn
 from camera_resolve import AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE
@@ -1029,6 +1030,11 @@ _PAGE_HTML = r"""
   <div class="panelbox">
     <div id="zones"><span class="sub">…</span></div>
     <div id="zonesmsg"></div>
+  </div>
+  <div class="panelbox">
+    <h3>Cage objects</h3>
+    <div id="cageobjects"><span class="sub">…</span></div>
+    <div id="cageobjectsmsg"></div>
   </div>
   </section>
 
@@ -2013,14 +2019,6 @@ function render(s){
   renderHeroChips(s);
   renderToday(s);
   renderAudio(s);
-  // v1.12.27 dragon-only: heating_lamp is removed from
-  // detection, MQTT and presence entirely (main.py filters it
-  // before publishing, so s.classes no longer carries it). This
-  // card-list filter is kept as defence in depth only. The
-  // ONNX model file itself still contains a lamp output class
-  // until a dragon-only retrained model replaces it; Learn's
-  // dataset/model classes are unchanged for that reason (see
-  // NOTES.md). No settings toggle was added.
   $("cards").innerHTML = s.classes.filter(c => c.name !== "heating_lamp").map(c =>
     '<div class="card"><div class="name">' + esc(c.name.replace(/_/g, " ")) + '</div>' +
     '<div class="verdict ' + (c.present ? "present" : "absent") + '">' +
@@ -2106,6 +2104,7 @@ function render(s){
   renderAiToggles(s);
   renderFeeding(s);
   renderZones(s);
+  renderCageObjects(s);
 }
 // Diagnostics, behaviour history, feeding (v1.10.0): rendered
 // from the status tick. Diagnostics only change when the owner
@@ -2539,7 +2538,7 @@ async function recoverSave(msg, pairs){
       "check the setting before trying again."; }
 }
 
-// AI toggles card (v1.12.26, narrowed scope: switches ONLY).
+// AI toggles card (v1.12.28, narrowed scope: switches ONLY).
 // The two AI on/off switches that used to live in other tabs —
 // Learning (Teach -> Learn) and Activity tracking (Presence ->
 // Behaviour history) — now live in one card in Settings, and
@@ -3999,6 +3998,183 @@ function renderZones(s){
   }
   buildZones();
 }
+// Cage objects (held feature): named things in the cage the
+// owner marks on the latest frame, remembered by box + baseline
+// (see app/cage_objects.py). The AI does NOT identify these —
+// the name is the owner's, the identity is the drawn box, and
+// "moved" means the box's picture changed and a similar patch
+// was found elsewhere. "Not seen" can also mean the animal is
+// standing in front of it or the light changed a lot — the hint
+// says so. Drawing here never touches zones: zones keep their
+// own drawer, own save, and own storage.
+let cageKey = "", cageDraft = null, cageDragging = false,
+  cageNameDraft = "";
+function cageStatusText(o){
+  return o.status === "in_place" ? "In place"
+    : o.status === "moved" ? "Moved"
+    : o.status === "not_seen" ? "Not seen" : "No baseline yet";
+}
+function cageStatusClass(o){
+  return o.status === "in_place" ? "ok"
+    : o.status === "moved" ? "warn"
+    : o.status === "not_seen" ? "err" : "";
+}
+function renderCageObjects(s){
+  const host = $("cageobjects");
+  if (!host) return;
+  const objs = Array.isArray(s.cage_objects) ? s.cage_objects : [];
+  const key = JSON.stringify(objs);
+  if (cageDraft || cageDragging) return;  // never yank a drag
+  if (key === cageKey && host.dataset.built) return;
+  cageKey = key; host.dataset.built = "1";
+  const list = objs.length ? objs.map(o =>
+    '<div class="card"><div class="name">' + esc(o.name) + '</div>' +
+    '<div class="verdict ' + cageStatusClass(o) + '">' +
+    esc(cageStatusText(o)) + '</div>' +
+    (o.status === "moved" && o.moved_to
+      ? '<div class="meta">Found somewhere else in the picture — '
+        + 'check where it is now.</div>'
+      : o.status === "not_seen"
+      ? '<div class="meta">Not in its remembered place. It may '
+        + 'have been moved, removed, or covered — check the picture.</div>'
+      : o.status === "no_baseline"
+      ? '<div class="meta">No picture was showing when it was '
+        + 'saved — re-baseline it below.</div>' : "") +
+    '<div class="zonecontrols">' +
+    '<button type="button" class="zonemodebtn" data-cage-rebaseline="' +
+    esc(o.id) + '">This is where it is now</button>' +
+    '<button type="button" class="zoneremove" data-cage-remove="' +
+    esc(o.id) + '">Remove</button></div></div>').join("")
+    : '<div class="sub">No cage objects yet — drag a rectangle '
+    + 'around something in the cage below, name it, and save it.</div>';
+  host.innerHTML =
+    '<div class="hint">Cage objects remember where things are, so '
+    + 'the app can tell you when one moved. This only works because '
+    + 'the camera stays in one fixed place. The AI does not recognise '
+    + 'these objects by name — you name them, and the app watches '
+    + 'the place you drew. A big light change can also read as moved; '
+    + 're-baseline after you move something on purpose.</div>' +
+    list +
+    '<div class="zonewrap" id="cagewrap"><img src="frame.jpg?t=' +
+    Date.now() + '" alt="Latest frame for marking cage objects">' +
+    '<div class="zonebox" id="cagebox" style="display:none"></div></div>' +
+    '<div class="hint">Drag a rectangle around an object on the '
+    + 'picture, then name it and save it.</div>' +
+    '<div class="zoneadd"><input type="text" id="cagename" maxlength="60" '
+    + 'placeholder="Name it — Water bowl, Hide, Branch…" value="' +
+    esc(cageNameDraft) + '">' +
+    '<button type="button" class="savebtn" id="cagesave">Save object</button>' +
+    '<button type="button" class="zonemodebtn" id="cagecancel">Cancel</button></div>';
+  const nameInput = $("cagename");
+  if (nameInput) nameInput.addEventListener("input", () => {
+    cageNameDraft = nameInput.value;
+  });
+  const saveBtn = $("cagesave");
+  if (saveBtn) saveBtn.addEventListener("click", saveCageObject);
+  const cancelBtn = $("cagecancel");
+  if (cancelBtn) cancelBtn.addEventListener("click", () => {
+    cageDraft = null; const b = $("cagebox");
+    if (b) b.style.display = "none"; cageKey = "";
+  });
+  document.querySelectorAll("[data-cage-rebaseline]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const msg = $("cageobjectsmsg");
+      if (!cageDraft){
+        if (msg){ msg.className = "err";
+          msg.textContent = "Drag a rectangle around where it is now "
+            + "first, then tap this button again."; }
+        return;
+      }
+      const r = await fetch("/api/cage-objects/rebaseline", {method: "POST",
+        body: new URLSearchParams({token: FORM_TOKEN,
+          id: btn.getAttribute("data-cage-rebaseline"),
+          box: JSON.stringify(cageDraft)})});
+      const out = await r.json();
+      if (msg){ msg.className = out.ok ? "ok" : "err";
+        msg.textContent = out.message || ""; }
+      if (out.ok){ cageDraft = null; const b = $("cagebox");
+        if (b) b.style.display = "none"; cageKey = ""; tick(); }
+    });
+  });
+  document.querySelectorAll("[data-cage-remove]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const msg = $("cageobjectsmsg");
+      const r = await fetch("/api/cage-objects/remove", {method: "POST",
+        body: new URLSearchParams({token: FORM_TOKEN,
+          id: btn.getAttribute("data-cage-remove")})});
+      const out = await r.json();
+      if (msg){ msg.className = out.ok ? "ok" : "err";
+        msg.textContent = out.message || ""; }
+      if (out.ok){ cageKey = ""; tick(); }
+    });
+  });
+  const wrap = $("cagewrap");
+  if (wrap){
+    let dragStart = null;
+    wrap.addEventListener("pointerdown", ev => {
+      ev.preventDefault();
+      dragStart = wrapFrac(wrap, ev);
+      cageDragging = true;
+      const b = $("cagebox");
+      if (b){ b.style.display = "block";
+        b.style.left = (dragStart[0] * 100) + "%";
+        b.style.top = (dragStart[1] * 100) + "%";
+        b.style.width = "0%"; b.style.height = "0%"; }
+      try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
+    });
+    wrap.addEventListener("pointermove", ev => {
+      if (!dragStart) return;
+      const p = wrapFrac(wrap, ev);
+      const r = normRect([dragStart[0], dragStart[1], p[0], p[1]]);
+      const b = $("cagebox");
+      if (b){ b.style.left = (r[0] * 100) + "%";
+        b.style.top = (r[1] * 100) + "%";
+        b.style.width = ((r[2] - r[0]) * 100) + "%";
+        b.style.height = ((r[3] - r[1]) * 100) + "%"; }
+    });
+    wrap.addEventListener("pointerup", ev => {
+      if (!dragStart) return;
+      const p = wrapFrac(wrap, ev);
+      const r = normRect([dragStart[0], dragStart[1], p[0], p[1]]);
+      dragStart = null; cageDragging = false;
+      const msg = $("cageobjectsmsg");
+      if (r[2] - r[0] < 0.01 || r[3] - r[1] < 0.01){
+        if (msg){ msg.className = "err";
+          msg.textContent = "That rectangle is too small — drag a bigger one."; }
+        const b = $("cagebox"); if (b) b.style.display = "none";
+        return;
+      }
+      cageDraft = r;
+    });
+  }
+}
+async function saveCageObject(){
+  const msg = $("cageobjectsmsg");
+  if (!cageDraft){
+    if (msg){ msg.className = "err";
+      msg.textContent = "Drag a rectangle around the object first."; }
+    return;
+  }
+  const name = ($("cagename") || {}).value || cageNameDraft || "";
+  if (!name.trim()){
+    if (msg){ msg.className = "err";
+      msg.textContent = "Give the object a name first."; }
+    return;
+  }
+  if (msg){ msg.className = ""; msg.textContent = "Saving…"; }
+  try {
+    const r = await fetch("/api/cage-objects/save", {method: "POST",
+      body: new URLSearchParams({token: FORM_TOKEN, name: name,
+        box: JSON.stringify(cageDraft)})});
+    const out = await r.json();
+    if (msg){ msg.className = out.ok ? "ok" : "err";
+      msg.textContent = out.message || (out.ok ? "Saved." : "Save failed."); }
+    if (out.ok){ cageDraft = null; cageNameDraft = ""; cageKey = ""; tick(); }
+  } catch (e) {
+    if (msg){ msg.className = "err";
+      msg.textContent = "Save failed — check the panel and try again."; }
+  }
+}
 async function saveZones(){
   const msg = $("zonesmsg");
   if (msg){ msg.className = ""; msg.textContent = "Saving…"; }
@@ -4216,7 +4392,7 @@ class PanelState:
                  feedback_root: str = "", model_downloader=None,
                  crash_log_dir: str = "", activity_summary=None,
                  tracker=None, diagnostics_provider=None,
-                 test_connection=None, learn_state_path: str = "",
+                 test_connection=None, learn_state_path: str = "", cage_objects_path: str = "",
                  learn_test_runner=None, learn_cycle_starter=None):
         # "What to look for" chooser (v1.5.3): the folder the panel
         # scans, display-only, for model files the owner can pick
@@ -4258,6 +4434,14 @@ class PanelState:
         # the real Kaggle CLI via learn.test_connection.
         self._learn_state_path = (learn_state_path
                                   or learn.DEFAULT_STATE_PATH)
+        # Cage objects (held feature): the owner's named cage
+        # objects + baselines, from their own JSON file — never
+        # from zones_json, never from activity. Missing or
+        # malformed file loads as [] (see cage_objects.load).
+        self._cage_objects_path = (
+            cage_objects_path or cage_objects.DEFAULT_PATH)
+        self._cage_objects = cage_objects.load(self._cage_objects_path)
+        self._cage_pending: dict = {}
         self._learn_test_runner = learn_test_runner
         self._learn_cycle_starter = learn_cycle_starter
         self._diagnostics_last: dict | None = None
@@ -4808,6 +4992,75 @@ class PanelState:
                        "restarting to apply it, like a Settings save. "
                        "Behaviour history recording stops."))
 
+    # -- Cage objects -------------------------------------------------
+    # Named objects the owner marks on a cage picture (Zones tab),
+    # remembered by box + baseline signature (app/cage_objects.py).
+    # Zones/activity/detection are untouched: this is a separate
+    # file, a separate check, and a separate status list. The
+    # model never identifies these objects — the name is the
+    # owner's, the identity is the drawn box, and "moved" is a
+    # patch change plus a similar patch found elsewhere, not a
+    # re-identification. The panel hint says exactly that.
+    def cage_objects_view(self) -> list:
+        with self._lock:
+            return [cage_objects.public_view(o)
+                    for o in list(self._cage_objects)]
+
+    def _cage_persist(self) -> None:
+        # Never break the panel for a storage failure: a failed
+        # write just means the change does not survive a restart.
+        try:
+            cage_objects.save(self._cage_objects_path, self._cage_objects)
+        except OSError:
+            pass
+
+    def cage_save(self, name, box) -> tuple[bool, str]:
+        try:
+            box = cage_objects.validate_box(box)
+            name = cage_objects.validate_name(name)
+        except (ValueError, TypeError) as exc:
+            return False, str(exc)
+        with self._lock:
+            frame = cage_objects.jpeg_to_frame(self._frame)
+            if frame is None:
+                return False, ("No picture yet — wait for a frame, "
+                               "then save the object again.")
+            objects, obj = cage_objects.add_object(
+                list(self._cage_objects), name, box, frame)
+            self._cage_objects = objects
+            self._cage_persist()
+        return True, f"Remembered “{obj['name']}” — watching its place."
+
+    def cage_rebaseline(self, obj_id, box=None) -> tuple[bool, str]:
+        with self._lock:
+            frame = cage_objects.jpeg_to_frame(self._frame)
+            if frame is None:
+                return False, ("No picture yet — wait for a frame, "
+                               "then try again.")
+            try:
+                if box is not None:
+                    box = cage_objects.validate_box(box)
+                objects, obj = cage_objects.rebaseline(
+                    list(self._cage_objects), str(obj_id), frame, box)
+            except (KeyError, ValueError) as exc:
+                return False, str(exc)
+            self._cage_objects = objects
+            self._cage_pending.pop(str(obj_id), None)
+            self._cage_persist()
+        return True, (f"“{obj['name']}” re-remembered where it is now — "
+                      "it will stop alerting on the new place.")
+
+    def cage_remove(self, obj_id) -> tuple[bool, str]:
+        with self._lock:
+            before = len(self._cage_objects)
+            self._cage_objects = cage_objects.remove_object(
+                list(self._cage_objects), str(obj_id))
+            self._cage_pending.pop(str(obj_id), None)
+            if len(self._cage_objects) == before:
+                return False, "That object is already gone."
+            self._cage_persist()
+        return True, "Object forgotten."
+
     def learn_prepare(self) -> tuple[bool, str]:
         state = learn.load_state(self._learn_state_path)
         _base, package_dir, watermark_path = learn.learn_paths(
@@ -5312,6 +5565,24 @@ class PanelState:
                 self._candidate = None
                 self._detection_frame_at = self._frame_at
 
+            # Cage objects: check baselined objects against this
+            # new frame (skipped on a frozen feed — a stale
+            # picture is not fresh evidence, same rule as
+            # inference). Only a confirmed status flip persists,
+            # so a last_checked update alone never writes the
+            # file every scan. A storage failure never breaks
+            # the frame update.
+            if (frame is not None and not self._stale
+                    and self._cage_objects):
+                arr = cage_objects.jpeg_to_frame(frame)
+                if arr is not None:
+                    new_objs, changed = cage_objects.check_all(
+                        self._cage_objects, arr, self._frame_at,
+                        self._cage_pending)
+                    self._cage_objects = new_objs
+                    if changed:
+                        self._cage_persist()
+
     def live_frame_bytes(self) -> bytes | None:
         """The live view's newest frame right now, or None."""
         data, _seq = self.live_latest()
@@ -5606,6 +5877,8 @@ class PanelState:
         base["detections"] = detections
         base["detection_frame_at"] = detection_frame_at
         base["zones"] = self._resolved_zones()
+        base["cage_objects"] = [
+            cage_objects.public_view(o) for o in list(self._cage_objects)]
         # Zones drawer canvas (v1.6.0): a frozen live frame when
         # the live view is actually delivering frames, else the
         # newest snapshot, else nothing — the page says which,
@@ -7178,6 +7451,45 @@ def _make_handler(state: PanelState):
                                           "message": "activity_enabled must be true or false."})
                     return
                 ok, message = state.activity_toggle(raw in ("true", "1", "on", "yes"))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/cage-objects/save":
+                # Cage objects: save a named object + its box,
+                # baselined from the latest frame. Token-guarded
+                # like the other panel writes; the box arrives
+                # as a JSON [x1, y1, x2, y2] form field.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                try:
+                    box = json.loads(form.get("box", ""))
+                except (ValueError, TypeError):
+                    box = None
+                ok, message = state.cage_save(
+                    form.get("name", ""), box)
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/cage-objects/rebaseline":
+                # Cage objects: "this is where it is now" — take
+                # a fresh baseline for one object, stop alerting
+                # on its new place. Token-guarded.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                try:
+                    rbox = json.loads(form.get("box", ""))                         if form.get("box") else None
+                except (ValueError, TypeError):
+                    rbox = None
+                ok, message = state.cage_rebaseline(
+                    form.get("id", ""), rbox)
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/cage-objects/remove":
+                # Cage objects: forget one object. Token-guarded.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.cage_remove(form.get("id", ""))
                 self._send_json(200 if ok else 400,
                                 {"ok": ok, "message": message})
             elif path == "/api/learn/start":

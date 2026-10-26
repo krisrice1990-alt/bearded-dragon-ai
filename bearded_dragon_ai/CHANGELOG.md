@@ -1,12 +1,27 @@
-## 1.12.28 — AI toggle switches in one Settings card
+## 1.12.29 — Zones: cage objects (baseline memory, no object AI yet)
 
-Owner request (2026-10-26, narrowed): "No I just want the AI toggle switches" — move ONLY the AI on/off switches into one spot in Settings, not all AI settings. The two scattered switches were Learning (Teach -> Learn) and Activity tracking (Presence -> Behaviour history); they now live in one "AI toggles" card in Settings, and nowhere else.
+Owner request (2026-10-26): Zones should remember the objects in the cage, so if one gets moved the app knows it was moved / what the object is. Built on top of the existing Zones tab (basking/hide/feed rectangles + activity, untouched).
 
-What moved, and what did not: Learning ON/OFF and Activity tracking ON/OFF moved to Settings -> AI toggles, keeping their old ids, old endpoints (/api/learn/toggle, /api/activity/toggle), and old Supervisor-options paths — one source of truth per switch, no name attribute, so a Settings save can never carry or clear them (fence intact). Model choice v1/v3 + Download v3 button, Kaggle sign-in form, and Prepare/Start/Approve buttons were NOT moved and stay where they were. AI detection on/off is not a switch at all (derived from the model choice: "None — motion only" vs a model file), so there is no third switch to move. Old spots now carry a pointer ("... now in Settings -> AI toggles"); status texts stay where they were (Behaviour history on/off line, Learn cycle status line) — only the switches moved. The Settings card is built once by renderSettings (the Settings pane is built on demand), so its handlers are bound when the card is built, and the 3-second tick syncs both switches from status settings.
+- Zones tab gains a "Cage objects" panelbox below the zones drawer, with its own drag-a-rectangle drawer on the latest frame.jpg. Drag a rectangle around something, name it, Save object. List shows each object: In place / Moved / Not seen / No baseline yet.
+- How it remembers: each object stores its box + a baseline signature (patch mean colour minus whole-frame mean, so a uniform brightness change alone does not read as "moved"). On every new non-frozen frame the panel re-checks: Moved = box picture changed AND a similar patch found elsewhere (new place reported); Not seen = box changed, no similar patch found anywhere. A status only flips after 2 consecutive scans agree, so Spike walking past does not cry "moved".
+- "This is where it is now": drag a rectangle where the object is now, tap that button — its box moves there and it takes a fresh baseline, so the alert stops. Remove forgets an object.
+- Storage is its own file /share/animal_detector/cage_objects.json — never zones_json, never activity. Missing/malformed file loads as empty. Panel-only: no new MQTT/HA entity in this release (HA automations on "object moved" would need a new MQTT discovery entity — flagged as follow-up, deliberately left out so existing discovery is not disturbed).
+- Honest limits, shown in the panel hint: the model only knows bearded_dragon (+ heating_lamp output, filtered out in 1.12.27). It does NOT AI-identify a water bowl, branch, etc. Identity = the owner's name + drawn box; "moved" = patch change + similar patch elsewhere, not re-identification. Works only because the camera is fixed in one position — move the camera and every baseline is wrong, re-mark. "Not seen" can also mean Spike is standing in front of it, it is covered, or the light changed a lot.
+- Object AI (YOLO11n COCO etc.) is NOT in this push — that is a separate future update, as the owner directed.
 
-Rebased onto 1.12.27 (dragon-only), so the dragon-only detection/MQTT/panel changes are preserved, not reverted.
+Tests: new test_cage_objects.py in both builds (16 tests), plus full suites on the exact push tree.
 
-Tests: new test_ai_toggles.py in both builds (4 tests: old spots have no switches but have pointers, Settings card contains both switches with old endpoints and no name attributes, activity endpoint persists, learn endpoint gated + persists), updated location assertions in test_activity_toggle.py and test_learn_panel.py, updated section-order list in test_panel.py, plus full suites on the exact push tree.
+
+## 1.12.28 — AI toggle switches in one Settings card (switches only)
+
+Owner request (2026-10-26): AI setting toggles were scattered — Learning in Teach -> Learn, Activity tracking in Presence -> Behaviour history — "everything is not everywhere". Narrowed scope per owner correction: switches ONLY.
+
+- New Settings card "AI toggles" holds the two AI on/off switches that used to live in other tabs: Learning on/off and Activity tracking on/off, with their old ids, old endpoints (/api/learn/toggle, /api/activity/toggle) and old Supervisor-options paths, so there is still one source of truth per switch. They have no name attribute, so a Settings save can never carry or clear them.
+- Old spots now show a pointer ("now in Settings -> AI toggles") instead of a duplicate switch. Model choice (v1/v3 + Download), Kaggle sign-in, and Prepare/Start/Approve buttons were NOT moved and stay where they were. AI detection on/off is not a switch: it is derived from the model choice (None — motion only vs a model file), so there is no third switch to move.
+- Status texts stay in their old spots; only the switches moved. Dragon-only (1.12.27) and 1.12.26 lamp-card filter preserved.
+- Object AI (YOLO11n COCO etc.) is NOT in this push — that is a separate future update.
+
+Tests: new test_ai_toggles.py in both builds, plus full suites on the exact push tree.
 
 
 ## 1.12.27 — Dragon-only: heating_lamp removed from detection, MQTT and panel
@@ -23,6 +38,21 @@ NOT removed yet, honestly: the v1/v3 ONNX files still contain a lamp output clas
 Owner test: update to 1.12.27, Presence/detection shows bearded_dragon only, no lamp entities/cards/lines; HA MQTT orphans for heating_lamp removed by hand if they linger.
 
 Tests: new test_dragon_only.py in both builds (5 tests), updated worker/panel tests to dragon-only expectations, plus full suites on the exact push tree.
+
+
+## 1.12.26 — Heating-lamp presence card removed (panel only)
+
+Owner request (2026-10-26): the Presence tab showed a heating_lamp card saying "Not seen" with a "Last seen" line, and the owner asked to get rid of it, clarifying "you have no way to put the settings in there so get rid of it" — i.e. no settings toggle for tracked classes, just remove the card.
+
+Verified first: there is no user-facing tracked-classes setting to use instead ("No classes tracked" in reports is just the status classes list being empty, not a setting), and no such setting was added.
+
+Fix, panel only, both builds: the Presence-tab card list now filters heating_lamp out before rendering, so only the bearded_dragon card remains — no heating_lamp "Not seen", no "Last seen" line for the lamp. heating_lamp stays a model class: detection, MQTT, presence logic, lamp-alone-never-asks, lessons and Learn are untouched, and the status feed still carries both classes (the filter lives only in the JS card renderer). Presence-change events history is untouched (history, not a card).
+
+Owner test: update to 1.12.26, Presence tab shows the bearded_dragon card only, heating_lamp Not seen / Last seen gone, detection/lessons/Learn unchanged.
+
+Tests: new test_presence_lamp_card.py in both builds (5 tests: card filter present, shipped filter expression run in node keeps only bearded_dragon, model still has heating_lamp, no tracked-classes setting added, status still emits both classes), plus full suites on the exact push tree.
+
+
 
 ## 1.12.26 — Heating-lamp presence card removed (panel only)
 
