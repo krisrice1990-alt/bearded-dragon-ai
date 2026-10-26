@@ -2884,7 +2884,18 @@ function renderTeachLive(s){
   // to its snapshots picture.
   const stayingLive = teachLiveMode.indexOf("live:") === 0 &&
     !teachLiveFailed && s.live_mode !== "none";
+  // v1.12.24 HTTP-JPEG: there is no live source object, so
+  // live_mode is "none" and the old code fell to "nolive"
+  // even with fresh polled frames — the exact "Live view
+  // isn't available right now" the owner saw. HTTP-JPEG
+  // gets its own stills mode: the latest polled frame.jpg,
+  // refreshed on the tick and labelled by frame time, never
+  // "LIVE" and never live.mjpg. No frame yet gets an honest
+  // polling state, not a broken image.
+  const isHttpJpeg = s.source_mode === "http_jpeg";
   const mode = ((s.live && !teachLiveFailed) || stayingLive) ? "live"
+    : (isHttpJpeg && s.has_frame) ? "httpjpeg"
+    : isHttpJpeg ? "httpjpeg-noframe"
     : (s.live_mode === "snapshots" || teachLiveFailed
       ? "snapshots" : "nolive");
   const key = mode + ":" + (s.live_source || "");
@@ -2955,6 +2966,20 @@ function renderTeachLive(s){
         'didn\'t answer, showing the newest pictures instead. ' +
         'When the AI spots your animal, the box is drawn on ' +
         'the picture it was worked out from.</div>';
+    } else if (mode === "httpjpeg"){
+      abortTeachParser();
+      $("teachlive").innerHTML =
+        '<div class="livewrap"><img id="teachliveimg" ' +
+        'alt="Latest HTTP-JPEG frame the detector saw">' +
+        '<div class="detoverlay" id="teachoverlay"></div>' +
+        '<div class="detcaption" id="teachdetcaption" hidden></div></div>' +
+        '<div class="hint" id="teachlivehint">Latest frame — HTTP-JPEG</div>';
+    } else if (mode === "httpjpeg-noframe"){
+      abortTeachParser();
+      $("teachlive").innerHTML =
+        '<div class="livewrap"><div class="noframe">' +
+        'No frame yet — HTTP-JPEG polling</div></div>' +
+        '<div class="hint">Polling the HTTP-JPEG snapshot URL — the latest frame will appear here as soon as one arrives. You can still teach from the photos below.</div>';
     } else {
       abortTeachParser();
       $("teachlive").innerHTML =
@@ -2987,7 +3012,7 @@ function renderTeachLive(s){
         }
       }
     }
-  } else if (mode === "snapshots"){
+  } else if (mode === "snapshots" || mode === "httpjpeg"){
     const img = $("teachliveimg");
     if (img && s.has_frame && (s.frame_at !== teachSnapFrameAt || teachSnapWarmSrc)){
       teachSnapFrameAt = s.frame_at;
@@ -2997,6 +3022,11 @@ function renderTeachLive(s){
     }
     if (img && img.naturalWidth > 0) pinTeachHeight();
     paintDetections($("teachoverlay"), $("teachdetcaption"), s, false);
+    if (mode === "httpjpeg"){
+      const hint = $("teachlivehint");
+      if (hint) hint.textContent = "Latest frame — HTTP-JPEG" +
+        (s.frame_at ? " — " + new Date(s.frame_at).toLocaleTimeString() : "");
+    }
   }
 }
 // The ask's focused picture (v1.6.0; teach list + any
@@ -3020,7 +3050,19 @@ function liveTarget(s){
   const dets = Array.isArray(s.detections) ? s.detections : [];
   const sure = dets.find(d => d.label === "bearded_dragon");
   const hasLive = !!(sure || (cand && cand.uncertain));
-  if (!s.live || !hasLive){
+  // v1.12.24 HTTP-JPEG: no live source, so s.live is false
+  // even with fresh polled frames — but a frame-paired
+  // detection on the latest polled frame is the same live
+  // moment as RTSP. PanelState clears detections when a
+  // newer frame arrives without them, so require the
+  // frame-pair match when both times are known: the ask
+  // is then about exactly the frame the draw would freeze.
+  const isHttpJpeg = s.source_mode === "http_jpeg";
+  const framePaired = !(s.detection_frame_at && s.frame_at &&
+    s.detection_frame_at !== s.frame_at);
+  const hasLiveMoment = !!(s.live ||
+    (isHttpJpeg && s.has_frame && framePaired));
+  if (!hasLiveMoment || !hasLive){
     liveAskSuppressed = false;
     return null;
   }
@@ -3114,7 +3156,9 @@ function renderAsk(s){
         ? "The latest snapshot"
         : "A snapshot — " + snapCaption(target.filename));
     } else {
-      meta.push("In the live view right now");
+      meta.push(s.source_mode === "http_jpeg"
+        ? "In the latest HTTP-JPEG frame"
+        : "In the live view right now");
     }
     if (target.kind === "live" && target.sure){
       meta.push("the AI thinks this is Spike — is that right?");
@@ -5133,6 +5177,15 @@ class PanelState:
         filing a different moment.
         """
         data, _seq = self.live_latest()
+        if data is None and self._source_mode == "http_jpeg":
+            # v1.12.24: HTTP-JPEG has no live source object, so
+            # live_latest() is always None — but its latest
+            # polled frame IS the frame on show in Teach, and
+            # the frame the detections were computed from.
+            # Freeze that frame for drawing on, never a faked
+            # picture and never a stale live-source frame.
+            with self._lock:
+                data = self._frame
         if data is None:
             return None, 0
         with self._lock:
