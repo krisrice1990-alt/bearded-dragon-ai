@@ -1013,6 +1013,7 @@ _PAGE_HTML = r"""
       <button type="button" id="learn-rollback" class="savebtn outline">Roll back model</button>
     </div>
     <p class="sub">Prepare package stages a local training package from the lessons you have taught — it uploads nothing. Approve installs a trained candidate (it refuses until training from the panel exists). Roll back restores the previous model.</p>
+    <div class="reportrow"><button type="button" id="learn-copy-report" class="savebtn outline">Copy Learn report</button><span class="sub" id="learnreportmsg"></span></div>
     <p class="sub" id="learnmsg"></p>
   </div>
   </section>
@@ -2257,6 +2258,31 @@ async function copyReport(){
     if (msg) msg.textContent = "Could not copy the report.";
   }
 }
+async function copyLearnReport(){
+  // Learn bug report (v1.12.25): same clipboard pattern as
+  // "Copy full report" — fetch the plain-text report and put
+  // it on the clipboard locally, nothing posted anywhere.
+  // The report itself never contains a secret (see
+  // PanelState.learn_report).
+  const msg = $("learnreportmsg");
+  try {
+    const r = await fetch("api/learn-report", {cache: "no-store"});
+    if (!r.ok) throw new Error("learn report unavailable");
+    const text = await r.text();
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text; document.body.appendChild(ta);
+      ta.select(); document.execCommand("copy"); ta.remove();
+    }
+    if (msg) msg.textContent = "Copied — paste it to your AI.";
+  } catch (e) {
+    if (msg) msg.textContent = "Could not copy the Learn report.";
+  }
+}
+const learnCopyBtn = $("learn-copy-report");
+if (learnCopyBtn) learnCopyBtn.addEventListener("click", copyLearnReport);
 const SETTINGS_GROUPS = [
   {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold"]},
   {title: "AI model", keys: ["model_version"]},
@@ -3975,7 +4001,18 @@ async function loadLearn(){
         rolled_back: "Rolled back to the previous model.",
       };
       if (s.status && cycleText[s.status]){
-        textEl.textContent = cycleText[s.status];
+        let line = cycleText[s.status];
+        if (s.status === "failed"){
+          // v1.12.25 diagnosability: the panel used to show only
+          // the generic "failed" line while the real reason sat
+          // in learn state last_error, which nothing rendered.
+          // Show it (plain text, never a key) plus gate reasons.
+          if (s.last_error) line += " — " + s.last_error;
+          const reasons = s.gate_report && Array.isArray(s.gate_report.reasons)
+            ? s.gate_report.reasons : [];
+          if (reasons.length) line += " Gate: " + reasons.join("; ");
+        }
+        textEl.textContent = line;
       } else {
         textEl.textContent = s.enabled
           ? "Learning is on — lessons package at threshold, Kaggle trains, and you approve each new model here."
@@ -4608,8 +4645,8 @@ class PanelState:
     # (deferred restart, like a Settings save). The panel
     # never holds the real Kaggle key (masked "set"), so no
     # cycle step here can call Kaggle — prepare only stages
-    # a local package from filed lessons; training execution
-    # (dataset upload + kernels push) is the next piece and
+    # a local package from filed lessons; Start triggers the
+    # worker's cycle (dataset upload + kernel push), and
     # approve refuses cleanly until a trained candidate exists.
     def learn_toggle(self, enabled: bool) -> tuple[bool, str]:
         """Flip learn_enabled from the Learn section itself.
@@ -4699,6 +4736,36 @@ class PanelState:
                            "signal).")
         except Exception as exc:  # noqa: BLE001 - surfaced, no key
             return False, f"Package failed: {exc}"
+        # v1.12.25 double-Prepare trap: a second Prepare merges
+        # zero new lessons (the watermark already advanced) and
+        # used to overwrite a good package with merged=0, so the
+        # next Start failed "no new lessons to train on". Keep
+        # the previous good package instead, and say so.
+        old_pkg = state.get("package") if isinstance(
+            state.get("package"), dict) else None
+        old_good = bool(
+            old_pkg and state.get("status") == "prepared"
+            and int(old_pkg.get("merged") or 0) > 0
+            and os.path.isfile(os.path.join(package_dir, "data.yaml")))
+        if len(report["merged"]) == 0 and old_good:
+            with self._lock:
+                # Status/package intentionally untouched: the
+                # previous package is still the staged one.
+                learn.save_state(self._learn_state_path, state)
+            return True, (
+                f"No new lessons since the last package — keeping "
+                f"the previous package ({old_pkg['merged']} lessons over "
+                f"{len(old_pkg.get('days') or [])} days, "
+                f"{old_pkg.get('rebox_queue', 0)} waiting to be re-boxed). "
+                "Tap Start retrain to train on Kaggle's GPU (learning must be "
+                "on first). Nothing has been uploaded or trained yet.")
+        if len(report["merged"]) == 0:
+            # No good package to keep: do not pretend a 0-lesson
+            # package is ready — Start would only fail on it.
+            return False, (
+                "No new lessons could be staged — teach the AI first "
+                "(boxed answers are the training signal), or re-box "
+                "a 'yes' answer, then Prepare again.")
         with self._lock:
             state["status"] = "prepared"
             state["package"] = {
@@ -4722,9 +4789,8 @@ class PanelState:
         cand = state.get("candidate") or {}
         if not (cand.get("path") and cand.get("sha256")
                 and cand.get("run_name")):
-            return False, ("No trained candidate yet — training "
-                           "execution is still being built; "
-                           "nothing installed.")
+            return False, ("No trained candidate yet — start a "
+                           "retrain cycle first; nothing installed.")
         if self._on_save is None:
             return False, "Approve cannot save from this page."
         try:
@@ -6172,6 +6238,120 @@ class PanelState:
              "what it still needs to learn.")
         return "\n".join(out) + "\n"
 
+    def learn_report(self) -> str:
+        """Plain-text Learn bug report (v1.12.25).
+
+        One tap in the Teach -> Learn section ("Copy Learn
+        report") produces this, so the owner can paste it to
+        Muse instead of describing a failed cycle from memory.
+        It is built ONLY from learn_status() (public_state:
+        status, last_error, gate_report, package, cycle — never
+        a key), lesson counts, and the running model/version
+        from status(). It never prints a secret: the Kaggle key
+        appears only as "key set: yes/no", never the value, never
+        a fragment, and the key's field name is not printed at
+        all. A running cycle reports running + step, never a
+        stale failed line (last_error is shown only when the
+        status is actually failed). No state file yet means the
+        report says so honestly, with no invented numbers.
+        """
+        lst = self.learn_status()
+        st = self.status()
+        out: list[str] = []
+
+        def line(text: str = "") -> None:
+            out.append(text)
+
+        def section(title: str) -> None:
+            line()
+            line(title)
+            line("-" * len(title))
+
+        line("Bearded Dragon Detector — Learn report")
+        line("Generated: "
+             + datetime.now().astimezone().isoformat())
+        update = st.get("update") or {}
+        line("Add-on version: " + str(
+            update.get("current")
+            or "unknown (no update check result)"))
+        line("Panel started: " + str(st.get("started_at") or "unknown"))
+        ai = st.get("ai_status") or {}
+        line("Running model: " + str(ai.get("model_path") or "none")
+             + (f" (version {ai.get('model_version')})"
+                if ai.get("model_version") else ""))
+
+        section("Learn sign-in")
+        line("Learning on: " + ("yes" if lst.get("enabled") else "no"))
+        line("Signed in as: " + (str(lst.get("username"))
+                                  if lst.get("username") else "not signed in"))
+        line("Kaggle key set: " + ("yes" if lst.get("token_set") else "no"))
+        username = str(lst.get("username") or "")
+        line("Dataset: " + (username + "/animal-detector-dataset"
+                            if username
+                            else "unknown (not signed in)"))
+
+        section("Learn cycle")
+        has_state = os.path.isfile(self._learn_state_path)
+        if not has_state:
+            line("Learn state: none yet — no Prepare, Start, or "
+                 "cycle has been recorded.")
+        running = bool(lst.get("cycle_running"))
+        cycle = lst.get("cycle") or {}
+        line("Cycle status: " + str(lst.get("status") or "unknown"))
+        if running:
+            line("Cycle: running — step "
+                 + str(cycle.get("step") or "unknown")
+                 + (f" (run {cycle.get('run_slug')}"
+                    if cycle.get("run_slug") else "")
+                 + (f", attempt {cycle.get('attempt')})"
+                    if cycle.get("attempt") else ")")
+                 if cycle else " (step unknown)")
+            line("Note: a previous cycle error is not shown while "
+                 "a cycle is running.")
+        else:
+            if cycle:
+                line("Cycle: run " + str(cycle.get("run_slug") or "unknown")
+                     + ", attempt " + str(cycle.get("attempt") or "unknown")
+                     + ", step " + str(cycle.get("step") or "unknown")
+                     + (f", dataset version "
+                        f"{cycle.get('dataset_version')}"
+                        if cycle.get("dataset_version") is not None
+                        else ""))
+            if lst.get("status") == "failed":
+                line("Last error: " + str(lst.get("last_error")
+                                          or "unknown (no reason recorded)"))
+                gate = lst.get("gate_report") or {}
+                reasons = gate.get("reasons") or []
+                if reasons:
+                    line("Gate reasons: " + "; ".join(str(r) for r in reasons))
+                if gate.get("outcome"):
+                    line("Gate outcome: " + str(gate.get("outcome")))
+        pkg = lst.get("package") or {}
+        if pkg:
+            line("Package: merged " + str(pkg.get("merged"))
+                 + ", skipped " + str(pkg.get("skipped"))
+                 + ", rebox queue " + str(pkg.get("rebox_queue"))
+                 + ", days " + str(pkg.get("days")))
+        else:
+            line("Package: none staged yet.")
+
+        section("Lessons")
+        try:
+            ask = self.ask_status()
+            _lessons, total = self.lessons_status()
+        except Exception:
+            ask, total = {}, 0
+        line(f"Lessons given: {total}")
+        line(f"Yes: {ask.get('yes', 0)}")
+        line(f"No: {ask.get('no', 0)}")
+        line(f"Boxed: {ask.get('boxed', 0)}")
+        line("Frames waiting for your answer: "
+             f"{ask.get('awaiting', 0)}")
+        line()
+        line("Safe to paste to Muse: this report contains no "
+             "Kaggle key, password, or token.")
+        return "\n".join(out) + "\n"
+
     def _resolved_zones(self) -> list:
         """The Zones drawer's zone list (Zones v2, v1.7.0):
         zones_json parsed when it holds a list, else the
@@ -6465,6 +6645,13 @@ def _make_handler(state: PanelState):
                                "Content-Disposition":
                                    "attachment; filename="
                                    "\"animal-detector-learning-report.txt\""})
+            elif path == "/api/learn-report":
+                # Learn bug report (v1.12.25): plain text, copied
+                # by the panel's "Copy Learn report" button, never
+                # posted anywhere. Safe to paste: learn_report()
+                # never includes a key or password value.
+                self._send(200, state.learn_report().encode("utf-8"),
+                           "text/plain; charset=utf-8")
             elif path == "/api/diagnostics":
                 # v1.10.0: the last diagnostics run (or an empty
                 # "not run yet" result) as JSON.

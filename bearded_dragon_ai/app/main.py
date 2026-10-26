@@ -244,6 +244,16 @@ class Worker:
                  ha_stream=_AUTO_HA_STREAM, correlator=None,
                  http_jpeg_source=None):
         self.config = config
+        # v1.12.25: clear a cycle wedged by a restart before
+        # anything else can refuse "already running" on it.
+        # Helper is a no-op when no state file exists, and it
+        # never raises out of construction.
+        try:
+            if learn.clear_stale_cycle(learn.DEFAULT_STATE_PATH):
+                log.info("learn cycle interrupted by restart — "
+                         "marked failed, lock released")
+        except Exception:
+            log.exception("learn stale-cycle clear failed")
         self.ha = ha
         self.detector = detector
         self.publisher = publisher
@@ -1768,12 +1778,20 @@ class Worker:
                       "keeps running meanwhile.")
 
     def _run_learn_cycle(self) -> None:
+        # v1.12.25 diagnosability: the cycle result used to be
+        # discarded, so a normal failure was silent in the log
+        # and only visible (generically) in the panel. Log the
+        # terminal result — it carries no key, only status and
+        # the safe CycleError reason.
         try:
-            kaggle_cycle.run_train_cycle(
+            result = kaggle_cycle.run_train_cycle(
                 self.config,
                 str(self.config.get(
                     "feedback_root", "/share/animal_detector/feedback")),
                 learn.DEFAULT_STATE_PATH)
+            log.info("learn cycle finished: ok=%s status=%s reason=%s",
+                     result.get("ok"), result.get("status"),
+                     result.get("reason"))
         except Exception:
             log.exception("learn cycle failed")
 

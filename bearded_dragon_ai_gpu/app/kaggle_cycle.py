@@ -486,6 +486,21 @@ def _gate_candidate(config: dict, candidate_onnx: str, summary: dict,
         per_class, onnx_path=candidate_onnx)
 
 
+def _count_package_images(package_dir: str) -> int:
+    """Images staged in a package dir, across splits. Used
+    only to recover a package whose state was clobbered to
+    merged=0 by a pre-1.12.25 second Prepare (the files on
+    disk were never deleted by that merge)."""
+    count = 0
+    for split in ("train", "valid", "test"):
+        img_dir = os.path.join(package_dir, split, "images")
+        if not os.path.isdir(img_dir):
+            continue
+        count += len([n for n in os.listdir(img_dir)
+                      if n.lower().endswith((".jpg", ".jpeg", ".png"))])
+    return count
+
+
 def run_train_cycle(config: dict, feedback_root: str, state_path: str,
                     runner=None, sleep=time.sleep, today=None,
                     evaluator=None, script_src: str | None = None) -> dict:
@@ -509,6 +524,18 @@ def run_train_cycle(config: dict, feedback_root: str, state_path: str,
     base, package_dir, _watermark = learn.learn_paths(state_path)
     work_dir = os.path.join(base, "cycle")
     os.makedirs(work_dir, exist_ok=True)
+    # v1.12.25 (the first-cycle blocker): the prepared check
+    # used to run AFTER status was overwritten to "training",
+    # so it was always False — every Prepare -> Start cycle
+    # re-merged, found zero new lessons (watermark advanced),
+    # and failed "no new lessons to train on", even though a
+    # good package was staged. Capture it BEFORE overwriting.
+    was_prepared = (state.get("status") == "prepared"
+                    and isinstance(state.get("package"), dict)
+                    and os.path.isfile(
+                        os.path.join(package_dir, "data.yaml")))
+    prepared_merged = int((state.get("package") or {}).get("merged") or 0) \
+        if was_prepared else 0
     state["cycle_running"] = True
     state["status"] = "training"
     learn.save_state(state_path, state)
@@ -517,12 +544,15 @@ def run_train_cycle(config: dict, feedback_root: str, state_path: str,
         # fresh (re-merging it would find zero new lessons —
         # the watermark already advanced — and wrongly fail).
         # Otherwise merge now (same rules, same watermark).
-        prepared = (state.get("status") == "prepared"
-                    and isinstance(state.get("package"), dict)
-                    and os.path.isfile(
-                        os.path.join(package_dir, "data.yaml")))
+        prepared = was_prepared
         if prepared:
-            lesson_count = int(state["package"].get("merged") or 0)
+            lesson_count = prepared_merged
+            if lesson_count == 0:
+                # Recovery for an already-clobbered package
+                # (pre-1.12.25 second Prepare set merged=0 but
+                # never deleted the staged files): count the
+                # staged images instead of failing outright.
+                lesson_count = _count_package_images(package_dir)
         else:
             report = learn.merge_lessons(feedback_root, package_dir,
                                          watermark_path=os.path.join(

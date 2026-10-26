@@ -174,6 +174,29 @@ def sign_in_state(state: dict, username: str) -> dict:
     return state
 
 
+def clear_stale_cycle(state_path: str) -> bool:
+    """v1.12.25 restart wedge: a restart mid-cycle (sign-in /
+    toggle both cause deferred restarts) used to leave
+    cycle_running=True with status "training" forever, so every
+    later Start refused "already running". The kaggle_cycle
+    docstring promised the next start would mark it failed —
+    that handling was never implemented. Clear it here: mark
+    the cycle failed with "interrupted by restart" and release
+    the lock. Never auto-resume a half-known Kaggle state.
+    Returns True only when a stale cycle was cleared. A
+    missing state file is untouched (no file is created)."""
+    if not os.path.isfile(state_path):
+        return False
+    state = load_state(state_path)
+    if not state.get("cycle_running") or state.get("status") != "training":
+        return False
+    state["cycle_running"] = False
+    state["status"] = "failed"
+    state["last_error"] = "interrupted by restart"
+    save_state(state_path, state)
+    return True
+
+
 def logout_options() -> dict:
     """Options update a Logout must apply via Supervisor options.
 

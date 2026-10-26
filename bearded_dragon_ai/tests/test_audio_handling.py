@@ -337,7 +337,7 @@ class TestAudioConfig(unittest.TestCase):
         with open(os.path.join(ADDON, "config.yaml"),
                   encoding="utf-8") as fh:
             data = yaml.safe_load(fh)
-        self.assertEqual(data["version"], "1.12.24")
+        self.assertEqual(data["version"], "1.12.25")
         self.assertEqual(data["name"], "Bearded Dragon Detector")
         self.assertEqual(data["panel_title"], "Bearded Dragon Detector")
         options = data["options"]
