@@ -128,15 +128,21 @@ DEFAULTS = {
     # device is ever created, no failed attempt. ON is the old
     # behaviour (probe once, VA-API first, CPU on failure).
     "use_vaapi": False,
-    # Audio / handling (v1.11.0): listen to the camera's
-    # microphone through the SAME RTSP stream as the picture
-    # (see app/rtsp_source.py) — there is no separate audio
-    # URL. OFF by default: listening in a room must be the
-    # owner's explicit switch. The threshold is short-window
-    # RMS loudness (0.01..0.9). Audio needs live_stream_url
-    # set: Home Assistant's camera_proxy carries video only,
-    # so there is no audio to hear without the RTSP stream,
+    # Audio / handling (v1.11.0, + http_jpeg audio-only
+    # listener): listen to the camera's microphone through
+    # the RTSP stream — in direct_rtsp mode the SAME stream
+    # as the picture (see app/rtsp_source.py), in http_jpeg
+    # mode a separate audio-only RTSP listener (see
+    # app/rtsp_audio_source.py) while video stays on
+    # HTTP-JPEG. There is no separate audio URL. OFF by
+    # default: listening in a room must be the owner's
+    # explicit switch. The threshold is short-window RMS
+    # loudness (0.01..0.9). Audio needs live_stream_url set:
+    # Home Assistant's camera_proxy carries video only, so
+    # there is no audio to hear without the RTSP stream,
     # and the add-on holds no camera credentials of its own.
+    # Audio is loudness measurement only, discarded, never
+    # recorded, stored, or played back.
     "audio_enabled": False,
     "audio_threshold": 0.08,
     # Camera (v1.10.4, restored for HA mode in v1.12.0):
@@ -613,12 +619,23 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigError(
             "audio_enabled needs live_stream_url: paste the "
             "camera's RTSP URL first")
-    if cfg["audio_enabled"] and cfg["source_mode"] != "direct_rtsp":
+    if cfg["audio_enabled"] and cfg["source_mode"] not in (
+            "direct_rtsp", "http_jpeg"):
         raise ConfigError(
-            "audio_enabled needs source_mode direct_rtsp: "
-            "Home Assistant's camera_proxy carries video only, "
-            "so handling noises can only be heard over the "
-            "RTSP stream")
+            "audio_enabled needs source_mode direct_rtsp or "
+            "http_jpeg: Home Assistant's camera_proxy carries "
+            "video only, so handling noises can only be heard "
+            "over the RTSP stream (in http_jpeg mode the AI "
+            "hears a separate audio-only RTSP listener while "
+            "video stays on HTTP-JPEG)")
+    # http_jpeg + audio: video stays on HTTP-JPEG; audio comes
+    # from a separate audio-only RTSP listener on
+    # live_stream_url (see app/rtsp_audio_source.py). It is
+    # allowed here because the RTSP URL is still the camera's
+    # own stream — only the video path changed, not the audio
+    # source. home_assistant_camera stays rejected above: HA
+    # camera_proxy carries video only, so there is no audio
+    # track to listen to in that mode.
 
     if not 30 <= int(cfg["activity_gap_seconds"]) <= 3600:
         raise ConfigError(

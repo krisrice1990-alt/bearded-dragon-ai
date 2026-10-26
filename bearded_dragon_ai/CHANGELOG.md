@@ -1,3 +1,52 @@
+## 1.12.37 — Cage Update picture actually changes + RTSP audio for the AI in JPEG and live
+
+Two owner-approved fixes together, both builds.
+
+Cage Update picture (owner report, live on Felisha, 1.12.36): tapping
+Cage "Update picture" said "Cage picture updated" but the picture did
+not change to the moved-camera view, while Live showed the correct
+view. Root cause: the cage tap checked only api/status has_frame (a
+scan frame exists, not a new one), then reloaded frame.jpg (the
+detector's last scan frame, not the live view) under a new timestamp
+and always printed success. Fix, JS only: updateCagePicture() probes
+liveframe.jpg first (no-store) and swaps to a fresh live still when it
+serves; only if no live frame serves does it fall back to frame.jpg,
+and only when api/status frame_at actually changed since the picture
+on show; otherwise it says plainly "Cage picture has not changed" with
+the old time — no false success in any failure path. Once the picture
+on show is a live still, a later tap with no live frame refuses to
+swap back to scan. Only img.src and the message change: the cage
+section, name input and draft are never rebuilt by this tap or by a
+tick, so the 1.12.33 flash problem does not return. Still a still:
+no live.mjpg, no tick refresh, no auto-move of any zone or object.
+
+RTSP audio for the AI (owner: "so ai can hear it", JPEG + live):
+audio_enabled was forbidden unless source_mode was direct_rtsp, so in
+HTTP-JPEG mode the AI heard nothing even though the camera has an
+RTSP audio track. Now audio is allowed in direct_rtsp and http_jpeg
+(HA camera mode still rejected — camera_proxy is video only). In
+HTTP-JPEG mode video stays on go2rtc JPEG polls and audio runs in
+parallel as a separate audio-only RTSP listener (new
+app/rtsp_audio_source.py: ffmpeg, single thread, -map 0:a:0 -vn,
+16 kHz mono, no video decode), feeding the same loudness/handling
+path as direct RTSP — both modes now go through one shared helper,
+no second divergent live-feed path. AI hears only: loudness is
+measured and discarded, no audio recorded, stored, played back or
+uploaded. A loud noise + Spike's presence changing and staying
+changed logs a possible handling, direction put_in (not seen ->
+seen) or taken_out (seen -> not seen), wording always "Possible
+handling ... Sound alone cannot prove a handling happened" — never
+a certainty; noise alone never makes a handling. Audio failure
+never gates presence: no_audio/error says so plainly and
+video/detection keep working. Audio runs only while the audio
+toggle is ON, so no extra ffmpeg when it is off.
+
+Tests: new test_cage_update_picture_fix.py (7 tests per build) and
+test_rtsp_audio_jpeg.py (20 tests per build), plus full suites on
+the exact push tree. Not verified here: real Supervisor install,
+real phone panel through Ingress, real moved-camera Cage-vs-Live
+angle, or a real put-in handling event on Felisha.
+
 ## 1.12.36 — Zones: manual "Update picture" after moving the camera
 
 The Zones picture is a still, built once per page load and never

@@ -2358,7 +2358,7 @@ function fieldHtmlFor(f, st){
       (k === "audio_enabled"
         ? '<div class="hint">Listen to the camera\'s microphone ' +
           'for handling noises. Off by default — no audio is ' +
-          'recorded or stored.</div>'
+          'recorded or stored. In HTTP-JPEG mode the AI hears a separate audio-only RTSP listener while video stays on HTTP-JPEG.</div>'
         : k === "use_vaapi"
         ? '<div class="hint">Only turn this on if your Home Assistant host has a supported GPU (/dev/dri available). On older hardware without one, turning it on will break the camera feed (no picture) until you turn it off again.</div>'
         : "");
@@ -4507,7 +4507,67 @@ async function cageRebaselineAll(){
       msg.textContent = "Re-baseline failed — panel connection dropped. Nothing was changed; try again."; }
   }
 }
+// The scan-frame time the cage picture on show was taken from,
+// or null until the cage section is first built. See the note
+// on updateCagePicture: never updated by a tick.
+let cagePicFrameAt = null;
+let cagePicSource = "frame";  // picture on show: frame.jpg at load, liveframe.jpg after a live update
+async function updateCagePicture(){
+  const msg = $("cageobjectsmsg");
+  if (msg){ msg.className = ""; msg.textContent = "Updating picture…"; }
+  const wrap = $("cagewrap");
+  const img = wrap ? wrap.querySelector("img") : null;
+  const notMoved = " Your cage objects have NOT moved — drag a new box first if one is now in the wrong place, then re-baseline.";
+  // 1. Fresh live grab first: prove liveframe.jpg serves right
+  // now (cache: no-store, so a cached old frame cannot pass).
+  // A served live frame IS the current camera view, even if
+  // the scan frame has not caught up with a moved camera.
+  try {
+    const pr = await fetch("liveframe.jpg", {cache: "no-store"});
+    if (pr.ok){
+      if (img) img.src = "liveframe.jpg?t=" + Date.now();
+      cagePicSource = "live";
+      if (msg){ msg.className = "ok";
+        msg.textContent = "Cage picture updated — a new still from the live view just now." + notMoved; }
+      return;
+    }
+  } catch (e) { /* no live frame: fall through to the scan check */ }
+  // 2. No live frame: scan frame only if it actually changed.
+  let s = null;
+  try {
+    const r = await fetch("api/status", {cache: "no-store"});
+    if (r.ok) s = await r.json();
+  } catch (e) { s = null; }
+  if (!s || !s.has_frame){
+    if (msg){ msg.className = "err";
+      msg.textContent = "No live frame right now — the cage picture has not changed. Try Update picture again in a bit."; }
+    return;
+  }
+  // Never regress a live still back to the scan frame: the live
+  // picture on show has no scan time to compare against, so a
+  // scan frame_at "change" would not prove the scan picture
+  // differs from the live picture — it could be the old view.
+  if (cagePicSource === "live"){
+    if (msg){ msg.className = "err";
+      msg.textContent = "Cage picture has not changed — no live frame right now, and the picture on show is still the live still from just now. Try Update picture again in a bit."; }
+    return;
+  }
+  // cagePicFrameAt null = no picture was on show yet (page loaded
+  // before any scan frame), so a scan frame now IS a change.
+  if (s.frame_at && (!cagePicFrameAt || s.frame_at !== cagePicFrameAt)){
+    if (img) img.src = "frame.jpg?t=" + Date.now();
+    cagePicFrameAt = s.frame_at;
+    cagePicSource = "frame";
+    if (msg){ msg.className = "ok";
+      msg.textContent = "Cage picture updated — a new still from the scan frame (" + s.frame_at + ")." + notMoved; }
+    return;
+  }
+  if (msg){ msg.className = "err";
+    msg.textContent = "Cage picture has not changed — no live frame right now, and the scan frame is still from " + (cagePicFrameAt || "the picture on show") + ". Try Update picture again in a bit."; }
+}
 function renderCageObjects(s){
+  if (cagePicFrameAt === null && s && s.frame_at)
+    cagePicFrameAt = s.frame_at;
   const host = $("cageobjects");
   if (!host) return;
   if (cageDraft || cageDragging) return;  // never yank a drag
@@ -4567,30 +4627,29 @@ function renderCageObjects(s){
           msg.textContent = "Check failed — try again."; }
       }
     });
-    // Manual cage picture update (v1.12.36): same rule as Zones —
-    // owner taps, the cage <img> alone gets a fresh frame.jpg
-    // timestamp. The built-once section, the name input, and
-    // any draft are never rebuilt or cleared by this tap.
+    // Manual cage picture update (fix, after 1.12.36): the 1.12.36
+    // version only checked api/status has_frame (a scan frame
+    // exists, not a new one), then set img.src = frame.jpg?t=now
+    // and always printed "Cage picture updated" — even when
+    // frame.jpg was the same stale scan frame. frame.jpg is
+    // PanelState._frame, updated only on a worker scan cycle;
+    // liveframe.jpg is the live view's newest frame at tap time
+    // (Live tab uses it, and it works after a camera move).
+    // So: try a fresh live grab FIRST, prove it serves, and
+    // only then swap and claim success. Fall back to the scan
+    // frame ONLY if its frame_at actually changed since the
+    // picture on show; otherwise say plainly the picture has
+    // not changed. The built-once section, the name input, and
+    // any draft are never rebuilt or cleared by this tap: only
+    // the cage <img> src and the message change, exactly as
+    // the 1.12.33 flash fix requires. cagePicFrameAt is set
+    // ONCE at first cage build and on a successful update —
+    // never on a tick, or the "changed" check would always
+    // pass because the tick advances frame_at while the
+    // picture stays put.
     const cagePicBtn = $("cageupdatepic");
-    if (cagePicBtn) cagePicBtn.addEventListener("click", async () => {
-      const msg = $("cageobjectsmsg");
-      if (msg){ msg.className = ""; msg.textContent = "Updating picture…"; }
-      let s = null;
-      try {
-        const r = await fetch("api/status", {cache: "no-store"});
-        if (r.ok) s = await r.json();
-      } catch (e) { s = null; }
-      if (!s || !s.has_frame){
-        if (msg){ msg.className = "err";
-          msg.textContent = "No live frame right now — the cage picture has not changed. Try Update picture again in a bit."; }
-        return;
-      }
-      const wrap = $("cagewrap");
-      const img = wrap ? wrap.querySelector("img") : null;
-      if (img) img.src = "frame.jpg?t=" + Date.now();
-      if (msg){ msg.className = "ok";
-        msg.textContent = "Cage picture updated — a new still. Your cage objects have NOT moved — drag a new box first if one is now in the wrong place, then re-baseline."; }
-    });
+    if (cagePicBtn)
+      cagePicBtn.addEventListener("click", updateCagePicture);
     const cageRebaseAllBtn = $("cagerebaselineall");
     if (cageRebaseAllBtn)
       cageRebaseAllBtn.addEventListener("click", cageRebaselineAll);

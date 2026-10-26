@@ -106,6 +106,7 @@ from rtsp_source import (RtspSource, probe_stream_codec, rtsp_host)  # noqa: E40
 from http_jpeg_source import (  # noqa: E402
     DEFAULT_SNAPSHOT_URL, HttpJpegError, HttpJpegSource,
     redact_url_credentials)
+from rtsp_audio_source import RtspAudioSource  # noqa: E402
 from diagnostics import run_checks as _unused_run_checks  # noqa: E402,F401
 from gpu_check import check_gpu  # noqa: E402
 from decode_switch import decode_message  # noqa: E402
@@ -261,7 +262,8 @@ class Worker:
     def __init__(self, config: dict, ha, detector, publisher, collector,
                  tracker=None, panel=None, rtsp_source=None,
                  ha_stream=_AUTO_HA_STREAM, correlator=None,
-                 http_jpeg_source=None):
+                 http_jpeg_source=None,
+                 rtsp_audio_source=None):
         self.config = config
         # v1.12.25: clear a cycle wedged by a restart before
         # anything else can refuse "already running" on it.
@@ -294,6 +296,7 @@ class Worker:
         self.rtsp_source = None
         self.ha_stream = None
         self.http_jpeg_source = None
+        self.audio_source = None  # audio-only RTSP listener, http_jpeg mode only
         # Automatic GPU check (no manual ls/lspci, no user-sent
         # terminal output): runs once at startup, whatever the
         # source mode, so diagnostics/panel always report what
@@ -345,6 +348,22 @@ class Worker:
                     str(config["snapshot_url"]).strip(),
                     timeout=float(config.get(
                         "http_jpeg_timeout_seconds", 5)))
+            # HTTP-JPEG + audio (AI hears): video stays on
+            # HTTP-JPEG; audio comes from a separate
+            # audio-only RTSP listener on live_stream_url,
+            # started only when audio_enabled is on. It feeds
+            # the same LoudnessMeter / handling logic as
+            # direct_rtsp audio, and its failure never breaks
+            # video/detection — audio is the bonus.
+            if bool(config.get("audio_enabled", False)):
+                if rtsp_audio_source is not None:
+                    self.audio_source = rtsp_audio_source
+                elif str(config.get("live_stream_url", "")).strip():
+                    self.audio_source = RtspAudioSource(
+                        str(config.get("live_stream_url")).strip(),
+                        threshold=float(config.get("audio_threshold", 0.08)),
+                        audio_enabled=True)
+                    self.audio_source.start()
         else:
             self.source_mode = "direct_rtsp"
             if rtsp_source is not None:
@@ -523,13 +542,26 @@ class Worker:
             return "Connected — receiving frames"
         return unavailable
 
+    def _audio_source_obj(self):
+        """The audio source for this run, if any.
+
+        direct_rtsp: the shared RtspSource (video + audio).
+        http_jpeg: the separate audio-only RtspAudioSource,
+        or None when audio is off / no RTSP URL was set.
+        home_assistant_camera: None — HA camera_proxy carries
+        video only, so there is no audio track to hear.
+        """
+        if self.rtsp_source is not None:
+            return self.rtsp_source
+        return self.audio_source
+
     def _panel_state(self) -> dict:
         """The camera + audio outcome, for panel.update() calls."""
         audio_status = "off"
         audio_last_rms = None
         audio_last_spike_at = None
         audio_error = None
-        source = self.rtsp_source
+        source = self._audio_source_obj()
         if source is not None:
             audio_status = (
                 "listening" if self.config.get("audio_enabled")
@@ -847,11 +879,11 @@ class Worker:
             # check (app/diagnostics.py) reads.
             "audio_enabled": bool(self.config.get("audio_enabled")),
             "audio_status": (
-                getattr(self.rtsp_source, "audio_status", "off")
-                if self.rtsp_source is not None else "off"),
+                getattr(self._audio_source_obj(), "audio_status", "off")
+                if self._audio_source_obj() is not None else "off"),
             "audio_error": (
-                getattr(self.rtsp_source, "last_error", None)
-                if self.rtsp_source is not None else None),
+                getattr(self._audio_source_obj(), "last_error", None)
+                if self._audio_source_obj() is not None else None),
             # Video decode (v1.11.0, old hardware): VA-API
             # (GPU) or CPU, and whether VA-API failed and
             # fell back to CPU.
@@ -1102,8 +1134,10 @@ class Worker:
         """Stop the active frame source (shutdown): the shared
         RTSP source in RTSP mode, the shared HA stream in HA
         mode. The source that never ran is never touched.
-        HTTP-JPEG holds no session, so there is nothing to stop
-        in http_jpeg mode."""
+        HTTP-JPEG holds no video session, so there is nothing
+        video to stop in http_jpeg mode — but its separate
+        audio-only RTSP listener, if running, is stopped here
+        too, so no ffmpeg audio process is orphaned."""
         source = self.rtsp_source
         if source is not None:
             try:
@@ -1116,6 +1150,13 @@ class Worker:
                 stream.stop()
             except Exception:
                 log.debug("stopping HA stream failed", exc_info=True)
+        audio = self.audio_source
+        if audio is not None:
+            try:
+                audio.stop()
+            except Exception:
+                log.debug("stopping RTSP audio listener failed",
+                          exc_info=True)
 
     def cycle_interval(self) -> float:
         """Seconds to wait between scan cycles.
@@ -1713,7 +1754,7 @@ class Worker:
         concluded from sound alone. Best-effort: audio
         problems never break the scan cycle.
         """
-        source = self.rtsp_source
+        source = self._audio_source_obj()
         if source is None:
             return
         try:
