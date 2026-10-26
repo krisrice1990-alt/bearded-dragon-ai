@@ -936,6 +936,10 @@ _PAGE_HTML = r"""
 
   <h2>Behaviour history</h2>
   <div class="panelbox">
+    <p class="sub" id="activity-status-text">Activity tracking is off.</p>
+    <div class="field check"><input type="checkbox" id="activity-enabled-toggle"><label for="activity-enabled-toggle">Activity tracking on — record behaviour history as Spike is seen</label></div>
+    <div class="hint">Turning it on starts recording behaviour history going forward — it does not backfill the past, and it changes nothing about detection, presence, lessons, or Learn. Turning it off stops recording. Like a Settings save, the app restarts to apply it.</div>
+    <p class="sub" id="activitymsg"></p>
     <div id="behaviour"><span class="sub">…</span></div>
   </div>
 
@@ -2083,6 +2087,7 @@ function render(s){
   renderLearning(s);
   renderDiagnostics(s);
   renderBehaviour(s);
+  renderActivityToggle(s);
   renderFeeding(s);
   renderZones(s);
 }
@@ -2145,6 +2150,20 @@ function renderBehaviour(s){
         (e.zone ? ' (' + esc(e.zone) + ')' : '') + ' — ' + esc(e.detail || "") + '</div>').join("");
   }
   el.innerHTML = html;
+}
+// Activity tracking ON/OFF toggle (v1.12.22): synced from the
+// 3-second status tick's settings.activity_enabled — the same
+// value renderToday reads for "Activity tracking is off." — so
+// the switch, the Today tiles, and the full report always agree.
+// The tick never fights a click in progress (activeElement guard).
+function renderActivityToggle(s){
+  const tg = $("activity-enabled-toggle");
+  const tx = $("activity-status-text");
+  const on = !!(s.settings && s.settings.activity_enabled);
+  if (tg && document.activeElement !== tg) tg.checked = on;
+  if (tx) tx.textContent = on
+    ? "Activity tracking is on — behaviour history records as Spike is seen."
+    : "Activity tracking is off.";
 }
 function renderFeeding(s){
   const el = $("feeding");
@@ -3962,6 +3981,26 @@ if (learnToggle) learnToggle.addEventListener("change", async () => {
   const out = await learnPost("api/learn/toggle", params, $("learnmsg"));
   if (out.ok) setTimeout(loadLearn, 3000); else { learnToggle.checked = !want; loadLearn(); }
 });
+// Activity tracking ON/OFF toggle (v1.12.22): posts ONLY
+// activity_enabled to /api/activity/toggle — it is NOT a
+// settings-form field (no name attribute), so a Settings save
+// can never clear it, exactly like the Learn toggle. On failure
+// the switch flips back; on success the next tick (and the
+// restart) shows the new state.
+const activityToggle = $("activity-enabled-toggle");
+if (activityToggle) activityToggle.addEventListener("change", async () => {
+  const want = activityToggle.checked;
+  const params = new URLSearchParams();
+  params.set("activity_enabled", want ? "true" : "false");
+  const out = await learnPost("api/activity/toggle", params, $("activitymsg"));
+  if (out.ok){
+    const tx = $("activity-status-text");
+    if (tx) tx.textContent = want
+      ? "Activity tracking is on — behaviour history records as Spike is seen."
+      : "Activity tracking is off.";
+    setTimeout(tick, 3000);
+  } else { activityToggle.checked = !want; tick(); }
+});
 const learnLogoutBtn = $("learn-logout");
 if (learnLogoutBtn) learnLogoutBtn.addEventListener("click", async () => {
   const out = await learnPost("api/learn/logout", new URLSearchParams(), $("learnmsg"));
@@ -4581,6 +4620,39 @@ class PanelState:
                       ("Learning turned off. The app is restarting "
                        "to apply it, like a Settings save. No "
                        "learning pictures will be sent."))
+
+    def activity_toggle(self, enabled: bool) -> tuple[bool, str]:
+        """Flip activity_enabled from the Presence tab itself.
+
+        Saved through the same Supervisor options path as the
+        Learn toggle (deferred restart, like a Settings save),
+        so it persists across restart. No sign-in or other
+        condition: activity tracking is a local recording
+        switch, not a Kaggle action. Turning ON does not
+        backfill history — main.py only creates the
+        ActivityTracker when activity_enabled is true at
+        startup, so recording starts on the next run, and
+        turning OFF (tracker never created) stops it. The
+        other 11 fenced Detection / Zones & behaviour / AI
+        model options are untouched: this posts ONLY
+        activity_enabled, and a Settings save still skips
+        it when absent (see _save_settings skip_absent).
+        """
+        if self._on_save is None:
+            return False, "Activity tracking cannot be changed from this page."
+        ok, message = self._on_save({"activity_enabled": bool(enabled)})
+        if not ok:
+            return False, message
+        with self._lock:
+            self._settings["activity_enabled"] = bool(enabled)
+        return True, (("Activity tracking turned on. The app is "
+                       "restarting to apply it, like a Settings save. "
+                       "Behaviour history starts recording going "
+                       "forward.")
+                      if enabled else
+                      ("Activity tracking turned off. The app is "
+                       "restarting to apply it, like a Settings save. "
+                       "Behaviour history recording stops."))
 
     def learn_prepare(self) -> tuple[bool, str]:
         state = learn.load_state(self._learn_state_path)
@@ -6836,6 +6908,23 @@ def _make_handler(state: PanelState):
                                           "message": "learn_enabled must be true or false."})
                     return
                 ok, message = state.learn_toggle(raw in ("true", "1", "on", "yes"))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/activity/toggle":
+                # Activity tracking ON/OFF toggle (v1.12.22):
+                # token-guarded, saves ONLY activity_enabled
+                # via on_save (deferred restart, like a
+                # Settings save) — the Learn toggle pattern,
+                # without the Kaggle sign-in requirement.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                raw = str(form.get("activity_enabled", "")).strip().lower()
+                if raw not in ("true", "false", "1", "0", "on", "off", "yes", "no"):
+                    self._send_json(400, {"ok": False,
+                                          "message": "activity_enabled must be true or false."})
+                    return
+                ok, message = state.activity_toggle(raw in ("true", "1", "on", "yes"))
                 self._send_json(200 if ok else 400,
                                 {"ok": ok, "message": message})
             elif path == "/api/learn/start":
