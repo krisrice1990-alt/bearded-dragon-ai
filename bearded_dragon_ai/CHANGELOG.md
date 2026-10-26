@@ -1,3 +1,39 @@
+## 1.12.36 — Zones: manual "Update picture" after moving the camera
+
+The Zones picture is a still, built once per page load and never
+auto-refreshed by the tick — that is why a daytime picture could
+still sit in Zones at night. Now the owner taps "Update picture"
+in Zones (and in Cage objects) and the drawer re-renders on the
+newest picture at that moment, with its time shown, so a daytime
+picture is visibly replaced by the night one. Still a still: no
+live stream in Zones, no auto-refresh on tick, no change to the
+live view elsewhere.
+
+Tap Update picture, then fix the alignment the new picture
+reveals — updating alone does NOT move anything: a plain warning
+stays up until the owner taps Hide warning, saying old zones and
+cage baselines were drawn on the old view and no longer line up.
+Redraw each zone on the new picture and Save zones; for cage
+objects drag a new box first if it is now in the wrong place
+(re-baseline alone does not move a box), then tap "Re-baseline
+all cage objects" (new, token-guarded endpoint
+/api/cage-objects/rebaseline-all; per-object "This is where it is
+now" unchanged). Re-baseline-all retakes every baseline from the
+latest frame; boxes, ids, and names never change, nothing is
+deleted or renamed. If no live frame serves, Update picture says
+so plainly and leaves the old picture in place, labelled with its
+old time — it never silently relabels a stale picture as new.
+An in-progress Zones drawing is preserved across an update.
+
+Zones canvas status now also carries frame_at + live_available
+(live = latest frame time; snapshot = newest filename, its time
+in the name, never dressed up with a newer frame time).
+Detection, AI toggles, dragon-only filter, Learn, Live, Teach,
+MQTT, and the object suggester are untouched.
+
+Tests: CPU 876 ran OK 5 skipped, GPU 918 ran OK 5 skipped,
+0 failures, panel JS node --check clean both builds.
+
 ## 1.12.35 — Teach cage objects, same way as Spike
 
 Teach for cage objects mirrors Teach for Spike — picture, draw a

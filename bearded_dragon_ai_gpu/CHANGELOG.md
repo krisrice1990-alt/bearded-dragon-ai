@@ -1,3 +1,18 @@
+## 1.12.36 — Zones: manual "Update picture" after moving the camera
+
+Same as CPU 1.12.36: manual "Update picture" in Zones and in Cage
+objects (still a still — no live stream in Zones, no auto-refresh
+on tick), picture time shown, camera-moved warning until Hide
+warning, redraw zones + Save zones, new token-guarded
+/api/cage-objects/rebaseline-all (boxes never move; drag a new box
+first if it is now in the wrong place). Plain no-live-frame message
+when no fresh picture serves; in-progress drawing preserved.
+Zones canvas status gains frame_at + live_available. GPU decode
+runtime (decode_mode auto/off/on) unchanged.
+
+Tests: CPU 876 ran OK 5 skipped, GPU 918 ran OK 5 skipped,
+0 failures, panel JS node --check clean both builds.
+
 ## 1.12.35 — Teach cage objects, same way as Spike
 
 Teach for cage objects mirrors Teach for Spike — picture, draw a

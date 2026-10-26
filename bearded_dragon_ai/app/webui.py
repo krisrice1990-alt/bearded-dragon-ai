@@ -3909,6 +3909,80 @@ let zonesKey = "", zonesList = null, zonesActiveId = null;
 let zonesMode = "rect", zonesDraft = null, zonesPending = null;
 let zonesRectDraft = null, zonesDragging = false, zonesDirty = false;
 let zonesCanvasInfo = null, zonesNameDraft = "";
+// Zones manual picture update (v1.12.36): the Zones picture is a
+// STILL, built once per page load and never auto-refreshed by the
+// 3-second tick (renderZones keeps its key/dirty guards below) —
+// that is why a daytime picture can still sit there at night.
+// Update picture is the owner's manual tap to fetch the newest
+// picture at that moment and re-render the drawer on it. It is
+// NOT a live stream (no live.mjpg here), it never deletes,
+// moves, or renames a zone or cage object, and it never drops
+// an in-progress draft: zonesList, zonesDraft, zonesPending,
+// zonesNameDraft and zonesDirty are all left exactly as they
+// were — buildZones only reads them. zonesCameraMoved stays
+// on until the owner taps Hide warning, so the warning cannot
+// be lost by a rebuild.
+let zonesCameraMoved = false;
+function zonesPictureLabel(zc){
+  if (!zc || !zc.source) return "No picture yet.";
+  if (zc.source === "live")
+    return zc.frame_at
+      ? "Picture from " + fmtTime(zc.frame_at) +
+        " — a still from the live view, not a moving stream."
+      : "Picture from the live view just now — a still, not a moving stream.";
+  return "Picture from " + snapCaption(zc.snapshot) +
+    " — the newest snapshot, a still.";
+}
+async function updateZonesPicture(){
+  const msg = $("zonesmsg");
+  if (msg){ msg.className = ""; msg.textContent = "Updating picture…"; }
+  let s;
+  try {
+    const r = await fetch("api/status", {cache: "no-store"});
+    if (!r.ok) throw new Error("status");
+    s = await r.json();
+  } catch (e) {
+    if (msg){ msg.className = "err";
+      msg.textContent = "Could not update the picture — the panel did not answer. The picture has not changed."; }
+    return;
+  }
+  const zc = s.zones_canvas || {source: null, snapshot: null};
+  if (!zc.source){
+    if (msg){ msg.className = "err";
+      msg.textContent = "No picture yet — no live frame and no snapshot. The picture has not changed."; }
+    return;
+  }
+  // Prove the fresh picture actually serves before swapping, so
+  // a failed live frame can never be relabelled as a new one:
+  // on failure the old picture stays, labelled with its old time.
+  const src = zc.source === "live"
+    ? "liveframe.jpg"
+    : "snapshots/" + encodeURIComponent(zc.snapshot);
+  try {
+    const pr = await fetch(src, {cache: "no-store"});
+    if (!pr.ok) throw new Error("picture");
+  } catch (e) {
+    if (msg){ msg.className = "err";
+      msg.textContent = zc.source === "live"
+        ? "No live frame right now — the picture has not changed. It is still the old picture (" + zonesPictureLabel(zonesCanvasInfo) + "). Try Update picture again in a bit."
+        : "The newest snapshot could not be loaded — the picture has not changed. Try Update picture again."; }
+    return;
+  }
+  const hadDraft = !!(zonesDraft || zonesPending || zonesDirty);
+  zonesCanvasInfo = zc;
+  zonesKey = (zc.source || "none") + "|" + (zc.snapshot || "") +
+    "|" + JSON.stringify(s.zones || []);
+  zonesCameraMoved = true;
+  buildZones();
+  if (msg){ msg.className = "ok";
+    msg.textContent = "Picture updated — " + zonesPictureLabel(zc) +
+      " Your zones and cage objects have NOT moved — they were drawn on the old view and no longer line up. Redraw each zone on this new picture and Save zones, and re-baseline your cage objects (see the warning above)." +
+      (hadDraft ? " Your unfinished drawing is still there — check it against the new picture before saving." : ""); }
+}
+function hideZonesCameraWarning(){
+  zonesCameraMoved = false;
+  buildZones();
+}
 function zoneColor(z){
   const classic = ZONE_CLASSICS.find(c => c.classic === z.classic);
   if (classic) return classic.color;
@@ -4083,6 +4157,15 @@ function buildZones(){
     c => !(zonesList || []).some(z => z.classic === c.classic));
   const active = (zonesList || []).find(z => z.id === zonesActiveId);
   host.innerHTML =
+    '<div class="zonecontrols">' +
+    '<button type="button" class="savebtn" id="zoneupdatepic">' +
+    'Update picture</button>' +
+    '<span class="hint">' + esc(zonesPictureLabel(zc)) + '</span></div>' +
+    (zonesCameraMoved
+      ? '<div class="hint"><strong>Camera moved?</strong> This new picture does not move your old zones or cage objects by itself. Your old zones and cage baselines were drawn on the old view and no longer line up. Tap a zone name, drag a new rectangle on this new picture, and Save zones — repeat for each zone. For cage objects, drag a new box first if it is now in the wrong place (re-baseline alone does not move a box), then re-baseline. ' +
+        '<button type="button" class="zonemodebtn" id="zonerebaselineall">Re-baseline all cage objects</button>' +
+        ' <button type="button" class="zonemodebtn" id="zonehidewarning">Hide warning</button></div>'
+      : "") +
     '<div class="hint">' + esc(hint) + '</div>' +
     '<div class="hint">Basking, Hide and Feed are the ones the app ' +
     'tracks time in. Your other marks are labels on the picture — ' +
@@ -4231,6 +4314,15 @@ function buildZones(){
     commitDrawn("rect", [[r[0], r[1]], [r[2], r[3]]]);
   });
   $("zonessave").addEventListener("click", saveZones);
+  const updatePicBtn = $("zoneupdatepic");
+  if (updatePicBtn)
+    updatePicBtn.addEventListener("click", updateZonesPicture);
+  const hideWarnBtn = $("zonehidewarning");
+  if (hideWarnBtn)
+    hideWarnBtn.addEventListener("click", hideZonesCameraWarning);
+  const rebaseAllBtn = $("zonerebaselineall");
+  if (rebaseAllBtn)
+    rebaseAllBtn.addEventListener("click", cageRebaselineAll);
 }
 function renderZones(s){
   if (zonesDragging) return;  // never rebuild mid-drag
@@ -4399,6 +4491,22 @@ function bindCageListButtons(){
     });
   });
 }
+async function cageRebaselineAll(){
+  const msg = $("cageobjectsmsg");
+  if (msg){ msg.className = ""; msg.textContent = "Re-baselining…"; }
+  try {
+    const res = await cagePost("api/cage-objects/rebaseline-all",
+      () => new URLSearchParams({token: FORM_TOKEN}));
+    const out = res.out;
+    if (msg){ msg.className = out.ok ? "ok" : "err";
+      msg.textContent = (out.message || (out.ok ? "Done." : "Failed.")) +
+        (out.ok ? " Boxes did not move — drag a box first if it is now in the wrong place, then re-baseline that object alone." : ""); }
+    if (out.ok){ cageKey = ""; tick(); }
+  } catch (e) {
+    if (msg){ msg.className = "err";
+      msg.textContent = "Re-baseline failed — panel connection dropped. Nothing was changed; try again."; }
+  }
+}
 function renderCageObjects(s){
   const host = $("cageobjects");
   if (!host) return;
@@ -4426,7 +4534,11 @@ function renderCageObjects(s){
       '<div id="objectsuggestions"></div>' +
       '<div class="zoneadd"><button type="button" class="savebtn" '
       + 'id="objectcheck">Check objects</button>'
-      + '<span class="sub" id="objectsuggestmsg"></span></div>' +
+      + '<span class="sub" id="objectsuggestmsg"></span></div>'
+      + '<div class="zoneadd"><button type="button" class="savebtn" '
+      + 'id="cageupdatepic">Update picture</button>'
+      + '<button type="button" class="zonemodebtn" '
+      + 'id="cagerebaselineall">Re-baseline all cage objects</button></div>' +
       '<div class="zonewrap" id="cagewrap"><img src="frame.jpg?t=' +
       Date.now() + '" alt="Latest frame for marking cage objects">' +
       '<div class="zonebox" id="cagebox" style="display:none"></div></div>' +
@@ -4455,6 +4567,33 @@ function renderCageObjects(s){
           msg.textContent = "Check failed — try again."; }
       }
     });
+    // Manual cage picture update (v1.12.36): same rule as Zones —
+    // owner taps, the cage <img> alone gets a fresh frame.jpg
+    // timestamp. The built-once section, the name input, and
+    // any draft are never rebuilt or cleared by this tap.
+    const cagePicBtn = $("cageupdatepic");
+    if (cagePicBtn) cagePicBtn.addEventListener("click", async () => {
+      const msg = $("cageobjectsmsg");
+      if (msg){ msg.className = ""; msg.textContent = "Updating picture…"; }
+      let s = null;
+      try {
+        const r = await fetch("api/status", {cache: "no-store"});
+        if (r.ok) s = await r.json();
+      } catch (e) { s = null; }
+      if (!s || !s.has_frame){
+        if (msg){ msg.className = "err";
+          msg.textContent = "No live frame right now — the cage picture has not changed. Try Update picture again in a bit."; }
+        return;
+      }
+      const wrap = $("cagewrap");
+      const img = wrap ? wrap.querySelector("img") : null;
+      if (img) img.src = "frame.jpg?t=" + Date.now();
+      if (msg){ msg.className = "ok";
+        msg.textContent = "Cage picture updated — a new still. Your cage objects have NOT moved — drag a new box first if one is now in the wrong place, then re-baseline."; }
+    });
+    const cageRebaseAllBtn = $("cagerebaselineall");
+    if (cageRebaseAllBtn)
+      cageRebaseAllBtn.addEventListener("click", cageRebaselineAll);
     const nameInput = $("cagename");
     if (nameInput) nameInput.addEventListener("input", () => {
       cageNameDraft = nameInput.value;
@@ -5601,6 +5740,48 @@ class PanelState:
             self._cage_persist()
         return True, (f"“{obj['name']}” re-remembered where it is now — "
                       "it will stop alerting on the new place.")
+
+    def cage_rebaseline_all(self) -> tuple[bool, str]:
+        """Re-baseline EVERY cage object from the latest frame.
+
+        Manual camera-move recovery, one tap: each object's box
+        stays exactly where the owner drew it — only its
+        baseline signature is retaken from the new picture, so
+        it stops alerting on the new view. An object whose box
+        is now in the wrong place is SKIPPED in the message
+        only if its baseline cannot be taken; a wrong-place box
+        is never moved by this call — the owner must drag a
+        new box first, then re-baseline that object alone.
+        Nothing is deleted, renamed, or moved.
+        """
+        with self._lock:
+            frame = cage_objects.jpeg_to_frame(self._frame)
+            if frame is None:
+                return False, ("No picture yet — wait for a frame, "
+                               "then try again.")
+            if not self._cage_objects:
+                return False, "No cage objects to re-baseline."
+            objects = list(self._cage_objects)
+            done, skipped = [], []
+            for obj in objects:
+                try:
+                    objects, _o = cage_objects.rebaseline(
+                        objects, str(obj.get("id", "")), frame, None)
+                    self._cage_pending.pop(str(obj.get("id", "")), None)
+                    done.append(obj.get("name", ""))
+                except (KeyError, ValueError):
+                    skipped.append(obj.get("name", ""))
+            if not done:
+                return False, ("No object could be re-baselined from "
+                               "this picture — try again on the next frame.")
+            self._cage_objects = objects
+            self._cage_persist()
+        message = (f"Re-remembered {len(done)} object(s) from the "
+                   "latest frame — boxes did not move.")
+        if skipped:
+            message += (" Not re-baselined: " + ", ".join(skipped) +
+                        " — drag a new box for each, then re-baseline it.")
+        return True, message
 
     def cage_remove(self, obj_id) -> tuple[bool, str]:
         with self._lock:
@@ -6972,13 +7153,25 @@ class PanelState:
         # the live view is actually delivering frames, else the
         # newest snapshot, else nothing — the page says which,
         # and offers no drawing when there is no picture.
+        # Zones manual picture update (v1.12.36): the canvas also
+        # carries the picture's time, so Update picture can show
+        # the owner it really changed (night frame vs daytime
+        # snapshot). Live: the latest frame's time. Snapshot:
+        # the time is in the filename (snapCaption on the page),
+        # so frame_at stays None rather than dressing the
+        # snapshot up with a newer frame time it is not.
         if live_source is not None and base["live_ok"]:
-            base["zones_canvas"] = {"source": "live", "snapshot": None}
+            base["zones_canvas"] = {
+                "source": "live", "snapshot": None,
+                "frame_at": base["frame_at"], "live_available": True}
         elif all_snaps:
             base["zones_canvas"] = {
-                "source": "snapshot", "snapshot": all_snaps[0]}
+                "source": "snapshot", "snapshot": all_snaps[0],
+                "frame_at": None, "live_available": False}
         else:
-            base["zones_canvas"] = {"source": None, "snapshot": None}
+            base["zones_canvas"] = {
+                "source": None, "snapshot": None,
+                "frame_at": None, "live_available": False}
         return base
 
     #: Machine camera status -> the report's plain words
@@ -8663,6 +8856,16 @@ def _make_handler(state: PanelState):
                     rbox = None
                 ok, message = state.cage_rebaseline(
                     form.get("id", ""), rbox)
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/cage-objects/rebaseline-all":
+                # Cage objects: re-baseline ALL objects from the
+                # latest frame, boxes unchanged. Token-guarded,
+                # same pattern as the per-object rebaseline.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.cage_rebaseline_all()
                 self._send_json(200 if ok else 400,
                                 {"ok": ok, "message": message})
             elif path == "/api/object-suggest/check":

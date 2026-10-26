@@ -2643,17 +2643,20 @@ class TestPanelTeachLive(PanelStateCase):
         # Live source attached and ok: the canvas is live.
         self.assertEqual(
             self.state.status()["zones_canvas"],
-            {"source": "live", "snapshot": None})
+            {"source": "live", "snapshot": None,
+             "frame_at": None, "live_available": True})
         plain = PanelState(
             "camera.terrarium", "model", self.snaps, self.uncertain,
             feedback_root=self.feedback_root)
         self.assertEqual(
             plain.status()["zones_canvas"],
-            {"source": None, "snapshot": None})
+            {"source": None, "snapshot": None,
+             "frame_at": None, "live_available": False})
         self.write_snap(SNAP_A)
         self.assertEqual(
             plain.status()["zones_canvas"],
-            {"source": "snapshot", "snapshot": SNAP_A})
+            {"source": "snapshot", "snapshot": SNAP_A,
+             "frame_at": None, "live_available": False})
 
     def test_ask_frames_list_all_unanswered_newest_first(self):
         self.frame(self.OLDER, mtime=1_000_000)
