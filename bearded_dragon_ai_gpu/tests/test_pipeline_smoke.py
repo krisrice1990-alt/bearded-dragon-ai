@@ -204,7 +204,8 @@ class TestPipeline(unittest.TestCase):
             worker, client, _ = make_worker(det, FakeRtspSource(), tmp)
             summary = worker.run_once()
             # (summary asserted below, outside the patch scope)
-            # discovery configs published, retained, for BOTH classes
+            # v1.12.27 dragon-only: discovery configs published,
+            # retained, for bearded_dragon only — no lamp entities
             config_topics = {
                 t for t, _, r in client.published if t.endswith("/config") and r
             }
@@ -212,10 +213,10 @@ class TestPipeline(unittest.TestCase):
                 "homeassistant/binary_sensor/camera_terrarium_bearded_dragon/config",
                 config_topics,
             )
-            self.assertIn(
+            self.assertNotIn(
                 "homeassistant/sensor/camera_terrarium_heating_lamp_last_seen/config",
                 config_topics,
-            )
+            )  # v1.12.27 dragon-only
             self.assertEqual(
                 payload_for(client, "animal_detector/camera_terrarium/availability"),
                 "online",
@@ -225,7 +226,7 @@ class TestPipeline(unittest.TestCase):
 
             self.assertTrue(summary["camera_ok"])
             self.assertTrue(summary["present"]["bearded_dragon"])
-            self.assertFalse(summary["present"]["heating_lamp"])
+            self.assertNotIn("heating_lamp", summary["present"])  # v1.12.27
             self.assertEqual(
                 payload_for(
                     client,
@@ -233,12 +234,11 @@ class TestPipeline(unittest.TestCase):
                 ),
                 "ON",
             )
-            self.assertEqual(
+            self.assertIsNone(
                 payload_for(
                     client, "animal_detector/camera_terrarium/heating_lamp/state"
-                ),
-                "OFF",
-            )
+                )
+            )  # v1.12.27: lamp never published
             self.assertIsNotNone(
                 payload_for(
                     client,

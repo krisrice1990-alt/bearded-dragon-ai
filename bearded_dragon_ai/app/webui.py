@@ -467,9 +467,18 @@ def _model_class_names(model_path: str, labelmap_path: str) -> list[str] | None:
     ``labelmap.txt`` in the model's folder. None when no model
     is configured or no candidate can be read.
     """
+    # v1.12.27 dragon-only: the labelmap on disk still lists both
+    # model classes (it must, or the detector refuses to load),
+    # but the panel only ever shows the tracked class. The model
+    # file itself still outputs a lamp class until a dragon-only
+    # retrained model replaces it; lamp detections are dropped
+    # in main.py, so this list and the detection layer agree.
+    def _tracked(names):
+        return ([n for n in names if n != "heating_lamp"]
+                if names is not None else None)
     labelmap_path = (labelmap_path or "").strip()
     if labelmap_path:
-        return _read_labelmap_names(labelmap_path)
+        return _tracked(_read_labelmap_names(labelmap_path))
     model_path = (model_path or "").strip()
     if not model_path:
         return None
@@ -487,7 +496,7 @@ def _model_class_names(model_path: str, labelmap_path: str) -> list[str] | None:
     for candidate in dict.fromkeys(candidates):
         names = _read_labelmap_names(candidate)
         if names is not None:
-            return names
+            return _tracked(names)
     return None
 
 _PAGE_HTML = r"""
@@ -2007,12 +2016,14 @@ function render(s){
   renderHeroChips(s);
   renderToday(s);
   renderAudio(s);
-  // v1.12.26: the heating_lamp presence card is removed from the
-  // panel only, at the owner's request ("get rid of that" card).
-  // heating_lamp stays a model class: detection, MQTT, presence
-  // logic, lamp-alone-never-asks, lessons and Learn are untouched
-  // — only this Presence-tab card list hides it. No settings
-  // toggle was added, per the owner's clarification.
+  // v1.12.27 dragon-only: heating_lamp is removed from
+  // detection, MQTT and presence entirely (main.py filters it
+  // before publishing, so s.classes no longer carries it). This
+  // card-list filter is kept as defence in depth only. The
+  // ONNX model file itself still contains a lamp output class
+  // until a dragon-only retrained model replaces it; Learn's
+  // dataset/model classes are unchanged for that reason (see
+  // NOTES.md). No settings toggle was added.
   $("cards").innerHTML = s.classes.filter(c => c.name !== "heating_lamp").map(c =>
     '<div class="card"><div class="name">' + esc(c.name.replace(/_/g, " ")) + '</div>' +
     '<div class="verdict ' + (c.present ? "present" : "absent") + '">' +

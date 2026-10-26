@@ -1368,7 +1368,7 @@ class TestPanelModelPicker(PanelStateCase):
             "model_path": self.onnx, "labelmap_path": ""})
         self.assertEqual(
             state.status()["ai_status"]["classes"],
-            ["bearded_dragon", "heating_lamp"])
+            ["bearded_dragon"])  # v1.12.27 dragon-only: panel shows tracked class only
 
     def test_ai_status_classes_derived_labelmap_txt_fallback(self):
         folder = os.path.join(self._tmp.name, "derived2")
@@ -1417,7 +1417,7 @@ class TestPanelModelPicker(PanelStateCase):
             ["bearded_dragon.onnx", "kitty.ncnn.param", "kitty.onnx"])
         self.assertEqual(
             payload["ai_status"]["classes"],
-            ["bearded_dragon", "heating_lamp"])
+            ["bearded_dragon"])  # v1.12.27 dragon-only
         self.assertTrue(payload["ai_status"]["ai_on"])
 
     def test_page_contains_picker_rendering(self):
@@ -3503,17 +3503,16 @@ class TestWorkerDetectionWiring(PanelStateCase):
         dets = status["detections"]
         self.assertEqual(
             [(d["label"], round(d["confidence"], 2)) for d in dets],
-            [("bearded_dragon", 0.87), ("heating_lamp", 0.62)])
+            [("bearded_dragon", 0.87)])  # v1.12.27: lamp detection dropped
         self.assertEqual(dets[0]["box"], [0.10, 0.20, 0.50, 0.60])
-        self.assertEqual(dets[1]["box"], [0.60, 0.05, 0.90, 0.40])
         self.assertIsNone(status["live_candidate"])
         # Same cycle, same source of truth: presence tiles say
         # exactly what the overlay draws.
         self.assertTrue(summary["present"]["bearded_dragon"])
-        self.assertTrue(summary["present"]["heating_lamp"])
+        self.assertNotIn("heating_lamp", summary["present"])  # v1.12.27
         classes = {c["name"]: c for c in status["classes"]}
         self.assertTrue(classes["bearded_dragon"]["present"])
-        self.assertTrue(classes["heating_lamp"]["present"])
+        self.assertNotIn("heating_lamp", classes)  # v1.12.27
         # The detections belong to the frame this cycle put on
         # show — detection_frame_at is the frame's own time.
         self.assertEqual(

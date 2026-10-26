@@ -122,6 +122,22 @@ log = logging.getLogger("animal_detector")
 # at least this often, so fast scanning never floods MQTT or HA history.
 HEARTBEAT_SECONDS = 60.0
 
+# v1.12.27 dragon-only: the app is for the bearded dragon, not the
+# heating lamp. The v1/v3 ONNX files still contain a heating_lamp
+# output class (the labelmap must still list both classes, or the
+# detector refuses to load with a class-count mismatch), so the lamp
+# is filtered out here, at the detection/publish layer, instead of
+# being pretended away in the model file. Full removal needs a
+# dragon-only retrained model (see NOTES.md): until then, lamp
+# detections are ignored, never published, never shown, and never
+# counted. Motion fallback ("motion") is untouched.
+IGNORED_CLASSES = ("heating_lamp",)
+
+
+def _tracked_classes(names):
+    """Model class names minus the ignored lamp class, in order."""
+    return [c for c in (names or ()) if c not in IGNORED_CLASSES]
+
 # Startup wait for the MQTT broker: resolution + connect are retried
 # on this cadence for this long before startup gives up (see
 # connect_mqtt_publisher). Module-level so tests can shrink them
@@ -381,7 +397,8 @@ class Worker:
         self.threshold = float(config.get("confidence_threshold", 0.45))
         self.low = float(config.get("uncertainty_low", 0.20))
         self.entity = config["camera_entity"]
-        self.classes: list[str] = list(getattr(detector, "class_names", ()) or ())
+        self.classes: list[str] = _tracked_classes(
+            getattr(detector, "class_names", ()) or ())
         if not self.classes:
             self.classes = ["motion"] if detector.mode == "motion" else ["class_0"]
             if detector.mode == "model":
@@ -1276,6 +1293,11 @@ class Worker:
             self._last_inference_hash = frame_hash
             self._last_inference = list(detections)
             self._inference_runs += 1
+        # v1.12.27 dragon-only: drop lamp detections here, so the
+        # panel overlay, unsure candidate, presence loop, tracker,
+        # snapshots and Teach ask all see dragon (or motion) only.
+        detections = [d for d in detections
+                      if d.label not in IGNORED_CLASSES]
         # Show the detection (v1.7.1; Teach-live overlay in
         # v1.6.0): this cycle's detections split for the panel,
         # measured here, never reconstructed in the panel.
@@ -1989,7 +2011,8 @@ def main() -> int:
         report_previous_crashes(config, ha)
         detector, mode = make_detector(config)
         log.info("detector mode: %s", mode)
-        classes = list(getattr(detector, "class_names", ()) or ()) or (
+        classes = _tracked_classes(
+            getattr(detector, "class_names", ()) or ()) or (
             ["motion"] if mode.startswith("motion") else ["class_0"]
         )
         try:

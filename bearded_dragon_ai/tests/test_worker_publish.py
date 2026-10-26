@@ -176,12 +176,12 @@ class TestPublishOnChange(unittest.TestCase):
             worker, client, _ = self.make_worker(tmp)
             worker.run_once()
             self.assertEqual(len(state_publishes(client, "bearded_dragon")), 1)
-            self.assertEqual(len(state_publishes(client, "heating_lamp")), 1)
+            self.assertEqual(len(state_publishes(client, "heating_lamp")), 0)  # v1.12.27 dragon-only: lamp never published
             worker.run_once()
             worker.run_once()
             # Nothing changed -> nothing republished.
             self.assertEqual(len(state_publishes(client, "bearded_dragon")), 1)
-            self.assertEqual(len(state_publishes(client, "heating_lamp")), 1)
+            self.assertEqual(len(state_publishes(client, "heating_lamp")), 0)  # v1.12.27 dragon-only
 
     def test_change_is_published_immediately(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -193,7 +193,7 @@ class TestPublishOnChange(unittest.TestCase):
             self.assertEqual(len(pubs), 2)
             self.assertEqual(pubs[-1], "OFF")
             # The unchanged class stayed quiet.
-            self.assertEqual(len(state_publishes(client, "heating_lamp")), 1)
+            self.assertEqual(len(state_publishes(client, "heating_lamp")), 0)  # v1.12.27 dragon-only
 
     def test_snapshot_saved_on_presence_change_only(self):
         import glob
@@ -232,7 +232,7 @@ class TestPublishOnChange(unittest.TestCase):
             worker.heartbeat = 0  # heartbeat always due
             worker.run_once()
             self.assertEqual(len(state_publishes(client, "bearded_dragon")), 2)
-            self.assertEqual(len(state_publishes(client, "heating_lamp")), 2)
+            self.assertEqual(len(state_publishes(client, "heating_lamp")), 0)  # v1.12.27 dragon-only
 
 
 if __name__ == "__main__":

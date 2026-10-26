@@ -1,3 +1,18 @@
+## 1.12.27 — Dragon-only: heating_lamp removed from detection, MQTT and panel
+
+Owner (2026-10-26): "No to get the heating lamp stuff. It's the bearded dragon it's supposed to be" — after 1.12.26 removed only the Presence card, the owner wants the lamp gone entirely. The app is dragon-only now.
+
+Removed now, both builds:
+- Worker: lamp detections are dropped before the panel overlay, unsure candidate, presence loop, tracker, snapshots and Teach ask; Worker.classes drops heating_lamp, so status/presence/activity carry bearded_dragon only (motion fallback untouched).
+- MQTT: MqttPublisher drops heating_lamp from its class list, so no lamp discovery config, state, last_seen or attributes entities are created — old lamp entities already in HA are orphans and should be removed by hand in HA's MQTT integration.
+- Panel: "Looking for" / "Classes" lists show bearded_dragon only; the 1.12.26 Presence-card filter is kept as defence in depth.
+
+NOT removed yet, honestly: the v1/v3 ONNX files still contain a lamp output class, and the labelmap still lists both classes — the detector refuses to load if the labelmap count does not match the model, and Learn's dataset/model classes (learn.py CLASSES) are unchanged for the same reason. Full removal needs a dragon-only retrained model (dataset stripped to one class, new data.yaml, gate + owner approval) — a follow-up Learn task, not this release. Until then lamp output is ignored in code, never published or shown.
+
+Owner test: update to 1.12.27, Presence/detection shows bearded_dragon only, no lamp entities/cards/lines; HA MQTT orphans for heating_lamp removed by hand if they linger.
+
+Tests: new test_dragon_only.py in both builds (5 tests), updated worker/panel tests to dragon-only expectations, plus full suites on the exact push tree.
+
 ## 1.12.26 — Heating-lamp presence card removed (panel only)
 
 Owner request (2026-10-26): the Presence tab showed a heating_lamp card saying "Not seen" with a "Last seen" line, and the owner asked to get rid of it, clarifying "you have no way to put the settings in there so get rid of it" — i.e. no settings toggle for tracked classes, just remove the card.

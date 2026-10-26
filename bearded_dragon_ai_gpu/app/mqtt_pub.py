@@ -135,7 +135,10 @@ class MqttPublisher:
         # removed from HA's MQTT integration by the owner.
         self.node = slugify(camera_entity) or "direct_rtsp"
         self.device_id = f"animal_detector_{self.node}"
-        self.class_names = list(class_names)
+        # v1.12.27 dragon-only: never create a lamp entity, even
+        # if a caller still passes the full model class list.
+        self.class_names = [c for c in (class_names or ())
+                            if c != "heating_lamp"]
         self.prefix = discovery_prefix.strip("/")
         self.availability_topic = f"animal_detector/{self.node}/availability"
         self.activity_enabled = bool(activity_enabled)
