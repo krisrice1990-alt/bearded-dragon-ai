@@ -80,6 +80,20 @@ OFF_FRAME_FLAG = 0.5
 # Spike masking gate (notes §4): defer when the dragon's
 # detection box covers more than this fraction of the frame.
 MAX_SPIKE_COVER = 0.30
+# Reshape gates (v1.12.42, STARTING POINTS, synthetic only —
+# not tuned on real cage frames): a per-object template re-fit
+# is only proposed when its normalised cross-correlation is
+# this high AND beats its second-best candidate by this margin.
+# Below either, the global shifted/scaled box stands — a
+# low-texture rock/stick in IR honestly cannot be re-fitted
+# from a mean-colour patch, and a false re-fit is worse than
+# no re-fit (wrong box + wrong baseline = object lost silently).
+REFIT_MIN_SCORE = 0.65
+REFIT_MIN_MARGIN = 0.10
+# Global scale candidates for a camera that moved closer /
+# further (not just sideways): content size relative to the
+# reference. 1.0 is the pure-pan path, tried first.
+SCALE_CANDIDATES = (0.8, 0.9, 1.1, 1.25)
 # Day vs IR heuristic (STARTING POINT, not tuned): mean
 # per-pixel channel spread below this reads as grayscale/IR.
 # A colour day cage (brown wood, pale rock) spreads far wider.
@@ -498,16 +512,252 @@ def shift_zone(zone, dx_frac, dy_frac):
     return new_zone, lost
 
 
+def _resize_around_centre(gray, factor):
+    """Resize ``gray`` by ``factor`` about its centre, back to
+    REF_W x REF_H (crop if larger, mean-pad if smaller). Used
+    for scale estimation: a camera that moved closer makes
+    content larger, so shrinking the current frame by 1/scale
+    about the centre should re-align it with the reference.
+    """
+    import numpy as np
+    from PIL import Image
+
+    arr = np.asarray(gray, dtype=float)
+    img = Image.fromarray(np.clip(arr, 0, 255).astype("uint8"), mode="L")
+    nw, nh = max(1, int(round(REF_W * factor))), max(1, int(round(REF_H * factor)))
+    resized = img.resize((nw, nh), Image.BILINEAR)
+    out = np.full((REF_H, REF_W), float(arr.mean()), dtype=float)
+    x0 = max(0, (REF_W - nw) // 2)
+    y0 = max(0, (REF_H - nh) // 2)
+    sx0 = max(0, (nw - REF_W) // 2)
+    sy0 = max(0, (nh - REF_H) // 2)
+    w = min(nw, REF_W)
+    h = min(nh, REF_H)
+    out[y0:y0 + h, x0:x0 + w] = np.asarray(resized)[sy0:sy0 + h, sx0:sx0 + w]
+    return out
+
+
+def check_shift_with_scale(ref_gray, cur_gray, cur_mode, ref_mode,
+                           spike_boxes=None):
+    """Pan first (check_shift, unchanged), then scale.
+
+    Returns the pan result plus ``scale`` (1.0 for a pure pan).
+    If pan fails for a cannot-follow reason (low peak or
+    residual), each scale candidate is tried: shrink the
+    current frame by 1/scale about the centre, phase-correlate
+    against the reference, and accept only with peak >=
+    PEAK_MIN and residual ratio < RESIDUAL_RATIO_MAX. A scale
+    move is still a move even with a small translation, so
+    MIN_SHIFT_FRAC does not gate it. Tilt/rotation still
+    fails plainly: no scale candidate will pass both gates
+    for a rotated frame (synthetic 5-degree rotation: peak
+    0.016 in the research notes).
+    """
+    pan = check_shift(ref_gray, cur_gray, cur_mode, ref_mode, spike_boxes)
+    if pan["ok"]:
+        pan["scale"] = 1.0
+        return pan
+    if cur_mode != ref_mode:
+        pan["scale"] = 1.0
+        return pan
+    best = None
+    for scale in SCALE_CANDIDATES:
+        shrunk = _resize_around_centre(cur_gray, 1.0 / scale)
+        dx, dy, peak = estimate_shift(ref_gray, shrunk, spike_boxes)
+        if peak < PEAK_MIN:
+            continue
+        res_shift = _overlap_residual(ref_gray, shrunk, dx, dy, spike_boxes)
+        # Plain residual is against the ORIGINAL current frame,
+        # not the shrunk one: for a pure scale move the shrunk
+        # shift is 0, so shrunk-vs-shrunk would always be 1.0.
+        res_plain = _overlap_residual(ref_gray, cur_gray, 0, 0, spike_boxes)
+        if (res_shift is None or res_plain is None
+                or res_shift >= RESIDUAL_RATIO_MAX * res_plain):
+            continue
+        if best is None or peak > best["peak"]:
+            best = {"ok": True, "dx": dx, "dy": dy,
+                    "dx_frac": dx / REF_W, "dy_frac": dy / REF_H,
+                    "peak": peak, "residual_shifted": res_shift,
+                    "residual_unshifted": res_plain, "reason": "",
+                    "scale": scale}
+    if best is not None:
+        return best
+    pan["scale"] = 1.0
+    return pan
+
+
+def transform_point(p, dx_frac, dy_frac, scale=1.0):
+    """Ref point -> current point: scale about the centre,
+    then the (scaled) shift. scale=1.0 is exactly the old
+    shift: p + (dx_frac, dy_frac)."""
+    return [min(1.0, max(0.0, 0.5 + (p[0] - 0.5) * scale + dx_frac * scale)),
+            min(1.0, max(0.0, 0.5 + (p[1] - 0.5) * scale + dy_frac * scale))]
+
+
+def transform_box(box, dx_frac, dy_frac, scale=1.0):
+    """Reshaped box (clipped 0..1) + off-frame area lost.
+
+    Off-frame loss is measured against the box's SCALED area
+    (not its old area): a camera moving closer legitimately
+    makes every box bigger, and that growth must not read as
+    "area lost". Only clipping at the frame edge counts.
+    """
+    x1 = 0.5 + (box[0] - 0.5) * scale + dx_frac * scale
+    y1 = 0.5 + (box[1] - 0.5) * scale + dy_frac * scale
+    x2 = 0.5 + (box[2] - 0.5) * scale + dx_frac * scale
+    y2 = 0.5 + (box[3] - 0.5) * scale + dy_frac * scale
+    scaled_area = max(0.0, (x2 - x1) * (y2 - y1))
+    new = [min(1.0, max(0.0, x1)), min(1.0, max(0.0, y1)),
+           min(1.0, max(0.0, x2)), min(1.0, max(0.0, y2))]
+    if new[2] <= new[0] or new[3] <= new[1] or scaled_area <= 0:
+        return new, 1.0
+    clipped_area = (new[2] - new[0]) * (new[3] - new[1])
+    return new, max(0.0, 1.0 - clipped_area / scaled_area)
+
+
+def transform_zone(zone, dx_frac, dy_frac, scale=1.0):
+    """Zone with every vertex transformed + off-frame loss.
+
+    Rect zones keep the old shift_zone special case (2 corner
+    points have no polygon area): loss is clipped area over
+    SCALED area, so a zoom-in growing a zone is not read as
+    loss, while clipping at the frame edge is.
+    """
+    points = zone.get("points") or []
+    new_points = [transform_point(p, dx_frac, dy_frac, scale)
+                  for p in points]
+    if zone.get("shape") == "rect" and len(points) == 2:
+        old_box = [points[0][0], points[0][1],
+                   points[1][0], points[1][1]]
+        new_box = [new_points[0][0], new_points[0][1],
+                   new_points[1][0], new_points[1][1]]
+        scaled_area = max(0.0, (old_box[2] - old_box[0]) * scale
+                          * (old_box[3] - old_box[1]) * scale)
+        clipped_area = max(0.0, (new_box[2] - new_box[0])
+                           * (new_box[3] - new_box[1]))
+        lost = (max(0.0, 1.0 - clipped_area / scaled_area)
+                if scaled_area > 0 else 0.0)
+    else:
+        old_area = _poly_area(points)
+        scaled_area = old_area * scale * scale
+        new_area = _poly_area(new_points)
+        lost = (max(0.0, 1.0 - new_area / scaled_area)
+                if scaled_area > 0 else 0.0)
+    new_zone = dict(zone)
+    new_zone["points"] = new_points
+    return new_zone, lost
+
+
+def refit_box(ref_gray, cur_gray, old_box, proposed_box,
+              spike_boxes=None):
+    """Re-fit ONE cage object's box in the new picture.
+
+    Template = the reference patch at the object's OLD box
+    (the thing as it looked when it was drawn). Search a
+    bounded window around the proposed (shifted/scaled) box
+    (+/-20% of the frame, step 4 px) at three relative sizes
+    (1.0, 0.85, 1.18), by normalised cross-correlation.
+    Returns (box, score, margin, reshaped). If the template
+    is flat (std < 1 — e.g. a solid-colour patch, which is
+    exactly what a low-texture rock/stick looks like in IR),
+    or no candidate clears score + margin + centre gates,
+    the proposed box stands unchanged with score 0 — a
+    failed re-fit must never invent a box. Spike boxes are
+    NOT masked here: a candidate overlapping a Spike box is
+    simply not trusted, because the patch there is Spike,
+    not the object (handled by the caller: it is still
+    offered only if it clears the gates, and always only
+    as a dashed proposal for owner Confirm).
+    """
+    import numpy as np
+    from PIL import Image
+
+    ref = np.asarray(ref_gray, dtype=float)
+    cur = np.asarray(cur_gray, dtype=float)
+    h, w = ref.shape[:2]
+    try:
+        ox1, oy1, ox2, oy2 = (float(v) for v in old_box)
+        px1, py1, px2, py2 = (float(v) for v in proposed_box)
+    except (TypeError, ValueError):
+        return list(proposed_box), 0.0, 0.0, False
+    rx1, rx2 = max(0, int(ox1 * w)), min(w, int(math.ceil(ox2 * w)))
+    ry1, ry2 = max(0, int(oy1 * h)), min(h, int(math.ceil(oy2 * h)))
+    if rx2 - rx1 < 8 or ry2 - ry1 < 8:
+        return list(proposed_box), 0.0, 0.0, False
+    template = ref[ry1:ry2, rx1:rx2]
+    if float(template.std()) < 1.0:
+        return list(proposed_box), 0.0, 0.0, False
+    pcx, pcy = (px1 + px2) / 2.0, (py1 + py2) / 2.0
+    pw, ph = px2 - px1, py2 - py1
+    best = None  # (score, box)
+    second = 0.0
+    for rel in (1.0, 0.85, 1.18, 1.25, 0.8):
+        tw = max(8, int(round(pw * w * rel)))
+        th = max(8, int(round(ph * h * rel)))
+        if tw >= w or th >= h:
+            continue
+        img = Image.fromarray(np.clip(template, 0, 255).astype("uint8"), mode="L")
+        tres = np.asarray(img.resize((tw, th), Image.BILINEAR)).astype(float)
+        tmean, tstd = float(tres.mean()), float(tres.std())
+        if tstd < 1.0:
+            continue
+        tcent = tres - tmean
+        cx0 = max(0, int((pcx - 0.20) * w))
+        cx1 = min(w - tw, int((pcx + 0.20) * w))
+        cy0 = max(0, int((pcy - 0.20) * h))
+        cy1 = min(h - th, int((pcy + 0.20) * h))
+        for y in range(cy0, cy1 + 1, 4):
+            for x in range(cx0, cx1 + 1, 4):
+                patch = cur[y:y + th, x:x + tw]
+                pstd = float(patch.std())
+                if pstd < 1.0:
+                    continue
+                score = float(((tcent) * (patch - patch.mean())).mean()
+                              / (tstd * pstd))
+                if score < -1.0:
+                    score = -1.0
+                elif score > 1.0:
+                    score = 1.0
+                cand_cx, cand_cy = (x + tw / 2.0) / w, (y + th / 2.0) / h
+                if best is None or score > best[0]:
+                    if best is not None:
+                        bx, by = best[2], best[3]
+                        if abs(cand_cx - bx) > tw / (2.0 * w) or abs(cand_cy - by) > th / (2.0 * h):
+                            second = max(second, best[0])
+                        # Neighbouring peak: keep old second, do not count it.
+                    best = (score, [x / w, y / h, (x + tw) / w, (y + th) / h],
+                            cand_cx, cand_cy)
+                else:
+                    if abs(cand_cx - best[2]) > tw / (2.0 * w) or abs(cand_cy - best[3]) > th / (2.0 * h):
+                        second = max(second, score)
+    if best is None:
+        return list(proposed_box), 0.0, 0.0, False
+    score, box, bcx, bcy = best
+    margin = score - second
+    centre_far = max(abs(bcx - pcx), abs(bcy - pcy)) > 0.25
+    if score < REFIT_MIN_SCORE or margin < REFIT_MIN_MARGIN or centre_far:
+        return list(proposed_box), score, margin, False
+    reshaped = any(abs(a - b) > 0.02 for a, b in zip(box, proposed_box))
+    return box, score, margin, reshaped
+
+
 def build_proposal(zones, objects, dx_frac, dy_frac, peak,
                    residual_shifted, residual_unshifted,
-                   frame_at):
-    """Proposed shifted zones/boxes, or None when everything
-    would lose >50% off-frame (refuse, don't propose a
-    sliver). ``objects`` are full cage-object dicts; only
-    id/name/box are carried into the proposal."""
-    new_zones, flagged = [], []
+                   frame_at, scale=1.0, ref_gray=None,
+                   cur_gray=None, spike_boxes=None):
+    """Proposed shifted/scaled zones/boxes, or None when
+    everything would lose >50% off-frame (refuse, don't
+    propose a sliver). ``objects`` are full cage-object
+    dicts; only id/name/box are carried into the proposal.
+    Zones follow the global transform only (zones are
+    places, not things). Cage boxes additionally get a
+    bounded template re-fit when ref/cur frames are given:
+    a re-fit box is marked "reshaped" and is still only a
+    dashed proposal for owner Confirm — never silent.
+    """
+    new_zones, flagged, reshaped_names = [], [], []
     for zone in zones:
-        shifted, lost = shift_zone(zone, dx_frac, dy_frac)
+        shifted, lost = transform_zone(zone, dx_frac, dy_frac, scale)
         new_zones.append(shifted)
         if lost > OFF_FRAME_FLAG:
             flagged.append(str(zone.get("name", "")))
@@ -517,11 +767,22 @@ def build_proposal(zones, objects, dx_frac, dy_frac, peak,
             box = [float(v) for v in obj["box"]]
         except (KeyError, TypeError, ValueError):
             continue
-        shifted, lost = shift_box(box, dx_frac, dy_frac)
+        shifted, lost = transform_box(box, dx_frac, dy_frac, scale)
+        reshaped = False
+        refit_score = 0.0
+        if ref_gray is not None and cur_gray is not None:
+            fitted, score, _margin, reshaped = refit_box(
+                ref_gray, cur_gray, box, shifted, spike_boxes)
+            if reshaped:
+                shifted = fitted
+                refit_score = score
+                reshaped_names.append(str(obj.get("name", "")))
         new_boxes.append({"id": str(obj.get("id", "")),
                           "name": str(obj.get("name", "")),
                           "box": shifted,
-                          "flagged": lost > OFF_FRAME_FLAG})
+                          "flagged": lost > OFF_FRAME_FLAG,
+                          "reshaped": reshaped,
+                          "refit_score": refit_score})
         if lost > OFF_FRAME_FLAG:
             flagged.append(str(obj.get("name", "")))
     total = len(new_zones) + len(new_boxes)
@@ -531,4 +792,5 @@ def build_proposal(zones, objects, dx_frac, dy_frac, peak,
             "peak": peak, "residual_shifted": residual_shifted,
             "residual_unshifted": residual_unshifted,
             "frame_at": frame_at, "zones": new_zones,
-            "boxes": new_boxes, "flagged": flagged}
+            "boxes": new_boxes, "flagged": flagged,
+            "scale": scale, "reshaped": reshaped_names}

@@ -1,3 +1,15 @@
+## 1.12.42 — Zones: Save-zones token retry, new-picture knowing, camera-shift scale/reshaping, object-move Phase 2, enlarged Back bar
+
+Zones scope only, pushed on owner approval 2026-10-26 17:04 NDT ("Push it it done"), merged sequentially from two tested trees on v1.12.41, no feature dropped.
+
+1. Save zones token retry: after a restart/update the panel token rotates; Save zones and camera-shift posts now refresh the token once and retry once instead of failing with "invalid form token". Draft is not cleared on failure.
+2. New-picture knowing: Update picture on a genuinely new picture records it server-side without overwriting the scene reference; Save zones anchors the reference to the new picture; Check if camera moved proposes against the old reference.
+3. Camera-shift scale + per-object refit: pan first, then closer/further scale candidates; reshaped boxes only as dashed proposals, Confirm-gated, never silent. Tilt/rotation still fails plainly.
+4. Object-move Phase 2: per-object template search, 2-scan agreement, dashed "may have moved here" proposal with Confirm moved box / Not right; zones never touched; camera-shift proposals take precedence. Objects saved before this version need one re-baseline to gain a template. This is template following, not a trained object model — a merged dragon+object model is still a separate main/Kaggle job needing Teach lessons.
+5. Enlarged-view Back bar: "Back — close enlarged picture" inside the enlarged Zones and Cage views, draft preserved.
+
+Unchanged: detection, Learn/Kaggle, live hero, MQTT, Teach, hub, audio. Thresholds are starting points from synthetic tests, not tuned on real cage frames.
+
 ## 1.12.41 — Combined Zones update: camera-shift auto-move, Zones simplification, full-size drawing, Zones lamp cleanup
 
 Zones scope only, built sequentially on one tree and pushed together on owner approval 2026-10-26 ~15:10 NDT ("push those projects when they're done").

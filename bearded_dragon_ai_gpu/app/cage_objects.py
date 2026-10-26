@@ -272,6 +272,7 @@ def load(path: str) -> list:
             "name": name,
             "box": box,
             "baseline": raw.get("baseline") if isinstance(raw.get("baseline"), dict) else None,
+            "template": raw.get("template") if isinstance(raw.get("template"), dict) else None,
             "status": status,
             "status_at": raw.get("status_at"),
             "last_checked": raw.get("last_checked"),
@@ -303,6 +304,7 @@ def add_object(objects: list, name, box, frame=None) -> tuple[list, dict]:
     name = validate_name(name)
     box = validate_box(box)
     baseline = None
+    template = None
     status = "no_baseline"
     if frame is not None:
         try:
@@ -311,11 +313,21 @@ def add_object(objects: list, name, box, frame=None) -> tuple[list, dict]:
         except (ValueError, IndexError):
             baseline = None
             status = "no_baseline"
+        # Object-move phase 2 template (see app/object_move.py):
+        # taken from the same frame as the baseline, so a
+        # later search compares like with like. Failure
+        # here never blocks saving the object.
+        try:
+            import object_move as _om
+            template = _om.template_signature(frame, box)
+        except Exception:
+            template = None
     obj = {
         "id": _unique_id(objects, slugify_name(name)),
         "name": name,
         "box": box,
         "baseline": baseline,
+        "template": template,
         "status": status,
         "status_at": None,
         "last_checked": None,
@@ -348,7 +360,13 @@ def rebaseline(objects: list, obj_id: str, frame,
                 raise ValueError("no picture yet — re-baseline when a frame is showing")
             use_box = new_box if new_box is not None else obj["box"]
             baseline = patch_signature(frame, use_box)
-            obj = dict(obj, box=use_box, baseline=baseline, status="in_place",
+            try:
+                import object_move as _om
+                template = _om.template_signature(frame, use_box)
+            except Exception:
+                template = obj.get("template")
+            obj = dict(obj, box=use_box, baseline=baseline, template=template,
+                       status="in_place",
                        status_at=None, last_checked=None, moved_to=None)
             found = obj
         out.append(obj)
