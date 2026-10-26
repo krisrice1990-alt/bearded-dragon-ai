@@ -1699,6 +1699,12 @@ class Worker:
         state = learn.load_state(learn.DEFAULT_STATE_PATH)
         if state.get("cycle_running"):
             return False, "A retrain cycle is already running."
+        if (not bool(self.config.get("learn_enabled"))
+                or not str(self.config.get("learn_kaggle_username") or "").strip()
+                or not str(self.config.get("learn_kaggle_api_key") or "").strip()):
+            return False, ("Learning is off or Kaggle is not signed in — "
+                           "sign in to Kaggle, then turn Learning on in "
+                           "the Learn section first.")
         import threading
         thread = threading.Thread(target=self._run_learn_cycle,
                                   daemon=True)

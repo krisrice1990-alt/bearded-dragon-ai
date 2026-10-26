@@ -991,6 +991,8 @@ _PAGE_HTML = r"""
     </form>
     <p id="learn-login-status"><span class="sub">Not signed in to Kaggle.</span></p>
     <p class="sub" id="learn-status-text">Learning is off.</p>
+    <div class="field check"><input type="checkbox" id="learn-enabled-toggle"><label for="learn-enabled-toggle">Learning on — send learning pictures to Kaggle for retraining</label></div>
+    <div class="hint">Turn learning on only after signing in to Kaggle. Turning it on does not start training by itself and does not install any model — it only enables the Learn cycle; you still approve each new model. Turning it off stops sending learning pictures.</div>
     <p class="sub">Test login checks the username and key you typed — it trains nothing and uploads nothing, and it saves nothing. Sign in saves them, then the app restarts to apply it, like a Settings save.</p>
     <div class="reportrow">
       <button type="button" id="learn-prepare" class="savebtn">Prepare package</button>
@@ -3863,12 +3865,14 @@ async function loadLearn(){
     } else {
       statusEl.innerHTML = '<span class="sub">Not signed in to Kaggle.</span>';
     }
+    const tg = $("learn-enabled-toggle");
+    if (tg) tg.checked = !!s.enabled;
     if (textEl){
       // Cycle states (v1.12.9) outrank the generic on/off line:
       // the owner needs to see where a cycle stands at a glance.
       const cycleText = {
         triggered: "New lessons reached the retrain threshold — tap Prepare package to stage them.",
-        prepared: "Package staged from your lessons — training from the panel is still being built, so nothing has been uploaded or trained yet.",
+        prepared: "Package staged from your lessons — nothing uploaded or trained yet. Tap Start retrain to train on Kaggle's GPU (learning must be on first).",
         training: "A retrain cycle is training on Kaggle's GPU — detection keeps running.",
         awaiting_approval: "A new model finished training and passed the gate — tap Approve new model to install it, or Reject candidate to keep the running model.",
         promoted: "A new model was promoted after approval — tap Roll back model if it behaves worse.",
@@ -3913,6 +3917,14 @@ if (learnTestBtn) learnTestBtn.addEventListener("click", async () => {
   params.set("learn_kaggle_username", $("learn-username") ? $("learn-username").value : "");
   params.set("learn_kaggle_api_key", $("learn-kaggle-key") ? $("learn-kaggle-key").value : "");
   await learnPost("api/learn/test", params, $("learnmsg"));
+});
+const learnToggle = $("learn-enabled-toggle");
+if (learnToggle) learnToggle.addEventListener("change", async () => {
+  const want = learnToggle.checked;
+  const params = new URLSearchParams();
+  params.set("learn_enabled", want ? "true" : "false");
+  const out = await learnPost("api/learn/toggle", params, $("learnmsg"));
+  if (out.ok) setTimeout(loadLearn, 3000); else { learnToggle.checked = !want; loadLearn(); }
 });
 const learnLogoutBtn = $("learn-logout");
 if (learnLogoutBtn) learnLogoutBtn.addEventListener("click", async () => {
@@ -4485,6 +4497,47 @@ class PanelState:
     # a local package from filed lessons; training execution
     # (dataset upload + kernels push) is the next piece and
     # approve refuses cleanly until a trained candidate exists.
+    def learn_toggle(self, enabled: bool) -> tuple[bool, str]:
+        """Flip learn_enabled from the Learn section itself.
+
+        Saved through the same Supervisor options path as
+        sign-in (deferred restart), so it persists across
+        restart. Turning ON requires a signed-in Kaggle
+        account (username + key already saved); turning OFF
+        needs no credentials. Turning ON does not start
+        training and does not auto-promote anything — it
+        only enables the Learn cycle, which still needs
+        Prepare / Start retrain / manual Approve.
+        """
+        if self._on_save is None:
+            return False, "Learning cannot be changed from this page."
+        state = learn.load_state(self._learn_state_path)
+        settings = dict(self._settings)
+        username = str(settings.get("learn_kaggle_username")
+                       or state.get("username") or "").strip()
+        raw_key = settings.get("learn_kaggle_api_key")
+        token_set = (raw_key == "set") or (
+            isinstance(raw_key, str)
+            and raw_key.strip() not in ("", "not set"))
+        if enabled and not (username and token_set):
+            return False, ("Sign in to Kaggle first — learning needs "
+                           "a Kaggle username and API key.")
+        ok, message = self._on_save({"learn_enabled": bool(enabled)})
+        if not ok:
+            return False, message
+        with self._lock:
+            self._settings["learn_enabled"] = bool(enabled)
+            state["enabled"] = bool(enabled)
+            if not enabled:
+                state["status"] = "off"
+            learn.save_state(self._learn_state_path, state)
+        return True, (("Learning turned on. The app is restarting "
+                       "to apply it, like a Settings save.")
+                      if enabled else
+                      ("Learning turned off. The app is restarting "
+                       "to apply it, like a Settings save. No "
+                       "learning pictures will be sent."))
+
     def learn_prepare(self) -> tuple[bool, str]:
         state = learn.load_state(self._learn_state_path)
         _base, package_dir, watermark_path = learn.learn_paths(
@@ -4514,8 +4567,8 @@ class PanelState:
             f"Package ready: {len(report['merged'])} lessons over "
             f"{len(report['days'])} days "
             f"({len(report['rebox_queue'])} waiting to be re-boxed). "
-            "Training from the panel is still being built — "
-            "nothing has been uploaded or trained yet.")
+            "Tap Start retrain to train on Kaggle's GPU (learning must be "
+            "on first). Nothing has been uploaded or trained yet.")
 
     def learn_approve(self) -> tuple[bool, str]:
         state = learn.load_state(self._learn_state_path)
@@ -6663,6 +6716,22 @@ def _make_handler(state: PanelState):
                 if form is None or not self._token_ok(form):
                     return
                 ok, message = state.learn_rollback()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/toggle":
+                # Learning ON/OFF toggle (v1.12.20): token-guarded,
+                # saves ONLY learn_enabled via on_save (deferred
+                # restart, like a Settings save). The Kaggle key
+                # is never read, logged, or returned here.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                raw = str(form.get("learn_enabled", "")).strip().lower()
+                if raw not in ("true", "false", "1", "0", "on", "off", "yes", "no"):
+                    self._send_json(400, {"ok": False,
+                                          "message": "learn_enabled must be true or false."})
+                    return
+                ok, message = state.learn_toggle(raw in ("true", "1", "on", "yes"))
                 self._send_json(200 if ok else 400,
                                 {"ok": ok, "message": message})
             elif path == "/api/learn/start":

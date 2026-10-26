@@ -357,5 +357,58 @@ class TestLearnCycle(LearnPanelCase):
         self.assertFalse(json.loads(body)["ok"])
 
 
+class TestLearnToggle(LearnPanelCase):
+    """v1.12.19 Learning ON/OFF toggle in the Learn section."""
+
+    def test_page_contains_toggle(self):
+        code, body = self.fetch("/")
+        text = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        self.assertIn('id="learn-enabled-toggle"', text)
+        self.assertIn("Learning on", text)
+
+    def test_toggle_on_without_signin_refuses(self):
+        code, body = self.post_learn("/api/learn/toggle", {"learn_enabled": "true"})
+        self.assertEqual(code, 400)
+        self.assertIn("Sign in to Kaggle first", body.decode("utf-8"))
+        self.assertFalse(any(p.endswith("/options") for _m, p, _pl in self.calls))
+
+    def test_toggle_on_then_off_persists_and_updates_status(self):
+        code, body = self.post_learn("/api/learn/signin",
+            {"learn_kaggle_username": USER, "learn_kaggle_api_key": KEY})
+        self.assertEqual(code, 200, body)
+        code, body = self.post_learn("/api/learn/toggle", {"learn_enabled": "true"})
+        self.assertEqual(code, 200, body)
+        self.assertIn("Learning turned on", body.decode("utf-8"))
+        self.assertNotIn(KEY, body.decode("utf-8"))
+        options_calls = [pl for _m, p, pl in self.calls if p.endswith("/options")]
+        self.assertTrue(options_calls[-1]["options"]["learn_enabled"])
+        self.assertTrue(self.state._settings["learn_enabled"])
+        code, body = self.fetch("/api/learn/status")
+        payload = json.loads(body)
+        self.assertTrue(payload["enabled"])
+        self.assertEqual(payload["status"], "signed_in_ready")
+        self.assertNotIn(KEY, body.decode("utf-8"))
+        code, body = self.post_learn("/api/learn/toggle", {"learn_enabled": "false"})
+        self.assertEqual(code, 200, body)
+        self.assertIn("Learning turned off", body.decode("utf-8"))
+        options_calls = [pl for _m, p, pl in self.calls if p.endswith("/options")]
+        self.assertFalse(options_calls[-1]["options"]["learn_enabled"])
+        code, body = self.fetch("/api/learn/status")
+        payload = json.loads(body)
+        self.assertFalse(payload["enabled"])
+        self.assertEqual(payload["status"], "off")
+
+    def test_toggle_invalid_value_refuses(self):
+        code, _body = self.post_learn("/api/learn/toggle", {"learn_enabled": "maybe"})
+        self.assertEqual(code, 400)
+
+    def test_toggle_requires_form_token(self):
+        data = urllib.parse.urlencode({"learn_enabled": "true", "token": "wrong-token"}).encode("utf-8")
+        code, _body = self.fetch("/api/learn/toggle", method="POST", data=data)
+        self.assertIn(code, (400, 403))
+
+
+
 if __name__ == "__main__":
     unittest.main()
