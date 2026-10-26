@@ -1,3 +1,36 @@
+## 1.12.38 — Teach + Learn, simplified: one Send button, the rest in Advanced
+
+User directive 2026-10-26: not so complicated, user friendly, no dozen
+buttons up front. Nothing was removed — only hidden, in the Teach/Learn
+section only. Zones drawer and Diagnostics hub are untouched (other
+chats' scope).
+
+Front, by default, in Teach -> Learn:
+- One clear action: "Send to Kaggle to teach" — one tap that calls
+  the existing Prepare endpoint, then the existing Start endpoint,
+  in that order, with a plain progress message. It installs nothing
+  and approves nothing.
+- Signed-in status ("Signed in as <username>" / "Not signed in"),
+  learning status text, and the message line.
+- One "Advanced" toggle, collapsed by default.
+
+Behind Advanced (collapsed by default, still fully working):
+- Kaggle sign-in form, Test login, Log out (wipes key)
+- Separate Prepare package and Start retrain buttons
+- Approve new model, Reject candidate, Roll back model — a trained
+  candidate still requires explicit Approve before it installs; there
+  is no silent auto-promote and no silent auto-install.
+- Explanatory paragraphs and the Diagnostics hub link (the hub
+  itself is unchanged).
+
+Teach front path is unchanged: picture, draw a box, pick what it
+is, Save — "Teach a cage object", no Yes/No on object asks.
+Unchanged: dragon detection, dragon-only filter, frozen registry,
+multi-box filing, incomplete-label guard, gate by name, promotion
+class-set check, live hero, cage flash fix, hub code, Zones code.
+All old panel ids and server endpoints still work when Advanced
+is opened.
+
 ## 1.12.37 — Cage Update picture actually changes + RTSP audio for the AI in JPEG and live
 
 Two owner-approved fixes together, both builds.

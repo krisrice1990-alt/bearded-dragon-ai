@@ -1010,6 +1010,15 @@ _PAGE_HTML = r"""
 
   <h2 id="sec-learn">Sign in to Kaggle</h2>
   <div class="panelbox" id="learn">
+    <p class="sub">Teach the AI, in one tap: send your taught lessons to Kaggle to teach a new model. A new model is never installed until you approve it in Advanced.</p>
+    <div class="reportrow">
+      <button type="button" id="learn-send" class="savebtn">Send to Kaggle to teach</button>
+      <button type="button" id="learn-advanced-toggle" class="savebtn outline">Advanced</button>
+    </div>
+    <p id="learn-login-status"><span class="sub">Not signed in to Kaggle.</span></p>
+    <p class="sub" id="learn-status-text">Learning is off.</p>
+    <p class="sub" id="learnmsg"></p>
+    <div id="learn-advanced" hidden>
     <p class="sub">This is how the detector learns on its own. Kaggle has no
     sign-in popup for this — your Kaggle username and API key below
     <em>are</em> the Kaggle login. You already logged in to Home
@@ -1038,8 +1047,6 @@ _PAGE_HTML = r"""
         <button type="button" id="learn-logout" class="savebtn outline">Log out (wipes key)</button>
       </div>
     </form>
-    <p id="learn-login-status"><span class="sub">Not signed in to Kaggle.</span></p>
-    <p class="sub" id="learn-status-text">Learning is off.</p>
     <p class="sub">The Learning switch is now in Settings \u2192 AI toggles. Signing in, retrain buttons, and the Learn report stay here.</p>
     <p class="sub">Test login checks the username and key you typed — it trains nothing and uploads nothing, and it saves nothing. Sign in saves them, then the app restarts to apply it, like a Settings save.</p>
     <div class="reportrow">
@@ -1051,7 +1058,7 @@ _PAGE_HTML = r"""
     </div>
     <p class="sub">Prepare package stages a local training package from the lessons you have taught — it uploads nothing. Approve installs a trained candidate (it refuses until training from the panel exists). Roll back restores the previous model.</p>
     <div class="reportrow"><button type="button" class="savebtn outline" data-tab="live">Open Diagnostics &amp; downloads</button><span class="sub">All reports are in the hub on Live — Download everything / Copy everything.</span></div>
-    <p class="sub" id="learnmsg"></p>
+    </div>
   </div>
   </section>
 
@@ -4983,10 +4990,10 @@ async function loadLearn(){
       // Cycle states (v1.12.9) outrank the generic on/off line:
       // the owner needs to see where a cycle stands at a glance.
       const cycleText = {
-        triggered: "New lessons reached the retrain threshold — tap Prepare package to stage them.",
-        prepared: "Package staged from your lessons — nothing uploaded or trained yet. Tap Start retrain to train on Kaggle's GPU (learning must be on first).",
+        triggered: "New lessons reached the retrain threshold — tap Send to Kaggle to teach.",
+        prepared: "Package staged from your lessons — nothing uploaded or trained yet. Tap Send to Kaggle to teach (learning must be on first).",
         training: "A retrain cycle is training on Kaggle's GPU — detection keeps running.",
-        awaiting_approval: "A new model finished training and passed the gate — tap Approve new model to install it, or Reject candidate to keep the running model.",
+        awaiting_approval: "A new model finished training and passed the gate — in Advanced, tap Approve new model to install it, or Reject candidate to keep the running model.",
         promoted: "A new model was promoted after approval — tap Roll back model if it behaves worse.",
         refused: "The last candidate was rejected — the running model stays.",
         failed: "The last cycle failed — check the status and try again.",
@@ -5027,6 +5034,54 @@ async function learnPost(path, params, msgEl){
     return {ok: false};
   }
 }
+// Simplification (v1.12.38): one front action, Send to Kaggle to
+// teach. This is only a wrapper around the existing Prepare then
+// Start endpoints, in that order — it installs nothing, approves
+// nothing, and never calls Approve. A failure at Prepare stops
+// before anything is sent; a failure at Start is reported plainly
+// and nothing is trained. If the owner is not signed in, it
+// stops before Prepare and points at Advanced sign-in.
+async function learnSend(){
+  const msg = $("learnmsg");
+  try {
+    const r = await fetch("api/learn/status", {cache: "no-store"});
+    if (r.ok){
+      const s = await r.json();
+      if (!s.token_set){
+        if (msg){ msg.className = "err";
+          msg.textContent = "Sign in to Kaggle first — open Advanced, sign in, then send again."; }
+        return;
+      }
+    }
+  } catch (e) { /* status check failed: fall through and let Prepare report it */ }
+  if (msg){ msg.className = ""; msg.textContent = "Sending to Kaggle to teach — preparing your lessons first…"; }
+  const prep = await learnPost("api/learn/prepare", new URLSearchParams(), msg);
+  if (!prep.ok){
+    if (msg){ msg.className = "err";
+      msg.textContent = "Could not prepare your lessons — " + (prep.message || "nothing was sent to Kaggle."); }
+    loadLearn(); return;
+  }
+  if (msg){ msg.className = ""; msg.textContent = "Lessons prepared — now sending to Kaggle to teach…"; }
+  const start = await learnPost("api/learn/start", new URLSearchParams(), msg);
+  if (!start.ok){
+    if (msg){ msg.className = "err";
+      msg.textContent = "Prepared, but sending failed — " + (start.message || "nothing was trained."); }
+  }
+  loadLearn();
+}
+const learnSendBtn = $("learn-send");
+if (learnSendBtn) learnSendBtn.addEventListener("click", learnSend);
+// Advanced toggle: everything else in Teach/Learn lives in
+// #learn-advanced, collapsed by default. Toggling it only flips
+// visibility — it never calls an endpoint, never signs in/out,
+// never starts a cycle.
+const learnAdvancedBtn = $("learn-advanced-toggle");
+const learnAdvancedBox = $("learn-advanced");
+if (learnAdvancedBtn && learnAdvancedBox) learnAdvancedBtn.addEventListener("click", () => {
+  const show = learnAdvancedBox.hidden;
+  learnAdvancedBox.hidden = !show;
+  learnAdvancedBtn.textContent = show ? "Hide advanced" : "Advanced";
+});
 const learnForm = $("learn-signin-form");
 if (learnForm) learnForm.addEventListener("submit", async ev => {
   ev.preventDefault();
