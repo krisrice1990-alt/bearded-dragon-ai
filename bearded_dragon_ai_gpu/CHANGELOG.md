@@ -1,3 +1,14 @@
+## 1.12.28 — AI toggle switches in one Settings card
+
+Owner request (2026-10-26, narrowed): "No I just want the AI toggle switches" — move ONLY the AI on/off switches into one spot in Settings, not all AI settings. The two scattered switches were Learning (Teach -> Learn) and Activity tracking (Presence -> Behaviour history); they now live in one "AI toggles" card in Settings, and nowhere else.
+
+What moved, and what did not: Learning ON/OFF and Activity tracking ON/OFF moved to Settings -> AI toggles, keeping their old ids, old endpoints (/api/learn/toggle, /api/activity/toggle), and old Supervisor-options paths — one source of truth per switch, no name attribute, so a Settings save can never carry or clear them (fence intact). Model choice v1/v3 + Download v3 button, Kaggle sign-in form, and Prepare/Start/Approve buttons were NOT moved and stay where they were. AI detection on/off is not a switch at all (derived from the model choice: "None — motion only" vs a model file), so there is no third switch to move. Old spots now carry a pointer ("... now in Settings -> AI toggles"); status texts stay where they were (Behaviour history on/off line, Learn cycle status line) — only the switches moved. The Settings card is built once by renderSettings (the Settings pane is built on demand), so its handlers are bound when the card is built, and the 3-second tick syncs both switches from status settings.
+
+Rebased onto 1.12.27 (dragon-only), so the dragon-only detection/MQTT/panel changes are preserved, not reverted.
+
+Tests: new test_ai_toggles.py in both builds (4 tests: old spots have no switches but have pointers, Settings card contains both switches with old endpoints and no name attributes, activity endpoint persists, learn endpoint gated + persists), updated location assertions in test_activity_toggle.py and test_learn_panel.py, updated section-order list in test_panel.py, plus full suites on the exact push tree.
+
+
 ## 1.12.27 — Dragon-only: heating_lamp removed from detection, MQTT and panel
 
 Owner (2026-10-26): "No to get the heating lamp stuff. It's the bearded dragon it's supposed to be" — after 1.12.26 removed only the Presence card, the owner wants the lamp gone entirely. The app is dragon-only now.

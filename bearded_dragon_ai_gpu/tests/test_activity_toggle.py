@@ -1,7 +1,9 @@
-"""Activity tracking ON/OFF panel toggle (v1.12.22).
+"""Activity tracking ON/OFF panel toggle (v1.12.22, moved
+to the Settings AI toggles card in v1.12.28).
 
 Mirrors the Learn toggle pattern (1.12.20): a dedicated panel
-control in the Presence tab's Behaviour history section, posting
+control, now in Settings -> AI toggles (was Presence ->
+Behaviour history), posting
 ONLY activity_enabled to /api/activity/toggle through the
 Supervisor options path (deferred restart, persists). No Kaggle
 sign-in is required — activity tracking is a local recording
@@ -150,22 +152,23 @@ class ActivityToggleCase(unittest.TestCase):
 
 
 class TestActivityToggle(ActivityToggleCase):
-    def test_page_contains_toggle_in_behaviour_history(self):
+    def test_page_contains_toggle_in_settings_ai_card(self):
         code, body = self.fetch("/")
         text = body.decode("utf-8")
         self.assertEqual(code, 200)
-        self.assertIn('id="activity-enabled-toggle"', text)
-        self.assertIn("Activity tracking on", text)
-        self.assertIn('id="activity-status-text"', text)
-        self.assertIn('id="activitymsg"', text)
-        # Presence tab, Behaviour history section — not Settings.
-        self.assertLess(text.index("Behaviour history"),
-                        text.index('id="activity-enabled-toggle"'))
+        html, js = text.split("<script>", 1)
+        # Moved in v1.12.28: not in static Behaviour history HTML.
+        self.assertNotIn('id="activity-enabled-toggle"', html)
+        self.assertIn("AI toggles", html)
+        self.assertIn('id="activity-enabled-toggle"', js)
+        self.assertIn("Activity tracking on", js)
+        self.assertIn('id="activity-status-text"', html)
+        self.assertIn('id="activitymsg"', js)
         # Not a settings-form field: no name attribute, so the
         # settings form can never carry (or clear) it.
         self.assertNotIn('name="activity_enabled"', text)
         # The Learn toggle and live ask are untouched.
-        self.assertIn('id="learn-enabled-toggle"', text)
+        self.assertIn('id="learn-enabled-toggle"', js)
 
     def test_toggle_on_persists_and_status_flips_on(self):
         self.assertIn("Activity tracking is off",

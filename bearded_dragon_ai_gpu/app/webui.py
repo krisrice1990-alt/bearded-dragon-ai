@@ -946,9 +946,7 @@ _PAGE_HTML = r"""
   <h2>Behaviour history</h2>
   <div class="panelbox">
     <p class="sub" id="activity-status-text">Activity tracking is off.</p>
-    <div class="field check"><input type="checkbox" id="activity-enabled-toggle"><label for="activity-enabled-toggle">Activity tracking on — record behaviour history as Spike is seen</label></div>
-    <div class="hint">Turning it on starts recording behaviour history going forward — it does not backfill the past, and it changes nothing about detection, presence, lessons, or Learn. Turning it off stops recording. Like a Settings save, the app restarts to apply it.</div>
-    <p class="sub" id="activitymsg"></p>
+    <p class="sub">AI switches, including activity tracking, are now in Settings \u2192 AI toggles.</p>
     <div id="behaviour"><span class="sub">…</span></div>
   </div>
 
@@ -1011,8 +1009,7 @@ _PAGE_HTML = r"""
     </form>
     <p id="learn-login-status"><span class="sub">Not signed in to Kaggle.</span></p>
     <p class="sub" id="learn-status-text">Learning is off.</p>
-    <div class="field check"><input type="checkbox" id="learn-enabled-toggle"><label for="learn-enabled-toggle">Learning on — send learning pictures to Kaggle for retraining</label></div>
-    <div class="hint">Turn learning on only after signing in to Kaggle. Turning it on does not start training by itself and does not install any model — it only enables the Learn cycle; you still approve each new model. Turning it off stops sending learning pictures.</div>
+    <p class="sub">The Learning switch is now in Settings \u2192 AI toggles. Signing in, retrain buttons, and the Learn report stay here.</p>
     <p class="sub">Test login checks the username and key you typed — it trains nothing and uploads nothing, and it saves nothing. Sign in saves them, then the app restarts to apply it, like a Settings save.</p>
     <div class="reportrow">
       <button type="button" id="learn-prepare" class="savebtn">Prepare package</button>
@@ -2106,6 +2103,7 @@ function render(s){
   renderDiagnostics(s);
   renderBehaviour(s);
   renderActivityToggle(s);
+  renderAiToggles(s);
   renderFeeding(s);
   renderZones(s);
 }
@@ -2545,6 +2543,76 @@ async function recoverSave(msg, pairs){
     msg.textContent = "Save didn't finish — reload the page and " +
       "check the setting before trying again."; }
 }
+
+// AI toggles card (v1.12.26, narrowed scope: switches ONLY).
+// The two AI on/off switches that used to live in other tabs —
+// Learning (Teach -> Learn) and Activity tracking (Presence ->
+// Behaviour history) — now live in one card in Settings, and
+// nowhere else. Model choice (v1/v3 + Download), Kaggle sign-in,
+// and Prepare/Start/Approve buttons were NOT moved: they stay
+// where they were. The switches keep their old ids and their
+// old endpoints (/api/learn/toggle, /api/activity/toggle) and
+// their old Supervisor-options paths, so there is still one
+// source of truth per switch. They have no name attribute, so
+// they are never settings-form fields: a Settings save can
+// never carry or clear them, exactly as before. The card is
+// built once by renderSettings (the Settings pane itself is
+// built on demand), so its handlers must be bound here, not
+// at script load when the pane does not exist yet.
+function bindAiToggles(){
+  const card = $("ai-toggles-card");
+  if (!card || card.dataset.bound) return;
+  card.dataset.bound = "1";
+  const lt = $("learn-enabled-toggle");
+  if (lt) lt.addEventListener("change", async () => {
+    const want = lt.checked;
+    const params = new URLSearchParams();
+    params.set("learn_enabled", want ? "true" : "false");
+    const msgEl = $("ai-learn-msg") || $("learnmsg");
+    const out = await learnPost("api/learn/toggle", params, msgEl);
+    if (out.ok) setTimeout(loadLearn, 3000); else { lt.checked = !want; loadLearn(); }
+  });
+  const at = $("activity-enabled-toggle");
+  if (at) at.addEventListener("change", async () => {
+    const want = at.checked;
+    const params = new URLSearchParams();
+    params.set("activity_enabled", want ? "true" : "false");
+    const out = await learnPost("api/activity/toggle", params, $("activitymsg"));
+    if (out.ok){
+      const tx = $("activity-status-text");
+      if (tx) tx.textContent = want
+        ? "Activity tracking is on — behaviour history records as Spike is seen."
+        : "Activity tracking is off.";
+      setTimeout(tick, 3000);
+    } else { at.checked = !want; tick(); }
+  });
+}
+function renderAiToggles(s){
+  const st = (s && s.settings) || {};
+  const lt = $("learn-enabled-toggle");
+  if (lt && document.activeElement !== lt && typeof st.learn_enabled !== "undefined")
+    lt.checked = !!st.learn_enabled;
+  const at = $("activity-enabled-toggle");
+  if (at && document.activeElement !== at && typeof st.activity_enabled !== "undefined")
+    at.checked = !!st.activity_enabled;
+}
+function buildAiTogglesCard(){
+  const host = $("settings");
+  if (!host || $("ai-toggles-card")) return;
+  const card = document.createElement("div");
+  card.className = "panelbox"; card.id = "ai-toggles-card";
+  card.innerHTML =
+    '<h2>AI toggles</h2>' +
+    '<p class="sub">All AI on/off switches in one place. Model choice, Kaggle sign-in, and retrain buttons stay where they were — only the switches moved here.</p>' +
+    '<div class="field check"><input type="checkbox" id="learn-enabled-toggle"><label for="learn-enabled-toggle">Learning on — send learning pictures to Kaggle for retraining</label></div>' +
+    '<div class="hint">Turn learning on only after signing in to Kaggle (Teach → Sign in to Kaggle). Turning it on does not start training by itself and does not install any model — it only enables the Learn cycle; you still approve each new model. Turning it off stops sending learning pictures.</div>' +
+    '<p class="sub" id="ai-learn-msg"></p>' +
+    '<div class="field check"><input type="checkbox" id="activity-enabled-toggle"><label for="activity-enabled-toggle">Activity tracking on — record behaviour history as Spike is seen</label></div>' +
+    '<div class="hint">Turning it on starts recording behaviour history going forward — it does not backfill the past, and it changes nothing about detection, presence, lessons, or Learn. Turning it off stops recording. Like a Settings save, the app restarts to apply it.</div>' +
+    '<p class="sub" id="activitymsg"></p>';
+  host.appendChild(card);
+  bindAiToggles();
+}
 function renderSettings(s){
   // Settings lives behind its tab (v1.12.2): until the owner
   // taps Settings, its pane does not exist — the tick must
@@ -2664,6 +2732,7 @@ function renderSettings(s){
   parts.push('<input type="hidden" name="token" value="' + esc(FORM_TOKEN) + '">');
   parts.push('<button type="submit" class="savebtn">Save settings</button></form>');
   host.innerHTML = parts.join("");
+  buildAiTogglesCard();
   document.querySelectorAll("[data-menu-toggle]").forEach(btn => {
     btn.addEventListener("click", () => {
       const body = btn.parentElement

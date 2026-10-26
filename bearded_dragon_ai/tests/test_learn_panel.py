@@ -364,8 +364,12 @@ class TestLearnToggle(LearnPanelCase):
         code, body = self.fetch("/")
         text = body.decode("utf-8")
         self.assertEqual(code, 200)
-        self.assertIn('id="learn-enabled-toggle"', text)
-        self.assertIn("Learning on", text)
+        # Moved in v1.12.28: Settings AI toggles card (JS-built),
+        # not static Teach -> Learn HTML.
+        html, js = text.split("<script>", 1)
+        self.assertNotIn('id="learn-enabled-toggle"', html)
+        self.assertIn('id="learn-enabled-toggle"', js)
+        self.assertIn("Learning on", js)
 
     def test_toggle_on_without_signin_refuses(self):
         code, body = self.post_learn("/api/learn/toggle", {"learn_enabled": "true"})

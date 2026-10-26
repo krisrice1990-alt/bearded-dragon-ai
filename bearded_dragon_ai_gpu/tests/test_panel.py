@@ -577,7 +577,10 @@ class TestPanelHaRedesign(PanelStateCase):
             "Teach the AI", "Snapshots", "Learning progress",
             # In-app Kaggle login section, in the Teach tab
             # after Learning progress, before Zones.
-            "Sign in to Kaggle", "Zones"])
+            "Sign in to Kaggle", "Zones",
+            # v1.12.28: Settings AI toggles card (JS-built in
+            # renderSettings, so it is last in served-text order).
+            "AI toggles"])
         # The Audio & handling section sits first on Live;
         # System sits before Diagnostics. The only Snapshots
         # heading left is Teach's.
