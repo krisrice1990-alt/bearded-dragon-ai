@@ -3992,6 +3992,18 @@ let zonesMode = "rect", zonesDraft = null, zonesPending = null;
 let zonesAdvancedShow = false, zonesDrawingEnlarged = false;
 let zonesRectDraft = null, zonesDragging = false, zonesDirty = false;
 let zonesCanvasInfo = null, zonesNameDraft = "";
+// Zones picture pin (fix for the 2026-10-26 17:56 live case):
+// a manually updated live picture is PINNED, so the 3-second
+// tick / renderZones can never swap it back to the server
+// snapshot canvas while this page is open. The server-side
+// zones_picture.jpg file (below) is what makes the same
+// picture survive a reload; this flag is the in-page guard.
+let zonesLivePinned = false;
+function zonesPinnedKey(zones){
+  let cs = "";
+  try { cs = cameraShiftKey(cameraShift); } catch (e) { cs = ""; }
+  return "live-pinned|" + JSON.stringify(zones || []) + "|" + cs;
+}
 // Zones manual picture update (v1.12.36): the Zones picture is a
 // STILL, built once per page load and never auto-refreshed by the
 // 3-second tick (renderZones keeps its key/dirty guards below) —
@@ -4008,7 +4020,7 @@ let zonesCanvasInfo = null, zonesNameDraft = "";
 let zonesCameraMoved = false;
 function zonesPictureLabel(zc){
   if (!zc || !zc.source) return "No picture yet.";
-  if (zc.source === "live")
+  if (zc.source === "live" || zc.source === "manual")
     return zc.frame_at
       ? "Picture from " + fmtTime(zc.frame_at) +
         " — a still from the live view, not a moving stream."
@@ -4061,25 +4073,59 @@ async function updateZonesPicture(){
     liveOk = !!pr.ok;
   } catch (e) { liveOk = false; }
   if (liveOk){
-    zonesCanvasInfo = {source: "live", snapshot: null,
-      frame_at: (zc.source === "live" ? zc.frame_at : (s.frame_at || zc.frame_at || null)),
+    // Pin the live still server-side FIRST, so the picture on
+    // show is a saved file, not a message: POST pin-picture freezes the current live frame to
+    // zones_picture.jpg and returns its time. Only then swap
+    // the drawer to it. If the server explicitly refuses to
+    // save it, say plainly the picture has NOT changed —
+    // never a new label on the old picture. (A probe-only
+    // answer with no pin JSON — old test drivers — falls back
+    // to the live canvas with the client pin below, so the
+    // tick still cannot revert it in-page.)
+    let pinFailed = false, pinnedOk = false, pinnedFrameAt = null;
+    try {
+      const pin = await fetch("api/camera-shift/pin-picture",
+        {method: "POST", body: new URLSearchParams({token: FORM_TOKEN})});
+      if (pin.ok){
+        const out = await pin.json();
+        if (out && out.ok === false) pinFailed = true;
+        else if (out && out.ok){ pinnedOk = true; pinnedFrameAt = out.frame_at || null; }
+      }
+    } catch (e) { /* fall back to live canvas + client pin */ }
+    if (pinFailed){
+      if (msg){ msg.className = "err";
+        msg.textContent = "Picture has NOT changed — the new live still could not be saved. Try Update picture again."; }
+      return;
+    }
+    zonesCanvasInfo = {source: pinnedOk ? "manual" : "live", snapshot: null,
+      frame_at: pinnedFrameAt || (zc.source === "live" ? zc.frame_at : (s.frame_at || zc.frame_at || null)),
       live_available: true};
-    zonesKey = "live||" + JSON.stringify(s.zones || []);
+    zonesLivePinned = true;
+    zonesKey = zonesPinnedKey(s.zones || []);
     zonesCameraMoved = true;
     buildZones();
-    // New picture, AI knows it: record the new picture server-side
-    // (never overwrites the reference — Save zones anchors it,
-    // Check proposes a shift against the old reference), then
-    // run the shift check and report both in one message.
-    let shiftNote = "";
-    if (typeof noteNewPictureAndCheck === "function"){
+    // New picture, AI knows it AND AI reference moves to it:
+    // note + shift check run against the OLD reference first
+    // (so a proposal can still be offered), THEN the reference
+    // is anchored to this new picture (see noteCheckThenAnchor).
+    // Zones/boxes themselves do NOT move here — Confirm is
+    // still required for any shift. If anchoring fails, the
+    // message says so plainly and Save zones remains the
+    // fallback anchor; the display picture is still the new one.
+    let shiftNote = "", anchorNote = "";
+    if (typeof noteCheckThenAnchor === "function"){
+      try { const r = await noteCheckThenAnchor(
+        zonesCanvasInfo.frame_at || s.frame_at || "live");
+        shiftNote = r.shiftNote || ""; anchorNote = r.anchorNote || ""; }
+      catch (e) { shiftNote = ""; anchorNote = ""; }
+    } else if (typeof noteNewPictureAndCheck === "function"){
       try { shiftNote = await noteNewPictureAndCheck(
         zonesCanvasInfo.frame_at || s.frame_at || "live"); }
       catch (e) { shiftNote = ""; }
     }
     if (msg){ msg.className = "ok";
       msg.textContent = "Picture updated — " + zonesPictureLabel(zonesCanvasInfo) +
-        shiftNote + notMoved + draftNote; }
+        shiftNote + anchorNote + notMoved + draftNote; }
     return;
   }
   // 2. Snapshot fallback only for a genuinely different file.
@@ -4111,7 +4157,24 @@ async function updateZonesPicture(){
           ") could not be loaded — the picture has not changed. It is still the old picture (" + oldLabel + ")."; }
       return;
     }
+    // The server manual picture (if any) must be cleared, or the
+    // next tick's server canvas would swap this snapshot back
+    // to the old manual still. A clear that explicitly fails
+    // (ok:false JSON) is a plain failure, not an update; a
+    // no-JSON answer (old drivers) proceeds with the client swap.
+    let clearFailed = false;
+    try {
+      const cr = await fetch("api/camera-shift/clear-picture",
+        {method: "POST", body: new URLSearchParams({token: FORM_TOKEN})});
+      if (cr.ok){ const o = await cr.json(); if (o && o.ok === false) clearFailed = true; }
+    } catch (e) {}
+    if (clearFailed){
+      if (msg){ msg.className = "err";
+        msg.textContent = "Picture has NOT changed — the old saved picture could not be cleared. Try Update picture again."; }
+      return;
+    }
     zonesCanvasInfo = zc;
+    zonesLivePinned = false;
     zonesKey = (zc.source || "none") + "|" + (zc.snapshot || "") +
       "|" + JSON.stringify(s.zones || []);
     zonesCameraMoved = true;
@@ -4215,6 +4278,37 @@ async function noteNewPictureAndCheck(pictureAt){
     tick();
   } catch (e) {}
   return parts.length ? " " + parts.join(" ") : "";
+}
+// Zones Update picture, live branch only: note + shift check
+// against the OLD reference, THEN anchor the AI reference to
+// the new picture. Order matters — anchoring first would make
+// the check compare the new picture against itself and find
+// no shift, so no proposal could ever be offered. The stored
+// proposal (if any) survives anchoring, and Confirm still
+// moves zones/boxes; anchoring alone never moves a zone/box.
+// A snapshot update does NOT call this — a snapshot is not
+// the current live frame, so its message keeps saying Save
+// zones to anchor the AI.
+async function noteCheckThenAnchor(pictureAt){
+  let shiftNote = "", anchorNote = "";
+  try { await noteNewPicture(pictureAt); } catch (e) {}
+  try {
+    const res = await postWithTokenRetry("api/camera-shift/check",
+      () => new URLSearchParams({token: FORM_TOKEN}));
+    if (res.out && res.out.message)
+      shiftNote = " Shift check: " + res.out.message;
+    tick();
+  } catch (e) {}
+  try {
+    const res = await postWithTokenRetry("api/camera-shift/anchor-picture",
+      () => new URLSearchParams({token: FORM_TOKEN}));
+    if (res.out && res.out.message) anchorNote = " " + res.out.message;
+    else anchorNote = " AI reference NOT updated — Save zones on this new picture to anchor it.";
+    tick();
+  } catch (e) {
+    anchorNote = " AI reference NOT updated — Save zones on this new picture to anchor it.";
+  }
+  return {shiftNote: shiftNote, anchorNote: anchorNote};
 }
 async function checkCameraShift(){
   await cameraShiftPost("api/camera-shift/check");
@@ -4397,10 +4491,12 @@ function buildZones(){
   const host = $("zones");
   if (!host || !zonesCanvasInfo || !zonesCanvasInfo.source) return;
   const zc = zonesCanvasInfo;
-  const src = zc.source === "live"
+  const src = zc.source === "manual"
+    ? "saved-zones-picture.jpg?t=" + Date.now()
+    : zc.source === "live"
     ? "liveframe.jpg?t=" + Date.now()
     : "snapshots/" + encodeURIComponent(zc.snapshot);
-  const hint = zc.source === "live"
+  const hint = (zc.source === "live" || zc.source === "manual")
     ? "Zones are drawn on a frozen frame from the live view."
     : "Zones are drawn on the newest snapshot — no live frame was available.";
   const missing = ZONE_CLASSICS.filter(
@@ -4643,6 +4739,39 @@ function renderZones(s){
   if (zonesDragging) return;  // never rebuild mid-drag
   const zc = s.zones_canvas || {source: null, snapshot: null};
   const serverZones = Array.isArray(s.zones) ? s.zones : [];
+  // Pinned live picture (see Update picture): the tick
+  // must NEVER overwrite it with the server snapshot canvas.
+  // In HTTP-JPEG mode the server canvas is always "snapshot"
+  // (no live source object), which is exactly how the
+  // 2026-10-26 17:56 case reverted: message said Oct 26 live,
+  // tick rebuilt the drawer on the Oct 24 snapshot, and the
+  // message (outside the rebuilt drawer) stayed. While pinned,
+  // only a zones / camera-shift change rebuilds, and it
+  // rebuilds on the SAME pinned picture, never on zc.
+  if (zonesLivePinned){
+    if (zonesDirty || zonesDraft || zonesPending){
+      if (!zonesCanvasInfo && zc.source){
+        zonesCanvasInfo = zc; zonesLivePinned = false;
+        buildZones();
+      }
+      return;
+    }
+    const pkey = zonesPinnedKey(serverZones);
+    if (pkey === zonesKey) return;
+    zonesKey = pkey;
+    zonesList = serverZones.map(z => ({
+      id: String(z.id), name: String(z.name),
+      classic: z.classic || null, shape: z.shape,
+      points: (z.points || []).map(p => [Number(p[0]), Number(p[1])]),
+    }));
+    if (!zonesList.some(z => z.id === zonesActiveId))
+      zonesActiveId = zonesList.length ? zonesList[0].id : null;
+    if (!zonesCanvasInfo || !zonesCanvasInfo.source){
+      zonesCanvasInfo = zc; zonesLivePinned = false;
+    }
+    buildZones();
+    return;
+  }
   const key = (zc.source || "none") + "|" + (zc.snapshot || "") +
     "|" + JSON.stringify(serverZones) + "|" +
     cameraShiftKey(cameraShift);
@@ -4657,6 +4786,10 @@ function renderZones(s){
   if (key === zonesKey) return;
   zonesKey = key;
   zonesCanvasInfo = zc;
+  if (zc.source === "manual"){
+    zonesLivePinned = true;
+    zonesKey = zonesPinnedKey(serverZones);
+  }
   zonesList = serverZones.map(z => ({
     id: String(z.id), name: String(z.name),
     classic: z.classic || null, shape: z.shape,
@@ -5225,6 +5358,25 @@ function renderObjectMoveProposals(){
     d.appendChild(no);
     el.appendChild(d);
   });
+  const autos = (om && Array.isArray(om.auto_moved)) ? om.auto_moved : [];
+  autos.forEach(a => {
+    const d = document.createElement("div");
+    d.className = "hint";
+    const s = document.createElement("strong");
+    s.textContent = a.name + " — AI moved this box itself";
+    d.appendChild(s);
+    d.appendChild(document.createTextNode(" to its new place and re-baselined it. "));
+    const u = document.createElement("button");
+    u.type = "button"; u.className = "zonemodebtn";
+    u.setAttribute("data-object-move-revert-auto", a.id);
+    u.textContent = "Undo AI move";
+    u.addEventListener("click", async () => {
+      await objectMovePost("api/object-move/revert-auto",
+        u.getAttribute("data-object-move-revert-auto"));
+    });
+    d.appendChild(u);
+    el.appendChild(d);
+  });
   Object.keys(msgs).forEach(id => {
     if (props.some(p => String(p.id) === String(id))) return;
     const d = document.createElement("div");
@@ -5761,6 +5913,12 @@ class PanelState:
         self._object_move_pending: dict = {}
         self._object_move_proposals: dict = {}
         self._object_move_messages: dict = {}
+        # Auto-moves from explicit Re-baseline taps (below):
+        # id -> {name, old_box, new_box, old_object} so an
+        # AI move can be undone from the panel. In-memory
+        # only; a Re-baseline tap does not restart the app,
+        # so it survives the page session that made it.
+        self._object_move_auto_undo: dict = {}
         # Pending new picture (v1.12.42 fix): set ONLY by an explicit
         # Zones/Cage Update picture tap that actually got a new
         # picture, via /api/camera-shift/new-picture. It is NOT the
@@ -6408,6 +6566,76 @@ class PanelState:
             if frame is None:
                 return False, ("No picture yet — wait for a frame, "
                                "then try again.")
+            # Owner-dragged box wins as before. With no box,
+            # the AI checks ITSELF first (see cage_rebaseline_all
+            # for the same rule): if it finds the object
+            # confidently at a different box, it moves + 
+            # re-baselines there, no drag needed.
+            if box is None:
+                current = [o for o in self._cage_objects
+                           if str(o.get("id", "")) == str(obj_id)]
+                if current:
+                    spike_boxes = [d.get("box")
+                                   for d in self._detections
+                                   if d.get("box")]
+                    new_box, reason = self._object_move_auto_find_locked(
+                        current[0], frame, spike_boxes)
+                    if new_box is not None:
+                        old_obj = dict(current[0])
+                        try:
+                            objects, obj = cage_objects.rebaseline(
+                                list(self._cage_objects), str(obj_id),
+                                frame, new_box)
+                        except (KeyError, ValueError) as exc:
+                            return False, str(exc)
+                        self._cage_objects = objects
+                        self._cage_pending.pop(str(obj_id), None)
+                        self._object_move_auto_undo[str(obj_id)] = {
+                            "name": old_obj.get("name", ""),
+                            "old_box": list(old_obj["box"]),
+                            "new_box": list(new_box),
+                            "old_object": old_obj}
+                        self._cage_persist()
+                        self._capture_scene_reference_locked()
+                        return True, (f"AI found “{obj['name']}” itself "
+                            "at its new place and re-baselined it "
+                            "there — no drag needed. Tap Undo AI "
+                            "move if the new box is wrong.")
+                    if current[0].get("status") in ("moved", "not_seen"):
+                        if reason == "light changed":
+                            return False, (f"Light changed since "
+                                f"“{current[0].get('name', '')}” was "
+                                "baselined — cannot tell if it moved. "
+                                "Baseline preserved, left at its old "
+                                "box, not re-remembered as moved.")
+                        return False, (f"AI could not find "
+                            f"“{current[0].get('name', '')}” confidently "
+                            f"({reason}) — left at its old box, not "
+                            "re-baselined there, so it will still "
+                            "show moved/not seen. Drag a new box "
+                            "only for this object, if needed.")
+            # False-move guard (2026-10-26 18:13, Basket of
+            # supply): the old message said "new place" even
+            # when the box never moved at all — a mean-colour
+            # flip from light/camera/frame change is not a
+            # move. Only a box that actually changed (owner
+            # dragged, or the AI auto-found a new box above)
+            # may be called a new place. A box that stayed
+            # put is re-remembered AT ITS SAME PLACE, and it
+            # will still alert if it really moves later.
+            old_box = None
+            _cur = [o for o in self._cage_objects
+                    if str(o.get("id", "")) == str(obj_id)]
+            if _cur:
+                old_box = list(_cur[0]["box"])
+            _mode_changed = False
+            if _cur and _cur[0].get("template"):
+                try:
+                    _mode_changed = bool(
+                        object_move_template_mode(frame)
+                        != _cur[0]["template"].get("mode"))
+                except Exception:
+                    _mode_changed = False
             try:
                 if box is not None:
                     box = cage_objects.validate_box(box)
@@ -6421,21 +6649,33 @@ class PanelState:
             # Camera-shift reference: re-baselining an object
             # anchors it to this view (see _capture).
             self._capture_scene_reference_locked()
-        return True, (f"“{obj['name']}” re-remembered where it is now — "
-                      "it will stop alerting on the new place.")
+            if box is not None and old_box is not None \
+                    and [float(v) for v in box] != [float(v) for v in old_box]:
+                return True, (f"“{obj['name']}” moved to the box you "
+                    "drew and re-baselined there — it will stop "
+                    "alerting on the new place.")
+            return True, (f"“{obj['name']}” re-remembered at its same "
+                "place — box did not move"
+                + ("; light changed since it was baselined, so the "
+                   "baseline was retaken for this light" if _mode_changed else "")
+                + ". It will still alert if it really moves later.")
 
     def cage_rebaseline_all(self) -> tuple[bool, str]:
         """Re-baseline EVERY cage object from the latest frame.
 
-        Manual camera-move recovery, one tap: each object's box
-        stays exactly where the owner drew it — only its
-        baseline signature is retaken from the new picture, so
-        it stops alerting on the new view. An object whose box
-        is now in the wrong place is SKIPPED in the message
-        only if its baseline cannot be taken; a wrong-place box
-        is never moved by this call — the owner must drag a
-        new box first, then re-baseline that object alone.
-        Nothing is deleted, renamed, or moved.
+        One tap, AI-first: for each object the AI searches
+        the latest frame for its own template FIRST. If it
+        finds the object confidently at a different box (strict
+        auto gates), it moves the box itself there AND
+        re-baselines it there — no owner drag, no separate
+        re-baseline. Objects that did not move are simply
+        re-baselined at their old box. An object the AI cannot
+        find confidently is left at its old box and NOT
+        re-baselined there (re-baselining an empty old box
+        would hide the move) — it stays moved/not seen, with
+        a plain reason, and a manual drag is only the fallback
+        for that object. Nothing is deleted or renamed, and
+        zones are never touched here.
         """
         with self._lock:
             frame = cage_objects.jpeg_to_frame(self._frame)
@@ -6444,17 +6684,62 @@ class PanelState:
                                "then try again.")
             if not self._cage_objects:
                 return False, "No cage objects to re-baseline."
+            spike_boxes = [d.get("box") for d in self._detections
+                           if d.get("box")]
             objects = list(self._cage_objects)
-            done, skipped = [], []
-            for obj in objects:
+            done, moved, uncertain, light_changed, same_place, skipped = [], [], [], [], [], []
+            for obj in list(objects):
+                obj_id = str(obj.get("id", ""))
+                new_box, reason = self._object_move_auto_find_locked(
+                    obj, frame, spike_boxes)
+                if new_box is not None:
+                    old_obj = dict(obj)
+                    try:
+                        objects, _o = cage_objects.rebaseline(
+                            objects, obj_id, frame, new_box)
+                    except (KeyError, ValueError):
+                        skipped.append(obj.get("name", ""))
+                        continue
+                    self._cage_pending.pop(obj_id, None)
+                    self._object_move_auto_undo[obj_id] = {
+                        "name": old_obj.get("name", ""),
+                        "old_box": list(old_obj["box"]),
+                        "new_box": list(new_box),
+                        "old_object": old_obj}
+                    moved.append(obj.get("name", ""))
+                    continue
+                # False-move guard: a mean-colour flip is not
+                # proof of a move. If the template search says
+                # the object is still at its SAME box, it did
+                # NOT move — re-baseline it there (light/frame
+                # change) and say so, never "new place".
+                # If light changed, the AI cannot tell at all:
+                # preserve the true baseline, do not
+                # re-remember it as moved.
+                if obj.get("status") in ("moved", "not_seen"):
+                    if reason == "same box":
+                        try:
+                            objects, _o = cage_objects.rebaseline(
+                                objects, obj_id, frame, None)
+                            self._cage_pending.pop(obj_id, None)
+                            same_place.append(obj.get("name", ""))
+                        except (KeyError, ValueError):
+                            skipped.append(obj.get("name", ""))
+                        continue
+                    if reason == "light changed":
+                        light_changed.append(obj.get("name", ""))
+                        continue
+                    if reason != "camera proposal on show":
+                        uncertain.append(obj.get("name", ""))
+                        continue
                 try:
                     objects, _o = cage_objects.rebaseline(
-                        objects, str(obj.get("id", "")), frame, None)
-                    self._cage_pending.pop(str(obj.get("id", "")), None)
+                        objects, obj_id, frame, None)
+                    self._cage_pending.pop(obj_id, None)
                     done.append(obj.get("name", ""))
                 except (KeyError, ValueError):
                     skipped.append(obj.get("name", ""))
-            if not done:
+            if not done and not moved and not same_place and not light_changed and not uncertain:
                 return False, ("No object could be re-baselined from "
                                "this picture — try again on the next frame.")
             self._cage_objects = objects
@@ -6462,12 +6747,31 @@ class PanelState:
             # Camera-shift reference: re-baselining anchors
             # the view (see _capture_scene_reference).
             self._capture_scene_reference_locked()
-        message = (f"Re-remembered {len(done)} object(s) from the "
-                   "latest frame — boxes did not move.")
+        parts = []
+        if moved:
+            parts.append(f"AI moved {len(moved)} object(s) itself "
+                         f"to their new place and re-baselined them "
+                         f"there: {', '.join(moved)} — no drag needed. "
+                         "Tap Undo AI move if a new box is wrong.")
+        if done:
+            parts.append(f"Re-remembered {len(done)} object(s) from the "
+                         "latest frame — boxes did not move.")
+        if same_place:
+            parts.append(f"Still in the same place (not moved) — "
+                         f"baseline retaken: {', '.join(same_place)}. "
+                         "They will still alert if they really move later.")
+        if light_changed:
+            parts.append(f"Light changed for: {', '.join(light_changed)} "
+                         "— cannot tell if they moved, baseline "
+                         "preserved, not re-remembered as moved.")
+        if uncertain:
+            parts.append(f"Could not find confidently, left at old "
+                         f"box (not re-baselined there): "
+                         f"{', '.join(uncertain)} — drag a new box "
+                         "only for these, if needed.")
         if skipped:
-            message += (" Not re-baselined: " + ", ".join(skipped) +
-                        " — drag a new box for each, then re-baseline it.")
-        return True, message
+            parts.append(f"Not re-baselined: {', '.join(skipped)}.")
+        return True, " ".join(parts)
 
     def cage_remove(self, obj_id) -> tuple[bool, str]:
         with self._lock:
@@ -6717,6 +7021,120 @@ class PanelState:
                         "re-baseline it.")
         return True, message
 
+    # -- Zones manual picture (fix for 2026-10-26 17:56) --------
+    # Update picture used to change only a client message: the
+    # drawer swapped to liveframe.jpg, then the very next tick
+    # rebuilt it from zones_canvas — which in HTTP-JPEG mode is
+    # always the newest snapshot — and on reload it was the
+    # Oct 24 snapshot again. The live still is now SAVED to
+    # disk (zones_picture.jpg + zones_picture.json, beside the
+    # cage-objects file in the share dir, so it survives a
+    # restart), served back as /saved-zones-picture.jpg, and
+    # status() reports it as the zones canvas until the next
+    # Update picture replaces or clears it. It never moves a
+    # zone/box and never touches detection, Learn, or MQTT.
+    def _zones_picture_paths(self) -> tuple[str, str]:
+        d = self._scene_reference_dir
+        return (os.path.join(d, "zones_picture.jpg"),
+                os.path.join(d, "zones_picture.json"))
+
+    def zones_picture_info(self) -> dict | None:
+        jpg, meta_path = self._zones_picture_paths()
+        try:
+            if not os.path.isfile(jpg):
+                return None
+            with open(meta_path, encoding="utf-8") as fh:
+                meta = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(meta, dict) or meta.get("source") != "live":
+            return None
+        return {"source": "manual", "snapshot": None,
+                "frame_at": meta.get("frame_at"),
+                "live_available": True}
+
+    def zones_picture_bytes(self) -> bytes | None:
+        if self.zones_picture_info() is None:
+            return None
+        try:
+            with open(self._zones_picture_paths()[0], "rb") as fh:
+                return fh.read()
+        except OSError:
+            return None
+
+    def zones_picture_save_live(self) -> tuple[bool, str | None]:
+        """Freeze the current live frame and save it as the
+        Zones picture. Returns (ok, frame_at). No freeze, no
+        save — never a faked or snapshot picture dressed up
+        as a live still."""
+        data, _fid = self.freeze_live_frame()
+        if data is None:
+            return False, None
+        frame_at = self._frame_at
+        jpg, meta_path = self._zones_picture_paths()
+        try:
+            os.makedirs(self._scene_reference_dir, exist_ok=True)
+            tmp = jpg + ".tmp"
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, jpg)
+            meta = {"source": "live", "frame_at": frame_at,
+                    "saved_at": datetime.now().astimezone().isoformat()}
+            tmp = meta_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(meta, fh, indent=2)
+            os.replace(tmp, meta_path)
+        except OSError:
+            return False, None
+        return True, frame_at
+
+    def zones_picture_clear(self) -> bool:
+        for path in self._zones_picture_paths():
+            try:
+                if os.path.isfile(path):
+                    os.remove(path)
+            except OSError:
+                return False
+        return True
+
+    def zones_picture_anchor_reference(self) -> tuple[bool, str]:
+        """Anchor the AI scene reference to the SAVED Zones
+        picture's frame (the current scan frame at pin time).
+        Called ONLY from an explicit Zones Update picture tap,
+        AFTER the shift check has run against the old
+        reference — so a proposal computed from the old view
+        is still on show and Confirm still works. Anchoring
+        alone never moves a zone or cage box; it only means
+        future shift / object checks compare against this new
+        picture instead of the old (e.g. 15:50) reference.
+        The pending new-picture flag clears, because the
+        reference now matches the new picture."""
+        frame = None
+        try:
+            frame = cage_objects.jpeg_to_frame(self._frame)
+        except Exception:
+            frame = None
+        if frame is None:
+            return False, ("AI reference NOT updated — no "
+                "current frame to anchor it to. Save zones on "
+                "this new picture to anchor it.")
+        info = self.zones_picture_info()
+        reference_at = (info.get("frame_at") if info else None) \
+            or self._frame_at
+        try:
+            ok = camera_shift.save_reference(
+                self._scene_reference_dir, frame, reference_at)
+        except Exception:
+            ok = False
+        if not ok:
+            return False, ("AI reference NOT updated — the new "
+                "picture could not be saved as the reference. "
+                "Save zones on this new picture to anchor it.")
+        with self._lock:
+            self._camera_shift_new_picture_at = None
+        return True, ("AI reference updated to this new picture"
+            + (f" ({reference_at})." if reference_at else "."))
+
     def camera_shift_new_picture(self, picture_at) -> tuple[bool, str]:
         """Record that Update picture got a NEW picture.
 
@@ -6803,6 +7221,11 @@ class PanelState:
             "proposals": [dict(v)
                           for v in self._object_move_proposals.values()],
             "messages": dict(self._object_move_messages),
+            "auto_moved": [{"id": oid, "name": v["name"],
+                            "old_box": list(v["old_box"]),
+                            "new_box": list(v["new_box"])}
+                           for oid, v in
+                           self._object_move_auto_undo.items()],
         }
 
     def object_move_view(self) -> dict:
@@ -6880,6 +7303,64 @@ class PanelState:
                 self._object_move_messages[obj_id] = (
                     "May have moved here — checking again on "
                     "the next scan before proposing it.")
+
+    def _object_move_auto_find_locked(self, obj, frame_arr,
+                                        spike_boxes) -> tuple:
+        """Explicit Re-baseline only: search for ``obj`` itself.
+
+        Caller holds the lock. Returns (new_box, reason):
+        new_box is a DIFFERENT box found with the strict auto
+        gates (score >= AUTO_SCORE_MIN, margin >=
+        AUTO_MARGIN_MIN), or None with a plain reason. A
+        camera-shift proposal on show, a missing template, a
+        day/IR mode change, or an occluded old box all return
+        None — the caller then leaves the box alone (see
+        cage_rebaseline_all), never guesses. A box that is
+        already where the template is (same_candidate) is
+        also None: that object did not move.
+        """
+        if self._camera_shift_proposal is not None:
+            return None, "camera proposal on show"
+        template = obj.get("template")
+        if not template or not template.get("gray16"):
+            return None, "no template yet"
+        try:
+            cur_mode = object_move_template_mode(frame_arr)
+        except Exception:
+            cur_mode = None
+        if (cur_mode and template.get("mode")
+                and template.get("mode") != cur_mode):
+            return None, "light changed"
+        try:
+            result = object_move.search_object(
+                frame_arr, template, obj["box"], spike_boxes)
+        except Exception:
+            return None, "search failed"
+        if result.get("box") is None:
+            return None, str(result.get("reason") or "not certain")
+        if object_move.same_candidate(obj["box"], result["box"]):
+            return None, "same box"
+        if (float(result["score"]) < object_move.AUTO_SCORE_MIN
+                or float(result["margin"]) < object_move.AUTO_MARGIN_MIN):
+            return None, "not confident enough"
+        return [float(v) for v in result["box"]], ""
+
+    def object_move_undo_auto(self, obj_id: str) -> tuple[bool, str]:
+        """Undo one AI auto-move: restore the old box + baseline."""
+        with self._lock:
+            saved = self._object_move_auto_undo.pop(str(obj_id), None)
+            if saved is None:
+                return False, "No AI move to undo for that object."
+            old = dict(saved["old_object"])
+            self._cage_objects = [
+                old if str(o.get("id", "")) == str(obj_id) else o
+                for o in self._cage_objects]
+            self._cage_pending.pop(str(obj_id), None)
+            self._object_move_pending.pop(str(obj_id), None)
+            self._object_move_proposals.pop(str(obj_id), None)
+            self._cage_persist()
+            name = saved.get("name", "")
+        return True, (f"AI move undone for {name} — old box restored.")
 
     def object_move_check(self) -> tuple[bool, str]:
         """Owner/manual check: search moved objects now."""
@@ -8402,7 +8883,10 @@ class PanelState:
         # the time is in the filename (snapCaption on the page),
         # so frame_at stays None rather than dressing the
         # snapshot up with a newer frame time it is not.
-        if live_source is not None and base["live_ok"]:
+        _manual = self.zones_picture_info()
+        if _manual is not None:
+            base["zones_canvas"] = _manual
+        elif live_source is not None and base["live_ok"]:
             base["zones_canvas"] = {
                 "source": "live", "snapshot": None,
                 "frame_at": base["frame_at"], "live_available": True}
@@ -9675,6 +10159,15 @@ def _make_handler(state: PanelState):
                     self._send(200, data, "image/jpeg",
                                extra_headers={
                                    "X-Freeze-Id": str(freeze_id)})
+            elif path == "/saved-zones-picture.jpg":
+                # The saved Zones manual picture (see
+                # zones_picture_save_live): fixed filename, no
+                # path input, 404 when no manual picture saved.
+                data = state.zones_picture_bytes()
+                if data is None:
+                    self._send(404, b"no zones picture saved", "text/plain")
+                else:
+                    self._send(200, data, "image/jpeg")
             elif path == "/art/hero.jpg":
                 # Panel art (v1.9.2): the Spike banner at the
                 # top of the page. The bytes live in
@@ -10229,6 +10722,16 @@ def _make_handler(state: PanelState):
                                 {"ok": ok, "message": message,
                                  "object_move":
                                      state.object_move_view()})
+            elif path == "/api/object-move/revert-auto":
+                # Undo one AI auto-move from a Re-baseline tap.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.object_move_undo_auto(form.get("id", ""))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message,
+                                 "object_move":
+                                     state.object_move_view()})
             elif path == "/api/camera-shift/new-picture":
                 # Camera-shift: Update picture got a NEW picture.
                 # Token-guarded. Records the new picture time
@@ -10239,6 +10742,44 @@ def _make_handler(state: PanelState):
                     return
                 ok, message = state.camera_shift_new_picture(
                     form.get("picture_at", ""))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message,
+                                 "camera_shift":
+                                     state.camera_shift_view()})
+            elif path == "/api/camera-shift/pin-picture":
+                # Zones Update picture: save the current live
+                # frame as the Zones picture. Token-guarded.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, frame_at = state.zones_picture_save_live()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "frame_at": frame_at,
+                                 "message": ("Zones picture saved."
+                                             if ok else
+                                             "No live frame to save.")})
+            elif path == "/api/camera-shift/clear-picture":
+                # Zones Update picture, snapshot fallback: drop
+                # the saved manual picture so the next tick
+                # cannot swap the snapshot back to it.
+                # Token-guarded.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok = state.zones_picture_clear()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok,
+                                 "message": ("Saved picture cleared."
+                                             if ok else
+                                             "Could not clear saved picture.")})
+            elif path == "/api/camera-shift/anchor-picture":
+                # Zones Update picture, live branch, AFTER the
+                # shift check: anchor the AI reference to the
+                # new picture. Token-guarded. Never moves zones.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.zones_picture_anchor_reference()
                 self._send_json(200 if ok else 400,
                                 {"ok": ok, "message": message,
                                  "camera_shift":

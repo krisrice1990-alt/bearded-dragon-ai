@@ -103,6 +103,20 @@ import math
 # needed to tune them; the panel must never claim otherwise.
 SCORE_MIN = 0.60
 MARGIN_MIN = 0.10
+# Auto-move gates for an EXPLICIT Re-baseline tap only
+# (see PanelState cage_rebaseline_all / cage_rebaseline):
+# stricter than the proposal gates, because an auto-move
+# moves the box AND re-baselines it with no Confirm step.
+# Tick-triggered detection stays proposal-only (see
+# _object_move_search_locked) — a box must not move
+# silently while the owner is not looking. These are
+# STARTING POINTS from synthetic tests, NOT tuned on
+# real cage frames.
+AUTO_SCORE_MIN = 0.85
+AUTO_MARGIN_MIN = 0.10  # same as the proposal margin: the
+# quadrant-patch synthetic test scores 0.998 but its
+# margin is only 0.13, so 0.20 would reject a true move;
+# the score gate (0.85) is the strict auto discriminator.
 # Bounded window around the old centre, as a fraction of
 # the frame (research notes §4: +-30%).
 WINDOW_FRAC = 0.30

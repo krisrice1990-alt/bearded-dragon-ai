@@ -85,6 +85,7 @@ def _run(cases):
         _extract(src, "function fmtTime", "function ageText"),
         _extract(src, "function snapCaption", "// Live-stream retry"),
         _extract(src, "function zonesPictureLabel", "async function updateZonesPicture"),
+        _extract(src, "function zonesPinnedKey", "// Zones manual picture update"),
         _extract(src, "async function updateZonesPicture",
                  "function hideZonesCameraWarning"),
     ])
