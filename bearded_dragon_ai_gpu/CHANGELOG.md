@@ -1,3 +1,37 @@
+## 1.12.40 — Hub paragraph shortened, cage drag stale message, Zones drawer Update picture
+
+Three already-built Zones fixes, pushed together on owner approval
+2026-10-26 ~14:32 NDT ("Push the other changes first"), before any
+auto-move work. No auto-move in this version. Rebased onto v1.12.39
+(Live noise bar, main chat) — that version's noise bar is untouched
+here, and this version was bumped to 1.12.40 because 1.12.39 was
+already taken on GitHub when this push was prepared.
+
+1. Diagnostics hub paragraph (Live front page): shortened to the
+   owner-approved wording "Debugging and logs for this app — download
+   or copy them all here. Tap Run all checks first, so the bundle is
+   current." The long paragraph with the literal \u2192 arrow text is
+   gone. Hub stays on the front page; hub function, bundle, and
+   buttons unchanged.
+2. Cage drag stale message: a first too-small tap no longer stays on
+   show after a second, valid drag. pointerdown clears
+   cageobjectsmsg, a successful pointerup sets "Rectangle ready —
+   name it and tap Save object.", Cancel clears the message.
+   Threshold unchanged at 0.01; Save itself was not blocked by the
+   stale text. Owner screenshot 2026-10-26 13:52: large Rock
+   rectangle drawn, name typed, yet "too small" still showing.
+3. Zones drawer Update picture: rewritten updateZonesPicture()
+   probes liveframe.jpg first, regardless of zones_canvas.source
+   (which falls back to snapshot in HTTP-JPEG mode, where there is
+   no live source object). Snapshot fallback only if genuinely newer
+   than the picture on show; otherwise plain "Picture has NOT
+   changed", no rebuild, no relabelling, draft and camera-moved
+   warning preserved. Owner report 2026-10-26 ~14:11: tapping Update
+   picture on Oct 26 left the picture on the Oct 24 snapshot.
+
+Unchanged: dragon detection, Learn/Kaggle, live hero, MQTT,
+cage baselines, zones themselves (no auto-move/rename/delete).
+
 ## 1.12.39 — Live noise bar in Audio & handling only
 
 One bar + one small graph, right under the "Listening — measuring

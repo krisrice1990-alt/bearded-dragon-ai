@@ -966,7 +966,7 @@ _PAGE_HTML = r"""
 
   <h2>Diagnostics &amp; downloads</h2>
   <div class="panelbox" id="hub">
-    <p class="sub">One easy spot for all the debugging and log information from this app — download it or copy it all in one go. Tap Run all checks first, so the bundle is current. Add-on logs from Home Assistant itself are not in this bundle: they are in Home Assistant \u2192 Settings \u2192 Add-ons \u2192 Bearded Dragon Detector \u2192 Log tab.</p>
+    <p class="sub">Debugging and logs for this app — download or copy them all here. Tap Run all checks first, so the bundle is current.</p>
     <div id="diagnostics"><span class="sub">Not run yet.</span></div>
     <div class="reportrow"><button id="rundiag" type="button" class="savebtn">Run all checks</button><button id="testconn" type="button" class="savebtn">Test camera connection</button><span class="sub" id="diagmsg"></span></div>
     <div class="reportrow"><a id="bundle-download" class="savebtn" href="api/diagnostics-bundle">Download everything</a><button type="button" id="bundle-copy" class="savebtn outline">Copy everything</button><span class="sub" id="bundlemsg"></span></div>
@@ -3989,6 +3989,25 @@ function zonesPictureLabel(zc){
     " — the newest snapshot, a still.";
 }
 async function updateZonesPicture(){
+  // Zones drawer snapshot-fallback fix: do NOT trust
+  // zones_canvas.source here. That field is "live" only when
+  // live_ok is true at status time — live_ok is a 10-second
+  // freshness window on the attached live source, and in
+  // HTTP-JPEG mode there is no live source object at all, so
+  // the canvas falls back to the newest motion snapshot even
+  // though liveframe.jpg itself still serves a current frame
+  // (freeze_live_frame, including its HTTP-JPEG _frame
+  // fallback). On 2026-10-26 that meant tapping Update picture
+  // "updated" to a 2026-10-24 snapshot and labelled it as the
+  // newest, while Live showed the current view. So, like the
+  // 1.12.37 cage fix, probe liveframe.jpg first, regardless of
+  // the canvas source; fall back to a snapshot only when it is
+  // a genuinely different file; otherwise say plainly that the
+  // picture has NOT changed. Never rebuild on a failure, never
+  // swap a live picture back to an old snapshot, never touch
+  // zonesList, zonesDraft, zonesPending, zonesNameDraft or
+  // zonesDirty — buildZones only reads them — and never turn
+  // this into a stream (no tick refresh).
   const msg = $("zonesmsg");
   if (msg){ msg.className = ""; msg.textContent = "Updating picture…"; }
   let s;
@@ -4002,37 +4021,72 @@ async function updateZonesPicture(){
     return;
   }
   const zc = s.zones_canvas || {source: null, snapshot: null};
-  if (!zc.source){
-    if (msg){ msg.className = "err";
-      msg.textContent = "No picture yet — no live frame and no snapshot. The picture has not changed."; }
-    return;
-  }
-  // Prove the fresh picture actually serves before swapping, so
-  // a failed live frame can never be relabelled as a new one:
-  // on failure the old picture stays, labelled with its old time.
-  const src = zc.source === "live"
-    ? "liveframe.jpg"
-    : "snapshots/" + encodeURIComponent(zc.snapshot);
-  try {
-    const pr = await fetch(src, {cache: "no-store"});
-    if (!pr.ok) throw new Error("picture");
-  } catch (e) {
-    if (msg){ msg.className = "err";
-      msg.textContent = zc.source === "live"
-        ? "No live frame right now — the picture has not changed. It is still the old picture (" + zonesPictureLabel(zonesCanvasInfo) + "). Try Update picture again in a bit."
-        : "The newest snapshot could not be loaded — the picture has not changed. Try Update picture again."; }
-    return;
-  }
+  const old = zonesCanvasInfo;
+  const oldLabel = (old && old.source) ? zonesPictureLabel(old) : "no picture yet";
   const hadDraft = !!(zonesDraft || zonesPending || zonesDirty);
-  zonesCanvasInfo = zc;
-  zonesKey = (zc.source || "none") + "|" + (zc.snapshot || "") +
-    "|" + JSON.stringify(s.zones || []);
-  zonesCameraMoved = true;
-  buildZones();
-  if (msg){ msg.className = "ok";
-    msg.textContent = "Picture updated — " + zonesPictureLabel(zc) +
-      " Your zones and cage objects have NOT moved — they were drawn on the old view and no longer line up. Redraw each zone on this new picture and Save zones, and re-baseline your cage objects (see the warning above)." +
-      (hadDraft ? " Your unfinished drawing is still there — check it against the new picture before saving." : ""); }
+  const notMoved = " Your zones and cage objects have NOT moved — they were drawn on the old view and no longer line up. Redraw each zone on this new picture and Save zones, and re-baseline your cage objects (see the warning above).";
+  const draftNote = hadDraft ? " Your unfinished drawing is still there — check it against the new picture before saving." : "";
+  // 1. Fresh live grab first, whatever the canvas said.
+  let liveOk = false;
+  try {
+    const pr = await fetch("liveframe.jpg", {cache: "no-store"});
+    liveOk = !!pr.ok;
+  } catch (e) { liveOk = false; }
+  if (liveOk){
+    zonesCanvasInfo = {source: "live", snapshot: null,
+      frame_at: (zc.source === "live" ? zc.frame_at : (s.frame_at || zc.frame_at || null)),
+      live_available: true};
+    zonesKey = "live||" + JSON.stringify(s.zones || []);
+    zonesCameraMoved = true;
+    buildZones();
+    if (msg){ msg.className = "ok";
+      msg.textContent = "Picture updated — " + zonesPictureLabel(zonesCanvasInfo) +
+        notMoved + draftNote; }
+    return;
+  }
+  // 2. Snapshot fallback only for a genuinely different file.
+  // A snapshot that is already on show is not an update, and
+  // swapping a live picture back to an old snapshot would be
+  // a regression, not a fix.
+  // Snapshot date, for the regression guard below: a snapshot
+  // only counts as an update if it is newer than the picture
+  // already on show. Server snapshots sort newest-first, but
+  // never trust "different file" alone -- an old snapshot must
+  // never replace a newer live picture.
+  const snapTime = (name) => {
+    const m = String(name || "").match(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_/);
+    return m ? new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5], +m[6]).getTime() : null;
+  };
+  const oldTime = old && old.source === "live" && old.frame_at
+    ? new Date(old.frame_at).getTime()
+    : (old && old.source === "snapshot" ? snapTime(old.snapshot) : null);
+  const newSnapTime = snapTime(zc.snapshot);
+  if (zc.source === "snapshot" && zc.snapshot &&
+      (oldTime === null || (newSnapTime !== null && newSnapTime > oldTime))){
+    try {
+      const pr = await fetch("snapshots/" + encodeURIComponent(zc.snapshot),
+                             {cache: "no-store"});
+      if (!pr.ok) throw new Error("picture");
+    } catch (e) {
+      if (msg){ msg.className = "err";
+        msg.textContent = "The newest snapshot (" + zonesPictureLabel(zc) +
+          ") could not be loaded — the picture has not changed. It is still the old picture (" + oldLabel + ")."; }
+      return;
+    }
+    zonesCanvasInfo = zc;
+    zonesKey = (zc.source || "none") + "|" + (zc.snapshot || "") +
+      "|" + JSON.stringify(s.zones || []);
+    zonesCameraMoved = true;
+    buildZones();
+    if (msg){ msg.className = "ok";
+      msg.textContent = "Picture updated to the newest snapshot — " +
+        zonesPictureLabel(zc) +
+        " — but no fresh live frame was available." + notMoved + draftNote; }
+    return;
+  }
+  // 3. Honest failure: no rebuild, no relabelling, no false update.
+  if (msg){ msg.className = "err";
+    msg.textContent = "Picture has NOT changed — no fresh live frame right now, and the newest snapshot is still the old picture (" + oldLabel + "). Try Update picture again in a bit."; }
 }
 function hideZonesCameraWarning(){
   zonesCameraMoved = false;
@@ -4718,12 +4772,21 @@ function renderCageObjects(s){
     if (cancelBtn) cancelBtn.addEventListener("click", () => {
       cageDraft = null; const b = $("cagebox");
       if (b) b.style.display = "none"; cageKey = "";
+      // Stale-message fix (v1.12.38): a cancelled drag must not
+      // leave an old "too small" error on show either.
+      const cm = $("cageobjectsmsg");
+      if (cm){ cm.className = ""; cm.textContent = ""; }
     });
     const wrap = $("cagewrap");
     if (wrap){
       let dragStart = null;
       wrap.addEventListener("pointerdown", ev => {
         ev.preventDefault();
+        // Stale-message fix (v1.12.38): a new drag invalidates
+        // any verdict from a previous drag, so a first too-small
+        // tap cannot stay on show while a second drag succeeds.
+        const dm = $("cageobjectsmsg");
+        if (dm){ dm.className = ""; dm.textContent = ""; }
         dragStart = wrapFrac(wrap, ev);
         cageDragging = true;
         const b = $("cagebox");
@@ -4756,6 +4819,19 @@ function renderCageObjects(s){
           return;
         }
         cageDraft = r;
+        // Stale-message fix (v1.12.38): before this, the success
+        // path never touched cageobjectsmsg, so a first too-small
+        // drag left its error on show even after a second, large,
+        // valid drag (owner screenshot 2026-10-26 13:52: large
+        // Rock rectangle drawn, name typed, yet "too small"
+        // still showing). A valid draft must not look like a
+        // failure: say it is ready to save. Save itself was not
+        // blocked by the stale text — saveCageObject overwrites
+        // the message with "Saving…" and server validate_box
+        // uses the same 0.01 threshold, which a large drag
+        // passes — but the owner had no way to know that.
+        if (msg){ msg.className = "ok";
+          msg.textContent = "Rectangle ready — name it and tap Save object."; }
       });
     }
   }
