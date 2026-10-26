@@ -80,6 +80,7 @@ import io
 import logging
 import os
 import sys
+import threading
 import time
 import traceback
 from datetime import datetime
@@ -264,6 +265,12 @@ class Worker:
                  http_jpeg_source=None,
                  rtsp_audio_source=None):
         self.config = config
+        # Check-now (v1.12.47): serialises scan cycles so
+        # an on-demand check-now cycle can never run
+        # concurrently with the timed cycle in
+        # run_forever \u2014 same run_once, same publishing,
+        # same tracker, never two cycles at once.
+        self._cycle_lock = threading.Lock()
         # v1.12.25: clear a cycle wedged by a restart before
         # anything else can refuse "already running" on it.
         # Helper is a no-op when no state file exists, and it
@@ -1890,6 +1897,127 @@ class Worker:
         except Exception:
             log.exception("learn cycle failed")
 
+    def check_now(self) -> dict:
+        """One immediate scan on the current live frame.
+
+        This is check + report only: it runs the normal
+        run_once() cycle (fresh frame fetch, detector,
+        presence publish, tracker, panel update, snapshot
+        on a presence change, uncertain collection), so a
+        found Spike is registered exactly like a timed scan
+        found him. It never files a lesson, never starts a
+        Learn cycle, and never changes the model.
+
+        Reasons are only the ones this method can actually
+        tell: model_not_loaded (detector is motion-only, so
+        it cannot identify Spike at all \u2014 no scan is run),
+        no_fresh_frame (camera fetch failed / frozen feed),
+        below_threshold (the model ran; best dragon score
+        was below the presence threshold, or nothing was
+        reported), scan_busy (a timed cycle is already
+        running and did not finish within 60 s), scan_failed
+        (the cycle raised). Occlusion and light change are
+        NOT claimed: this method cannot distinguish them
+        from a below-threshold score, so they are never
+        reported as the reason.
+        """
+        if getattr(self.detector, "mode", "") != "model":
+            result = {"ok": False, "found": False,
+                      "reason": "model_not_loaded",
+                      "message": "Did not find Spike \u2014 the AI model "
+                                 "is not loaded (detection is in "
+                                 "motion-only mode, which cannot "
+                                 "identify Spike). Nothing was registered.",
+                      "box": None, "confidence": None,
+                      "frame_at": None, "present": False}
+            log.info("check-now: %s", result["message"])
+            return result
+        acquired = self._cycle_lock.acquire(timeout=60)
+        if not acquired:
+            result = {"ok": False, "found": False,
+                      "reason": "scan_busy",
+                      "message": "A timed scan is already running \u2014 "
+                                 "nothing was registered by this check. "
+                                 "Try again in a few seconds.",
+                      "box": None, "confidence": None,
+                      "frame_at": None, "present": False}
+            log.info("check-now: %s", result["message"])
+            return result
+        try:
+            summary = self.run_once()
+        except Exception:
+            log.exception("check-now cycle failed")
+            return {"ok": False, "found": False,
+                    "reason": "scan_failed",
+                    "message": "The immediate scan failed \u2014 "
+                               "nothing was registered. Try again.",
+                    "box": None, "confidence": None,
+                    "frame_at": None, "present": False}
+        finally:
+            self._cycle_lock.release()
+        # run_once already published presence, fed the
+        # tracker, and updated the panel; _last_inference is
+        # the detections that cycle actually computed, so the
+        # check-now answer agrees with the panel overlay.
+        last = list(getattr(self, "_last_inference", None) or [])
+        dragon = [d for d in last
+                  if getattr(d, "label", "") == "bearded_dragon"]
+        present = bool((summary.get("present") or {}).get(
+            "bearded_dragon", False))
+        frame_at = getattr(self, "_last_frame_iso", None)
+        if dragon:
+            best = max(dragon, key=lambda d: d.confidence)
+            if present or best.confidence >= self.threshold:
+                result = {"ok": True, "found": True,
+                          "reason": None,
+                          "message": "Found Spike \u2014 confidence "
+                                     f"{int(round(best.confidence * 100))}% "
+                                     "\u2014 presence registered.",
+                          "box": [float(best.x1), float(best.y1),
+                                  float(best.x2), float(best.y2)],
+                          "confidence": float(best.confidence),
+                          "frame_at": frame_at, "present": True}
+                log.info("check-now: found Spike confidence=%s",
+                         best.confidence)
+                return result
+        if not summary.get("camera_ok", True):
+            err = getattr(self, "_last_camera_error", None)
+            result = {"ok": True, "found": False,
+                      "reason": "no_fresh_frame",
+                      "message": "Did not find Spike \u2014 no fresh frame "
+                                 "was available for this check"
+                                 + (f" ({err})" if err else "")
+                                 + ". Presence was not changed.",
+                      "box": None, "confidence": None,
+                      "frame_at": frame_at, "present": False}
+            log.info("check-now: %s", result["message"])
+            return result
+        if dragon:
+            best = max(dragon, key=lambda d: d.confidence)
+            result = {"ok": True, "found": False,
+                      "reason": "below_threshold",
+                      "message": "Did not find Spike \u2014 the model ran "
+                                 "but the best dragon score "
+                                 f"({int(round(best.confidence * 100))}%) was "
+                                 "below the presence threshold. "
+                                 "Presence was not changed.",
+                      "box": [float(best.x1), float(best.y1),
+                              float(best.x2), float(best.y2)],
+                      "confidence": float(best.confidence),
+                      "frame_at": frame_at, "present": False}
+            log.info("check-now: %s", result["message"])
+            return result
+        result = {"ok": True, "found": False,
+                  "reason": "below_threshold",
+                  "message": "Did not find Spike \u2014 the model ran "
+                             "on the current frame and reported no "
+                             "dragon above the presence threshold. "
+                             "Presence was not changed.",
+                  "box": None, "confidence": None,
+                  "frame_at": frame_at, "present": False}
+        log.info("check-now: %s", result["message"])
+        return result
+
     def run_forever(self) -> None:
         interval = int(self.config.get("scan_interval", 10))
         log.info(
@@ -1905,7 +2033,8 @@ class Worker:
         while True:
             started = time.time()
             try:
-                self.run_once()
+                with self._cycle_lock:
+                    self.run_once()
             except Exception:  # keep the worker alive across surprises
                 log.exception("poll cycle failed")
             self._learn_trigger_check()
@@ -2137,6 +2266,11 @@ def main() -> int:
             live_source = getattr(worker, "ha_stream", None)
         if panel is not None and live_source is not None:
             panel.attach_live(live_source)
+        # Check-now (v1.12.47): the panel button runs one
+        # real scan cycle through this worker, never a
+        # panel-side fake detection.
+        if panel is not None:
+            panel.attach_check_now_runner(worker.check_now)
         # v1.10.0: the panel's diagnostics / test-connection /
         # history plumbing — the worker owns the facts, the panel
         # only displays them. Tracker attachment is what makes

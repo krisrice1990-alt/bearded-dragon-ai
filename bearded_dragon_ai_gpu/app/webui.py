@@ -967,6 +967,9 @@ _PAGE_HTML = r"""
   <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
   <div class="camerarow"><span class="dot" id="cameradot"></span><span id="camerasource">Camera: RTSP stream — Connecting to RTSP stream</span></div>
 
+  <div class="reportrow"><button id="checknow" type="button" class="savebtn">Spike is in the cage now — check now</button><span class="sub" id="checknowmsg"></span></div>
+  <p class="sub">Runs one immediate scan on the current live frame — not the next timed scan — and registers Spike’s presence if found. It does not teach anything; use Teach to file a lesson.</p>
+
   <h2>Audio & handling</h2>
   <div class="panelbox">
     <div id="audio"><span class="sub">Audio listening is off.</span></div>
@@ -2196,6 +2199,8 @@ function render(s){
   tiles.push(
     pcTile("PC CPU", sys.cpu_percent == null ? null : Math.round(sys.cpu_percent) + "%",
            sys.cpu_percent != null && sys.cpu_percent >= 90),
+    pcTile("Add-on CPU", sys.process_cpu_percent == null ? null : Math.round(sys.process_cpu_percent) + "%",
+           sys.process_cpu_percent != null && sys.process_cpu_percent >= 90),
     pcTile("PC CPU temp", sys.cpu_temp_c == null ? null : Math.round(sys.cpu_temp_c) + "°C",
            sys.cpu_temp_c != null && sys.cpu_temp_c >= 80),
     pcTile("PC memory", sys.mem_percent == null ? null : Math.round(sys.mem_percent) + "%", false),
@@ -5686,6 +5691,21 @@ const diagBtn = $("rundiag");
 if (diagBtn) diagBtn.addEventListener("click", runDiagnostics);
 const connBtn = $("testconn");
 if (connBtn) connBtn.addEventListener("click", testConnection);
+const checkNowBtn = $("checknow");
+if (checkNowBtn) checkNowBtn.addEventListener("click", async () => {
+  const msg = $("checknowmsg");
+  if (msg){ msg.className = ""; msg.textContent = "Checking now\u2026"; }
+  try {
+    const res = await postWithTokenRetry("api/check-now", () => new URLSearchParams({token: FORM_TOKEN}));
+    const out = res.out;
+    if (msg){ msg.className = out.ok ? (out.found ? "ok" : "") : "err";
+      msg.textContent = out.message || ""; }
+  } catch (e) {
+    if (msg){ msg.className = "err";
+      msg.textContent = "The panel did not answer \u2014 nothing was registered."; }
+  }
+  tick();
+});
 const feedBtn = $("logfeed");
 if (feedBtn) feedBtn.addEventListener("click", logFeeding);
 // Sign in to Kaggle (Learn on its own): the login section lives
@@ -6150,6 +6170,12 @@ class PanelState:
         self._meta: dict = {}
         self._events: deque = deque(maxlen=60)
         self._live = None  # RTSP source (app/rtsp_source.py)
+        # Check-now (v1.12.47): callable the worker registers
+        # (Worker.check_now). The panel never runs the
+        # detector itself \u2014 it only calls this runner,
+        # which runs one real scan cycle and registers
+        # its result exactly like a timed scan.
+        self._check_now_runner = None
         # Teach-live overlay (v1.6.0): the worker's current best
         # detection candidate {"label", "confidence", "box"} as
         # handed in via update(candidate=...), or None when the
@@ -6202,6 +6228,48 @@ class PanelState:
         if source is None:
             return None, 0
         return source.latest()
+
+    def attach_check_now_runner(self, runner) -> None:
+        """Register the worker\u2019s check-now callable."""
+        with self._lock:
+            self._check_now_runner = runner
+
+    def check_now(self) -> dict:
+        """Run one immediate scan via the worker runner.
+
+        Returns the runner\u2019s result dict unchanged.
+        A missing runner means the scan worker is not
+        running yet \u2014 a plain reason, never a faked
+        found/not-found answer. No teaching, no Learn,
+        no model change happens here.
+        """
+        with self._lock:
+            runner = self._check_now_runner
+        if runner is None:
+            return {"ok": False, "found": False,
+                    "reason": "worker_not_running",
+                    "message": "Check-now is not available yet \u2014 "
+                               "the scan worker is not running. "
+                               "Wait for the first scan, then try again.",
+                    "box": None, "confidence": None,
+                    "frame_at": None, "present": False}
+        try:
+            result = runner()
+        except Exception:
+            return {"ok": False, "found": False,
+                    "reason": "scan_failed",
+                    "message": "The immediate scan failed \u2014 "
+                               "nothing was registered. Try again.",
+                    "box": None, "confidence": None,
+                    "frame_at": None, "present": False}
+        if isinstance(result, dict):
+            return result
+        return {"ok": False, "found": False,
+                "reason": "scan_failed",
+                "message": "The immediate scan returned no result \u2014 "
+                           "nothing was registered.",
+                "box": None, "confidence": None,
+                "frame_at": None, "present": False}
 
     def live_source(self):
         """The attached live source object (or None). Plain reads
@@ -10869,6 +10937,17 @@ def _make_handler(state: PanelState):
                                 {"ok": ok, "message": message,
                                  "camera_shift":
                                      state.camera_shift_view()})
+            elif path == "/api/check-now":
+                # Spike check-now (v1.12.47): one immediate
+                # scan on the current live frame, via the
+                # worker runner. Token-guarded. Check +
+                # report only \u2014 no teaching, no Learn.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                result = state.check_now()
+                self._send_json(200 if result.get("ok") else 400,
+                                result)
             elif path == "/api/learn/start":
                 # Learn cycle: trigger the worker's background
                 # cycle. Token-guarded; returns at once, the

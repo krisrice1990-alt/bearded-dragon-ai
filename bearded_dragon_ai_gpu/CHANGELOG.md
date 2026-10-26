@@ -1,3 +1,12 @@
+## 1.12.47 — Spike check-now + Add-on CPU tile (Main + Zones, one effort)
+
+Owner directive 2026-10-26 ~20:02 NDT main chat "Keep going" — Main + Zones work together as one effort, not separate queues. Built on v1.12.46 (Zones object counts); Zones 1.12.45/1.12.46 are NOT re-pushed here and are not claimed as main work.
+
+1. Spike check-now (Live): new button "Spike is in the cage now — check now". It runs one immediate scan on the current live frame through the normal scan cycle (fresh frame fetch, detector, presence publish, tracker, panel update, snapshot on a presence change) — not the next timed scan, not a stale snapshot. It reports Found Spike (box + confidence, presence registered) or Did not find Spike with only a reason the code can actually tell: model_not_loaded (motion-only mode cannot identify Spike, no scan run), no_fresh_frame (camera fetch failed / frozen feed), below_threshold (model ran, best dragon score below the presence threshold, or nothing reported), scan_busy, scan_failed, worker_not_running. Occlusion and light change are never claimed as reasons — the code cannot distinguish them from a below-threshold score. Check + report only: no lesson is filed, no Learn cycle starts, Teach/Learn flow is unchanged, the model never changes here. A timed cycle and a check-now cycle can never run concurrently (one cycle lock, check-now waits up to 60 s, then says scan_busy plainly).
+2. Add-on CPU tile (Main, built/tested on 1.12.44, merged here, not invented): one tile "Add-on CPU" in the existing System tiles, after "PC CPU", from status system.process_cpu_percent (the 1.12.43 logger value, already in 1.12.46 status — no server change needed), rounded %, warn at >=90% like PC CPU, "not available" when null. No new panel section, no bar/graph, and NO change to the HA Info page — Supervisor owns that.
+
+Unchanged: detection thresholds, Learn/Kaggle, Teach, Zones, hub, audio, MQTT. Not verified here: real Supervisor install, real phone panel through Ingress, real Felisha live check-now tap.
+
 ## 1.12.46 — Zones: how many objects are in each zone
 
 Zones/Cage scope only, owner request 2026-10-26 ~19:39 NDT: "Can we have it showing there? How many items the object in zone have in them?"
