@@ -1,0 +1,616 @@
+"""Kaggle retrain cycle orchestration (Learn on its own).
+
+Runs inside the add-on (never on the HA host's CPU for
+training — training happens on Kaggle's GPU via a pushed
+script kernel). Stdlib only, plus ``learn``/``evaluate``.
+
+Design corrections baked in (from the train-step research):
+- Privacy is set at dataset CREATION (create defaults to
+  private, no ``-u`` flag), never at versioning — versions
+  inherit it. The cycle verifies ``is_private`` via the
+  list JSON before uploading another byte, and aborts
+  (fail closed) on any ambiguity.
+- ``merge_lessons`` output alone is never a training set.
+  The cycle syncs ONE cumulative dataset: download the
+  current version, overlay new lessons without overwriting
+  a stem, re-validate, rewrite data.yaml, then version.
+  If no dataset exists, the cycle fails cleanly with
+  "seed the dataset first (PC route)" — it never trains
+  on lessons alone.
+- Kernel metadata has no dataset-version field, so a
+  kernel trains on whatever version is current when its
+  session starts. The cycle therefore polls ``datasets
+  status`` until the new version is live BEFORE pushing,
+  and the kernel records the staged data.yaml hash + image
+  counts in run_summary.json, which the cycle verifies
+  after download. A mismatch fails the cycle.
+- Attempt 2 is a FULL retrain (API-pushed kernels start
+  with an empty working dir — the notebook's resume logic
+  does not survive a re-push). Max 2 attempts, then failed.
+- Every Kaggle call goes through one injectable
+  ``runner(cmd, env)`` (same shape as
+  ``learn.test_connection``), so tests never touch Kaggle.
+  The real runner runs the CLI inside a temp kaggle.json
+  dir (mode 0600, deleted in ``finally``) via
+  ``learn.kaggle_token_dir``. All CLI output is scrubbed
+  (key -> ``***``) before it is stored or shown.
+- The cycle lock lives in learn state (``cycle_running``).
+  On any terminal state the lock is cleared in ``finally``.
+  If the add-on restarts mid-cycle, the next start marks
+  the cycle failed ("interrupted by restart") rather than
+  silently resuming a half-known Kaggle state.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import py_compile
+import re
+import shutil
+import subprocess
+import time
+from datetime import date
+
+import learn
+from evaluate import evaluate_onnx
+
+DATASET_SLUG_SUFFIX = "animal-detector-dataset"
+KERNEL_TIMEOUT_S = 14400
+POLL_INTERVAL_S = 300
+POLL_DEADLINE_S = 21600
+VERSION_READY_TIMEOUT_S = 1800
+MAX_ATTEMPTS = 2
+
+
+class CycleError(Exception):
+    """A cycle step failed; message is safe to store/show."""
+
+
+class CliMissing(CycleError):
+    """The Kaggle CLI binary is not in this image (armv7)."""
+
+
+class DatasetMissing(CycleError):
+    pass
+
+
+class PrivacyRefused(CycleError):
+    pass
+
+
+class KernelFailed(CycleError):
+    pass
+
+
+class OutputVerificationError(CycleError):
+    pass
+
+
+def slugify_run_name(day: str, lesson_count: int) -> str:
+    """animal-detector-train-YYYYMMDD-NNNlessons (Kaggle slugs
+    are lowercase + dashes; the same slug is re-pushed for
+    attempt 2, creating a new kernel version)."""
+    digits = re.sub(r"\D", "", day)
+    return f"animal-detector-train-{digits}-{lesson_count}lessons"
+
+
+def dataset_ref(username: str) -> str:
+    return f"{username}/{DATASET_SLUG_SUFFIX}"
+
+
+def _default_runner(cmd, env):
+    return subprocess.run(cmd, capture_output=True, text=True, env=env)
+
+
+def _run(runner, cmd, username, key, scrub=True):
+    """Run one Kaggle CLI command. A missing CLI binary becomes
+    CliMissing (the standard message) instead of a bare
+    FileNotFoundError, so a missing verdicts file elsewhere
+    in the cycle is never misreported as a missing CLI."""
+    with learn.kaggle_token_dir(username, key) as tmpdir:
+        env = dict(os.environ)
+        env["KAGGLE_CONFIG_DIR"] = tmpdir
+        try:
+            proc = runner(cmd, env)
+        except FileNotFoundError:
+            raise CliMissing("Kaggle CLI not found in this image.")
+    if scrub:
+        proc_stdout = learn.scrub(getattr(proc, "stdout", "") or "", key)
+        proc_stderr = learn.scrub(getattr(proc, "stderr", "") or "", key)
+    else:
+        proc_stdout = getattr(proc, "stdout", "") or ""
+        proc_stderr = getattr(proc, "stderr", "") or ""
+    return proc, proc_stdout, proc_stderr
+
+
+def verify_dataset_private(runner, username, key, ref: str) -> bool:
+    """True ONLY if the list JSON names this dataset with
+    is_private true. Missing entry, missing field, CLI error,
+    or unparseable output -> False (fail closed, never upload)."""
+    try:
+        proc, out, _err = _run(
+            runner, ["kaggle", "datasets", "list", "--user", username,
+                     "--format", "json"], username, key)
+    except CliMissing:
+        raise
+    except Exception:
+        return False
+    if getattr(proc, "returncode", 1) != 0:
+        return False
+    try:
+        entries = json.loads(out)
+    except ValueError:
+        return False
+    for entry in entries if isinstance(entries, list) else []:
+        if str(entry.get("ref") or "") == ref:
+            return entry.get("is_private") is True
+    return False
+
+
+def _dataset_status(runner, username, key, ref: str) -> dict:
+    proc, out, _err = _run(
+        runner, ["kaggle", "datasets", "status", ref, "--format", "json"],
+        username, key)
+    if getattr(proc, "returncode", 1) != 0:
+        raise CycleError("dataset status check failed")
+    try:
+        data = json.loads(out)
+    except ValueError:
+        raise CycleError("dataset status returned unparseable output")
+    if not isinstance(data, dict):
+        raise CycleError("dataset status returned an unexpected shape")
+    return data
+
+
+def _validate_tree(tree_dir: str) -> None:
+    """Same checks as the PC packager, ported to stdlib:
+    per split, every image stem has a label file, every label
+    has an image, labels are 5-field with a class id in range
+    and coords in [0, 1]. Raises CycleError on the first problem."""
+    for split in ("train", "valid", "test"):
+        img_dir = os.path.join(tree_dir, split, "images")
+        lbl_dir = os.path.join(tree_dir, split, "labels")
+        if not os.path.isdir(img_dir) or not os.path.isdir(lbl_dir):
+            raise CycleError(f"dataset tree missing {split} images/labels")
+        imgs = {os.path.splitext(n)[0] for n in os.listdir(img_dir)
+                if n.lower().endswith((".jpg", ".jpeg", ".png"))}
+        lbls = {os.path.splitext(n)[0] for n in os.listdir(lbl_dir)
+                if n.endswith(".txt")}
+        if imgs != lbls:
+            raise CycleError(
+                f"{split} split: image/label stems do not pair "
+                f"({len(imgs)} images, {len(lbls)} labels)")
+        for stem in sorted(lbls):
+            with open(os.path.join(lbl_dir, stem + ".txt"),
+                      encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.split()
+                    if len(parts) != 5:
+                        raise CycleError(
+                            f"{split}/{stem}.txt: label line is not 5-field")
+                    try:
+                        cls_i = int(parts[0])
+                        vals = [float(p) for p in parts[1:]]
+                    except ValueError:
+                        raise CycleError(
+                            f"{split}/{stem}.txt: non-numeric label")
+                    if not 0 <= cls_i < len(learn.CLASSES):
+                        raise CycleError(
+                            f"{split}/{stem}.txt: class id out of range")
+                    if any(v < 0.0 or v > 1.0 for v in vals):
+                        raise CycleError(
+                            f"{split}/{stem}.txt: coordinate out of [0, 1]")
+
+
+def _tree_size(path: str) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    return total
+
+
+def _write_dataset_files(staging_dir: str, ref: str) -> str:
+    """data.yaml (same layout merge_lessons writes) +
+    dataset-metadata.json + private README. Returns the
+    data.yaml SHA-256 the kernel summary must match."""
+    yaml_text = ("train: train/images\nval: valid/images\n"
+                 "test: test/images\nnames:\n" + "".join(
+                     f"  {i}: {name}\n"
+                     for i, name in enumerate(learn.CLASSES)))
+    with open(os.path.join(staging_dir, "data.yaml"), "w",
+              encoding="utf-8") as fh:
+        fh.write(yaml_text)
+    with open(os.path.join(staging_dir, "dataset-metadata.json"), "w",
+              encoding="utf-8") as fh:
+        json.dump({"title": "Animal Detector Dataset", "id": ref,
+                   "licenses": [{"name": "other"}]}, fh, indent=2)
+    with open(os.path.join(staging_dir, "README.md"), "w",
+              encoding="utf-8") as fh:
+        fh.write("# Animal Detector Dataset\n\nPRIVATE — photos from "
+                 "the owner's own camera. Do not make public.\n")
+    return learn._sha256(os.path.join(staging_dir, "data.yaml"))
+
+
+def sync_cumulative_dataset(staging_dir: str, new_package_dir: str,
+                            runner, username: str, key: str) -> dict:
+    """Download the current dataset, overlay the new package
+    without overwriting a stem, validate, rewrite metadata.
+    Returns {ref, data_yaml_sha256, counts}. Raises
+    DatasetMissing (no dataset to build on) or CycleError."""
+    ref = dataset_ref(username)
+    sync_dir = os.path.join(staging_dir, "current")
+    os.makedirs(sync_dir, exist_ok=True)
+    try:
+        proc, _out, _err = _run(
+            runner, ["kaggle", "datasets", "download", ref,
+                     "--unzip", "-p", sync_dir], username, key)
+    except CliMissing:
+        raise
+    if getattr(proc, "returncode", 1) != 0:
+        raise DatasetMissing(
+            "No private dataset exists yet — run the PC packaging "
+            "once to seed the private dataset (it holds the "
+            "bootstrap set, which is not in the add-on image). "
+            "Training on lessons alone is not allowed.")
+    # Disk preflight before staging a second full copy: the
+    # download + the staged tree + the upload zip need room.
+    need = 3 * (_tree_size(sync_dir) + _tree_size(new_package_dir))
+    free = shutil.disk_usage(staging_dir).free
+    if free < need:
+        raise CycleError(
+            f"not enough free space to stage the dataset "
+            f"(need ~{need} bytes, have {free})")
+    merged_dir = os.path.join(staging_dir, "merged")
+    if os.path.isdir(merged_dir):
+        shutil.rmtree(merged_dir)
+    shutil.copytree(sync_dir, merged_dir)
+    skipped = 0
+    for split in ("train", "valid", "test"):
+        for sub in ("images", "labels"):
+            src = os.path.join(new_package_dir, split, sub)
+            if not os.path.isdir(src):
+                continue
+            dst = os.path.join(merged_dir, split, sub)
+            os.makedirs(dst, exist_ok=True)
+            for name in os.listdir(src):
+                dest = os.path.join(dst, name)
+                if os.path.exists(dest):
+                    skipped += 1  # never overwrite an existing stem
+                    continue
+                shutil.copyfile(os.path.join(src, name), dest)
+    _validate_tree(merged_dir)
+    data_hash = _write_dataset_files(merged_dir, ref)
+    counts = {}
+    for split in ("train", "valid", "test"):
+        counts[split] = len([
+            n for n in os.listdir(os.path.join(merged_dir, split, "images"))
+            if n.lower().endswith((".jpg", ".jpeg", ".png"))])
+    return {"ref": ref, "data_yaml_sha256": data_hash, "counts": counts,
+            "merged_dir": merged_dir, "skipped_existing": skipped}
+
+
+def version_dataset(merged_dir: str, runner, username: str, key: str,
+                    message: str, sleep=time.sleep) -> int:
+    """Version the merged tree, then poll status until the new
+    version is live. Returns the new version number. The kernel
+    is NEVER pushed before this returns — a kernel pushed
+    while the version is still processing trains on the
+    previous version."""
+    ref = dataset_ref(username)
+    try:
+        old = _dataset_status(runner, username, key, ref)
+        old_version = int(old.get("current_version_number") or 0)
+    except (CycleError, ValueError, TypeError):
+        old_version = 0
+    proc, out, err = _run(
+        runner, ["kaggle", "datasets", "version", "-p", merged_dir,
+                 "-m", message, "--dir-mode", "zip"], username, key)
+    if getattr(proc, "returncode", 1) != 0:
+        raise CycleError("dataset version failed: " + (out + err).strip()[:200])
+    deadline = time.monotonic() + VERSION_READY_TIMEOUT_S
+    while True:
+        status = _dataset_status(runner, username, key, ref)
+        try:
+            current = int(status.get("current_version_number") or 0)
+        except (ValueError, TypeError):
+            current = 0
+        if current > old_version:
+            return current
+        if time.monotonic() >= deadline:
+            raise CycleError(
+                "new dataset version did not go live in time — "
+                "nothing trained on a stale version")
+        sleep(60)
+
+
+def build_kernel_dir(kernel_dir: str, run_slug: str, ref: str,
+                     script_src: str) -> str:
+    """Write kernel-metadata.json + copy the kernel script.
+    The script must compile, or the cycle fails here — never
+    push a broken script to Kaggle."""
+    os.makedirs(kernel_dir, exist_ok=True)
+    metadata = {
+        "id": f"{ref.split('/')[0]}/{run_slug}",
+        "title": run_slug.replace("-", " ").title(),
+        "code_file": "train_cycle.py",
+        "language": "python",
+        "kernel_type": "script",
+        "is_private": True,
+        "enable_gpu": True,
+        "enable_internet": True,
+        "machine_shape": "NvidiaTeslaT4",
+        "dataset_sources": [ref],
+        "competition_sources": [],
+        "kernel_sources": [],
+        "model_sources": [],
+    }
+    with open(os.path.join(kernel_dir, "kernel-metadata.json"), "w",
+              encoding="utf-8") as fh:
+        json.dump(metadata, fh, indent=2)
+    dest = os.path.join(kernel_dir, "train_cycle.py")
+    shutil.copyfile(script_src, dest)
+    py_compile.compile(dest, doraise=True)
+    return dest
+
+
+def push_kernel(kernel_dir: str, runner, username: str, key: str) -> int:
+    proc, out, err = _run(
+        runner, ["kaggle", "kernels", "push", "-p", kernel_dir,
+                 "-t", str(KERNEL_TIMEOUT_S)], username, key)
+    if getattr(proc, "returncode", 1) != 0:
+        raise KernelFailed("kernel push failed: " + (out + err).strip()[:200])
+    match = re.search(r"Kernel version (\d+) successfully pushed", out)
+    if not match:
+        raise KernelFailed(
+            "kernel push output did not confirm a version: " + out.strip()[:200])
+    return int(match.group(1))
+
+
+def _parse_kernel_status(output: str) -> tuple[str, str]:
+    match = re.search(r'has status "([A-Z]+)"', output)
+    status = match.group(1) if match else ""
+    failure = ""
+    fail_match = re.search(r"Failure message: (.*)", output)
+    if fail_match:
+        failure = fail_match.group(1).strip()
+    return status, failure
+
+
+def poll_kernel(run_slug: str, runner, username: str, key: str,
+                sleep=time.sleep) -> str:
+    """Poll kernels status until COMPLETE or ERROR. Unknown
+    status strings raise — never treated as success."""
+    ref_user = username
+    deadline = time.monotonic() + POLL_DEADLINE_S
+    while True:
+        proc, out, _err = _run(
+            runner, ["kaggle", "kernels", "status",
+                     f"{ref_user}/{run_slug}"], username, key)
+        if getattr(proc, "returncode", 1) != 0:
+            raise KernelFailed("kernel status check failed")
+        status, failure = _parse_kernel_status(out)
+        if status == "COMPLETE":
+            return status
+        if status == "ERROR":
+            raise KernelFailed(
+                "kernel failed" + (f": {failure}" if failure else ""))
+        if status not in ("QUEUED", "RUNNING"):
+            raise KernelFailed(
+                f"unknown kernel status {status!r} — refusing to proceed")
+        if time.monotonic() >= deadline:
+            raise KernelFailed(
+                "kernel did not finish in time; the run was abandoned, "
+                "its outputs will never be downloaded")
+        sleep(POLL_INTERVAL_S)
+
+
+def download_outputs(run_slug: str, runner, username: str, key: str,
+                     out_dir: str, expected_data_hash: str) -> dict:
+    """Download exactly best.onnx + run_summary.json, then
+    verify in order: both files exist, summary parses, SHA
+    matches, size cap, dataset hash matches the staged data.
+    Any failure discards the candidate — nothing unverified
+    is ever installed."""
+    os.makedirs(out_dir, exist_ok=True)
+    proc, out, err = _run(
+        runner, ["kaggle", "kernels", "output", f"{username}/{run_slug}",
+                 "-p", out_dir, "-o",
+                 "--file-pattern", r"^(best\.onnx|run_summary\.json)$"],
+        username, key)
+    if getattr(proc, "returncode", 1) != 0:
+        raise OutputVerificationError(
+            "kernel output download failed: " + (out + err).strip()[:200])
+    onnx_path = os.path.join(out_dir, "best.onnx")
+    summary_path = os.path.join(out_dir, "run_summary.json")
+    if not os.path.isfile(onnx_path) or not os.path.isfile(summary_path):
+        raise OutputVerificationError(
+            "kernel outputs incomplete (best.onnx + run_summary.json required)")
+    try:
+        with open(summary_path, encoding="utf-8") as fh:
+            summary = json.load(fh)
+    except ValueError:
+        raise OutputVerificationError("run_summary.json does not parse")
+    actual_sha = learn._sha256(onnx_path)
+    if actual_sha != summary.get("onnx_sha256"):
+        raise OutputVerificationError(
+            "candidate ONNX SHA does not match run_summary.json")
+    if os.path.getsize(onnx_path) > learn.MAX_ONNX_BYTES:
+        raise OutputVerificationError("candidate ONNX exceeds the 32 MB cap")
+    dataset = summary.get("dataset") or {}
+    if dataset.get("data_yaml_sha256") != expected_data_hash:
+        raise OutputVerificationError(
+            "kernel trained on different data than staged "
+            "(data.yaml hash mismatch) — candidate discarded")
+    return {"onnx_path": onnx_path, "summary": summary}
+
+
+def _gate_candidate(config: dict, candidate_onnx: str, summary: dict,
+                    test_images_dir: str, test_labels_dir: str,
+                    evaluator=None) -> dict:
+    """Gate: kernel ONNX eval vs running-model ONNX eval on the
+    SAME packaged test split, same spec. per_class is always
+    built from onnx_eval on both sides — never None, so a
+    NEEDS_HUMAN_REVIEW outcome can only come from a genuine
+    missing-data situation, not a forgotten argument."""
+    evaluate = evaluator or evaluate_onnx
+    running_path = str(config.get("model_path") or "")
+    if not running_path or not os.path.isfile(running_path):
+        raise CycleError("running model file not found for gate evaluation")
+    old_eval = evaluate(running_path, test_images_dir, test_labels_dir,
+                        list(learn.CLASSES))
+    new_eval = summary.get("onnx_eval") or {}
+    for key in ("confidence_threshold", "imgsz", "test_images"):
+        if new_eval.get(key) != old_eval.get(key):
+            raise CycleError(
+                f"gate comparability failed: {key} differs between "
+                "kernel and add-on evaluations — refusing to compare")
+    per_class = {
+        "old": {cls: {"precision": old_eval["per_class"][cls]["precision"],
+                      "recall": old_eval["per_class"][cls]["recall"]}
+                for cls in learn.CLASSES},
+        "new": {cls: {"precision": new_eval["per_class"][cls]["precision"],
+                      "recall": new_eval["per_class"][cls]["recall"]}
+                for cls in learn.CLASSES},
+    }
+    return learn.promotion_gate(
+        {"test_map50": old_eval["test_map50"],
+         "test_map50_95": old_eval["test_map50_95"]},
+        {"test_map50": new_eval["test_map50"],
+         "test_map50_95": new_eval["test_map50_95"],
+         "onnx_sha256": summary.get("onnx_sha256")},
+        per_class, onnx_path=candidate_onnx)
+
+
+def run_train_cycle(config: dict, feedback_root: str, state_path: str,
+                    runner=None, sleep=time.sleep, today=None,
+                    evaluator=None, script_src: str | None = None) -> dict:
+    """The orchestrator. Single entry point; holds the cycle
+    lock in learn state and always clears it on terminal
+    states. Returns the terminal result dict. Raises nothing
+    for expected failures — they land in state as failed —
+    except programmer errors (missing config is a CycleError
+    recorded the same way)."""
+    runner = runner or _default_runner
+    state = learn.load_state(state_path)
+    if state.get("cycle_running"):
+        return {"ok": False, "status": state.get("status"),
+                "reason": "a cycle is already running"}
+    username = str(config.get("learn_kaggle_username") or "").strip()
+    key = str(config.get("learn_kaggle_api_key") or "")
+    if not bool(config.get("learn_enabled")) or not username or not key:
+        return {"ok": False, "status": "failed",
+                "reason": "learning is off or Kaggle is not signed in"}
+    day = (today or date.today()).isoformat()
+    base, package_dir, _watermark = learn.learn_paths(state_path)
+    work_dir = os.path.join(base, "cycle")
+    os.makedirs(work_dir, exist_ok=True)
+    state["cycle_running"] = True
+    state["status"] = "training"
+    learn.save_state(state_path, state)
+    try:
+        # Package: use the panel-prepared package when it is
+        # fresh (re-merging it would find zero new lessons —
+        # the watermark already advanced — and wrongly fail).
+        # Otherwise merge now (same rules, same watermark).
+        prepared = (state.get("status") == "prepared"
+                    and isinstance(state.get("package"), dict)
+                    and os.path.isfile(
+                        os.path.join(package_dir, "data.yaml")))
+        if prepared:
+            lesson_count = int(state["package"].get("merged") or 0)
+        else:
+            report = learn.merge_lessons(feedback_root, package_dir,
+                                         watermark_path=os.path.join(
+                                             base, "watermark.json"))
+            lesson_count = len(report["merged"])
+        if lesson_count == 0:
+            raise CycleError("no new lessons to train on")
+        run_slug = slugify_run_name(day, lesson_count)
+        state["cycle"] = {"run_slug": run_slug, "attempt": 1,
+                          "step": "dataset", "started_at": day}
+        learn.save_state(state_path, state)
+        synced = sync_cumulative_dataset(
+            os.path.join(work_dir, "dataset"), package_dir,
+            runner, username, key)
+        if not verify_dataset_private(runner, username, key, synced["ref"]):
+            raise PrivacyRefused(
+                "dataset privacy could not be verified private — "
+                "aborting before any upload")
+        state["cycle"]["step"] = "version"
+        learn.save_state(state_path, state)
+        version = version_dataset(
+            synced["merged_dir"], runner, username, key,
+            f"retrain {day}: {lesson_count} new lessons", sleep=sleep)
+        script_src = script_src or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "kaggle_train.py")
+        last_error = None
+        for attempt in (1, 2):
+            state["cycle"]["attempt"] = attempt
+            state["cycle"]["step"] = "push"
+            state["cycle"]["dataset_version"] = version
+            learn.save_state(state_path, state)
+            kernel_dir = os.path.join(work_dir, f"kernel-{attempt}")
+            build_kernel_dir(kernel_dir, run_slug, synced["ref"], script_src)
+            try:
+                push_kernel(kernel_dir, runner, username, key)
+                state["cycle"]["step"] = "poll"
+                learn.save_state(state_path, state)
+                poll_kernel(run_slug, runner, username, key, sleep=sleep)
+                state["cycle"]["step"] = "download"
+                learn.save_state(state_path, state)
+                out_dir = os.path.join(work_dir, f"output-{attempt}")
+                downloaded = download_outputs(
+                    run_slug, runner, username, key, out_dir,
+                    synced["data_yaml_sha256"])
+                break
+            except (KernelFailed, OutputVerificationError) as exc:
+                last_error = exc
+                if attempt >= MAX_ATTEMPTS:
+                    raise
+                continue
+        state["cycle"]["step"] = "gate"
+        learn.save_state(state_path, state)
+        gate = _gate_candidate(
+            config, downloaded["onnx_path"], downloaded["summary"],
+            os.path.join(synced["merged_dir"], "test", "images"),
+            os.path.join(synced["merged_dir"], "test", "labels"),
+            evaluator=evaluator)
+        if gate["outcome"] == "REFUSE":
+            state["cycle_running"] = False
+            state["status"] = "failed"
+            state["last_error"] = ("gate refused: " + "; ".join(gate["reasons"]))
+            state["candidate"] = None
+            state["gate_report"] = gate
+            learn.save_state(state_path, state)
+            return {"ok": False, "status": "failed",
+                    "reason": state["last_error"]}
+        state["cycle_running"] = False
+        state["status"] = "awaiting_approval"
+        state["candidate"] = {
+            "path": downloaded["onnx_path"],
+            "sha256": downloaded["summary"].get("onnx_sha256"),
+            "run_name": run_slug,
+        }
+        state["gate_report"] = gate
+        state["last_cycle"] = {"date": day, "outcome": gate["outcome"],
+                               "run_slug": run_slug,
+                               "dataset_version": version}
+        learn.save_state(state_path, state)
+        return {"ok": True, "status": "awaiting_approval", "gate": gate}
+    except CycleError as exc:
+        state["cycle_running"] = False
+        state["status"] = "failed"
+        state["last_error"] = str(exc)
+        learn.save_state(state_path, state)
+        return {"ok": False, "status": "failed", "reason": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - cycle must never wedge
+        state["cycle_running"] = False
+        state["status"] = "failed"
+        state["last_error"] = learn.scrub(f"cycle failed: {exc}", key)
+        learn.save_state(state_path, state)
+        return {"ok": False, "status": "failed", "reason": state["last_error"]}

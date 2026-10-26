@@ -1,0 +1,39 @@
+# 32-bit ARM (armv7) runtime dependencies — pip part. Installed by the
+# Dockerfile ONLY on armv7 build hosts (Home Assistant builds the add-on
+# image on the user's own machine, so build host == run host).
+#
+# Why a separate stack: onnxruntime publishes NO armv7l wheel (checked
+# against the PyPI JSON API, 2026-10-24), so the ONNX engine cannot run
+# on 32-bit ARM at all. The armv7 image runs the same trained model
+# converted to NCNN format through the official `ncnn` package, which
+# DOES publish armv7l wheels (cp311 manylinux_2_31 verified on PyPI,
+# 2026-10-24).
+#
+# numpy and Pillow are NOT here: PyPI publishes no armv7l wheels for
+# them either, so the Dockerfile installs Debian's armhf builds
+# (python3-numpy / python3-pil) from apt instead. Everything else the
+# app imports is the standard library.
+#
+#  - ncnn      : the inference engine for this path (app/ncnn_detector.py).
+#  - paho-mqtt : identical pin to requirements.txt (pure-Python wheel,
+#                architecture-independent).
+#
+# NOTE (v1.12.9, correcting v1.12.8): the Kaggle CLI IS in
+# this file now. The v1.12.8 conclusion ("pip would have to
+# build PyYAML from source with a compiler this image does
+# not carry, and the whole image build would fail") was
+# wrong: PyYAML's setup.py skips the C extension when
+# libyaml headers are absent (this image has no compiler,
+# no python3-dev, no libyaml-dev), so pip falls back to the
+# sdist and installs pure-Python PyYAML — no compiler needed.
+# Pure-Python YAML is slower, but YAML here parses only tiny
+# settings/metadata files, so the speed is irrelevant.
+# PyYAML is pinned to guard against a future release changing
+# its build backend. Honest limit: this was proven by sdist
+# build logic + Debian packaging reasoning, NOT by a real
+# armv7 image build — that build test is still owed before
+# this is described as armv7-proven.
+paho-mqtt==2.1.0
+ncnn==1.0.20261020
+kaggle==2.2.5
+PyYAML==6.0.3

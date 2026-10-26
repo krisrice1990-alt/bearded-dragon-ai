@@ -1,0 +1,6489 @@
+"""Read-only sidebar panel, served through Home Assistant Ingress.
+
+Owner decision (2026-10-24): this add-on originally shipped with no
+web surface at all. The owner explicitly chose a Home Assistant
+sidebar page — live view, events, snapshots, system health — so this
+module exists, in the narrowest shape that delivers it:
+
+- Ingress only. config.yaml publishes NO host port; the only way in
+  is Home Assistant's authenticated Ingress proxy (the viewer must
+  already be logged in to Home Assistant). The server binds the
+  container interface because the Supervisor proxy connects to the
+  container directly; nothing is exposed on the network.
+- Read-only, with owner-approved exceptions (v1.5.2, amended
+  v1.5.4). The page shows what the detector sees and has seen:
+  the latest frame, presence per class, the event list, saved
+  snapshots, and health counters. The writes it accepts are
+  exactly THREE, all fenced by the per-boot form token the page
+  itself was served with (anything else, any verb, gets 403/405).
+  Since v1.5.5 the status JSON also carries the current token —
+  the same Ingress-authenticated channel as the page — because
+  the token dies at every restart (and every settings save
+  restarts the app): an open page refreshes its token from each
+  status tick instead of losing every button. The fence is
+  unchanged; only the current token is ever accepted:
+  POST /settings — the settings form, whose parsed values go to
+  ONE callback the caller supplies, which saves this add-on's
+  OWN options through the Supervisor (app/selfconfig.py);
+  POST /answer — one verdict (Yes / No / drawn box) on one
+  picture (an uncertain frame, the latest snapshot, or a
+  frozen live frame), filed with its picture as a training
+  lesson by app/feedback.py, which also removes an answered
+  uncertain frame from the uncertain dir so it is never
+  asked twice; and
+  POST /model/download — fetch the pinned profile-#1 model
+  (app/model_download.py: one fixed GitHub-release URL,
+  SHA-256-verified before it lands, into the app's own share
+  folder — no user-supplied URL or filename, ever). Verdicts
+  are TRAINING DATA ONLY: they never reach detection, presence,
+  or the running model. Nothing else can be written, and
+  detection-only toward the home is unchanged.
+  Later additions, same fence (token-guarded, panel-owned
+  data only): diagnostics/feeding writes, and the Kaggle
+  login writes — POST /api/learn/signin (saves ONLY the
+  add-on's own learn_kaggle_username / learn_kaggle_api_key
+  options) and POST /api/learn/logout (wipes them), both
+  through the same Settings writer path. POST
+  /api/learn/test is not a write at all: it tests the typed
+  credentials and saves nothing. The Kaggle key is never
+  logged, never returned by any endpoint, and never stored
+  in PanelState — only the masked "set" marker is.
+- No other path to action. Beyond that callback the handler is
+  handed a PanelState (plain data the worker updates each cycle)
+  and nothing else: no API client, no publisher, no config object.
+  An HTTP request cannot reach any other behaviour in the add-on.
+- Optional live view. Since v1.11.0 the live view comes from
+  the SAME source as detection, and since v1.12.0 that source
+  is an explicit choice (``source_mode`` in Settings): in
+  direct_rtsp mode one shared ffmpeg session
+  (app/rtsp_source.py) opens the camera's RTSP URL
+  (``live_stream_url``) once and demuxes it into detection
+  frames, the panel live view (served by /live.mjpg inside
+  this Ingress-only server), and the audio track — the camera
+  pays one of its two stream slots; in home_assistant_camera
+  mode the live view is the same held-open HA MJPEG stream
+  detection holds (app/hastream.py, viewer-gated). There is
+  no silent fallback between sources: when the chosen source
+  does not answer, status() reports live_mode "snapshots"
+  and the page falls back to the newest scan pictures and
+  says so. A blank URL (RTSP mode) or no camera chosen yet
+  (HA mode) means no source at all — the panel says so and
+  detection waits. status() carries live_source ("rtsp" /
+  "ha" / None) and live_mode ("live" / "snapshots" /
+  "none") so the page can label which picture it is showing;
+  the v1.7.1 detection overlay (solid / dashed-maybe /
+  nothing, frame-paired, with the "from the <time> check"
+  caption on stream surfaces) rides both sources unchanged.
+- PC health + settings (v1.5.2). status() also carries best-effort
+  host stats from app/sysstats.py (CPU, temperature, memory, load,
+  GPU where the host exposes it — None renders as "not available",
+  never an invented number) and the resolved settings dict the
+  caller hands in, with credential values ALREADY masked by the
+  caller (app/main.py) — this module never sees a secret value.
+- Update banner (v1.5.2). When the caller's checker (app/
+  selfconfig.py reading the add-on's own Supervisor info) reports
+  a newer version waiting, status() carries it and the page shows
+  a banner LINKING to the app's own page in Home Assistant, where
+  the real Update button lives. An add-on cannot update itself —
+  the Supervisor blocks it — so the panel never tries; the banner
+  is a signpost, not an installer.
+- Grouped settings menus (v1.5.3; five menus since v1.10.4 —
+  the "Detection", "Zones & behaviour" and "AI model" menus
+  went away then, the owner's call: their options stay in the
+  add-on's options and keep working, just not editable in the
+  panel — same fence as the "Live view & panel" menu that
+  went away in v1.9.4).
+  The settings form's fields are grouped into collapsible
+  menus purely for presentation: one form, one Save button,
+  pure client-side show/hide, and the save flow, token,
+  validation and Supervisor write are exactly as in v1.5.2.
+- "Teach the AI" spot (v1.5.3 as a settings menu; since
+  v1.5.4 its OWN section on the page, on the
+  owner's placement ruling — not inside the settings menus
+  and not inside the settings form; since v1.10.1 it sits
+  before Zones, with Settings at the very bottom). It holds two things:
+  the "What to look for" chooser and the ask spot (below).
+  The chooser renders model_path as a dropdown of the model
+  files actually present in the app's model folder
+  (PanelState's model_dir, scanned display-only by
+  _scan_model_files: *.onnx / *.ncnn.param in the folder and
+  one level of subfolders), plus "None — motion only"; with
+  no files present the raw text field stays as a fallback and
+  the spot says plainly that there are none. Under it,
+  read-only plain-words status: the running app's real
+  detector mode and the class names read from the configured
+  model's labelmap (_model_class_names — explicit
+  labelmap_path or derived from the model path; unreadable
+  means "class names unavailable", never a guess). The
+  chooser is its own mini-form posting to the same
+  POST /settings with a scope marker: the handler then parses
+  ONLY model_path, and a settings-form save skips model_path
+  when it is absent — neither form can wipe the other's
+  values (the parser's fabricate-a-value-for-a-missing-field
+  behaviour is exactly what the markers fence off). The
+  "AI model" settings menu keeps only the advanced
+  model_sha256 / labelmap_path text fields. The scan and the
+  labelmap read write nothing.
+- Ask spot (v1.5.4; live-first since v1.6.0). In the same
+  bottom "Teach the AI" section, a card titled "Is this
+  Spike?" asks about a picture, with the lesson counts
+  beneath. Since v1.6.0 the section OPENS with the live view
+  (below) and the ask sits directly under the live picture,
+  about what is in the live view right now when the running
+  detector's current best candidate is in the unsure band
+  (the worker hands the panel that candidate — box, label,
+  confidence — through PanelState each cycle, the same way
+  it hands presence; no candidate, no box and no question —
+  nothing is faked). Still pictures are served at /uncertain/<name>
+  (and snapshots at /snapshots/<name>) under the same
+  traversal discipline (basename only, resolved inside the
+  dir, 404 otherwise). Answers post to POST /answer under
+  the same per-boot form token as /settings;
+  app/feedback.py files them as training lessons. Honest
+  empty states: nothing to ask says so, and with AI
+  detection off the card says the ask spot needs it on —
+  the page never fakes a question. The card is rebuilt only
+  when what it shows changes, so the 3-second refresh
+  cannot yank a picture mid-answer.
+- Teach list (v1.9.0). The unanswered uncertain stills are a
+  full LIST inside the Teach the AI section (replacing the
+  v1.6.0 review strip — subsumed, not duplicated): every
+  waiting picture, newest first, one row per picture with a
+  comfortably sized thumbnail, its time, and what the app
+  thought — the AI confidence when the AI is on (the same
+  honest caption rule as the ask card, v1.5.5), the "from
+  motion" label when it is not. The list count and the
+  System tile's "Frames to label" count are the SAME number
+  from the SAME source (status() derives both from
+  ask_status()'s awaiting count). Tapping a row focuses the
+  EXISTING ask on that picture (all three answers, the same
+  POST /answer filing — no second verdict path); answering
+  removes the row and refreshes the counts on the next tick
+  without a page reload, under the same rebuild-only-on-
+  change discipline as the ask card, so a picture is never
+  yanked mid-answer. When nothing waits, the list says so
+  plainly. ANY snapshot in the panel's Snapshots gallery can
+  be taught from too (v1.9.0, generalising the v1.6.0
+  latest-snapshot ask): each snapshot carries a "Teach"
+  button that focuses the same ask on that snapshot; the
+  lesson is filed as a COPY through the same /answer path
+  (source "snapshot", so verdicts.jsonl's source_frame marks
+  it) and the snapshot itself stays in the gallery.
+- Lessons list (v1.9.0). Under the teach list, a read-only
+  "Lessons you've given" list: the newest lessons from
+  app/feedback.py's list_lessons (verdicts.jsonl + the filed
+  pictures), newest first, capped at feedback.LESSONS_CAP
+  with a "Showing latest N of X lessons" line when there
+  are more. Each row: the filed picture's thumbnail (served
+  at /lessons/<verdict>/<name> under the same membership
+  discipline — the name must be a lesson the store reports),
+  the verdict in plain words (Yes / No / Boxed), and when it
+  was given. Display only: there is NO undo and no new
+  write of any kind — the write count is unchanged. When no
+  lessons exist yet, the list says so plainly.
+- Full app report (v1.9.0). A "Copy full report" button
+  under the System tiles fetches GET /api/report — a read
+  like /api/status on the same Ingress-authenticated
+  channel — and copies the plain-text whole-app report
+  (PanelState.full_report: detector + model SHA-256 from
+  disk, camera, presence/activity, zones, counts, all
+  non-secret settings, PC health, MQTT configuration, and
+  the problems the app knows about) to the clipboard, so
+  the owner can paste it to his AI for a check. Nothing
+  is posted anywhere; password-kind settings print "set" /
+  "not set" only, the form token is never included, and a
+  section the panel cannot fill says so.
+- Draw the box (v1.6.0). The ask's third answer — "He's
+  there — draw the box" — opens a draw mode on a STILL:
+  for a live question the current live frame is frozen
+  server-side (GET /liveframe.jpg hands out that one frozen
+  frame and its freeze id; the save must present the same
+  id, so a lesson can never be filed against a different
+  moment than the one drawn on), for a still the photo
+  itself. The owner drags a rectangle (mouse or touch),
+  can redraw, then saves; app/feedback.py files the picture
+  under feedback/boxed/ with a YOLO label file holding the
+  box (class 0, centre/size fractions). A plain "No" files
+  an empty label file beside the picture, so negatives are
+  training-ready too. Snapshot lessons are COPIES — the
+  snapshot itself stays in the gallery. Training data
+  only, exactly like Yes/No: nothing here reaches live
+  detection.
+- Show the detection (v1.7.1). The panel HOME hero picture
+  and the Teach live card both draw the worker's detections
+  on the picture: every detection at/above the working
+  threshold as a solid box with a "label · N%" chip, and —
+  only when nothing passed — the best unsure-band candidate
+  as a dashed amber "maybe · N%" box; nothing seen, no box.
+  PanelState carries the detections list and the unsure
+  candidate WITH the frame they were computed from (stored
+  atomically in update(); a newer frame handed in without
+  them clears them, so a box never lands on a frame it was
+  not computed from). On stream surfaces the moving picture
+  is newer than any scan, so the overlay carries a
+  "from the <time> check" caption — the app scans stills
+  every scan_interval and never fakes continuous tracking.
+  Presence tiles and the overlay come from the same cycle's
+  detections in the worker, so they always agree.
+- Zones drawer (v1.6.0; Zones v2 in v1.7.0). Its OWN
+  section, "Zones" — not inside Settings. The newest live
+  frame (a frozen grab from the same live view; the
+  section's hint says so) or, when no live frame is
+  available, the newest snapshot is shown large with every
+  zone drawn over it as a filled, labelled outline.
+  v1.7.0, on the owner's ruling ("you can't delete what's
+  on the screen… you should be able to draw a line out of
+  what stuff is… I should be able to mark rocks and logs"):
+  any zone can be REMOVED (a classic becomes unset and can
+  be drawn again; a custom mark disappears), the owner can
+  ADD unlimited custom marks under their own names, and a
+  zone can be drawn as a Rectangle (drag) or an Outline
+  (tap points around the thing, tap the first point again
+  or Finish to close). All zones live in ONE new option,
+  zones_json (app/config.py parses/validates it and keeps
+  the three classic options in sync — bounding rect per
+  classic, [] when removed — so the activity tracker reads
+  the same rectangles as always; custom marks are labels
+  on the picture only and the section's hint says so).
+  When zones_json is empty the drawer seeds from the
+  classic options, so a stored calibration loads intact;
+  a malformed zones_json never crashes the panel — the
+  status falls back to that seed and logs it. "Save zones"
+  posts through the EXISTING POST /settings endpoint as
+  its own scoped form (_form=zones, only zones_json — no
+  new endpoint, no new write). The settings form in turn
+  does not render the zone keys or zones_json at all (the
+  owner's draw-only ruling: no numbers for zones are shown
+  or typed in the settings menus) and the server-side parse
+  skips them when absent, the same fabrication fence as
+  model_path: neither form can wipe the other's values.
+  With no picture at all the section says so plainly and
+  offers no drawing. The writer's usual validation
+  (config.validate_config, zones_json structure included)
+  is the final check before any write, exactly as for any
+  settings save.
+- Model download (v1.5.4). When the model folder holds no
+  model files, the Teach the AI spot offers one button —
+  "Download Spike's model" — instead of asking the owner to
+  copy files by hand. It posts to POST /model/download under
+  the same form token; the caller-supplied downloader
+  (app/model_download.py) fetches the pinned release file,
+  verifies its SHA-256, and only then does the model (and its
+  labelmap) land in the share folder. The 200 response carries
+  the refreshed model-file list and the page rebuilds the spot
+  so the chooser appears with the model in it, no manual
+  reload. Failures return one honest message for the page;
+  the specific reason is logged server-side only.
+- Standard library only; no new dependencies.
+
+PanelState is updated by the worker in main.py; PanelServer runs it
+on a background thread alongside the scan loop.
+"""
+from __future__ import annotations
+
+import glob
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import secrets
+import threading
+import time
+from collections import deque
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+import feedback
+import learn
+from camera_resolve import AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE
+from config import (ConfigError, parse_zones_json,
+                    seed_zones_from_classics, sync_classic_zones)
+from diagnostics import in_quiet_hours
+from hero_art import hero_jpeg
+from model_download import EXPECTED_SHA256
+from selfconfig import CLEAR_PASSWORD
+from sysstats import SysStats
+
+log = logging.getLogger("animal_detector.panel")
+
+_SNAP_NAME = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:jpg|jpeg|png)$", re.IGNORECASE)
+
+#: Model files the "What to look for" chooser offers (v1.5.3):
+#: ONNX models and NCNN param files. The .ncnn.bin half is never
+#: offered on its own — it is not a selectable model by itself.
+_MODEL_SUFFIXES = (".onnx", ".ncnn.param")
+
+
+#: Live MJPEG stream (v1.12.5): how long the stream may go
+#: without a NEW frame before it re-sends the last one, and
+#: how long a stalled viewer may block a write. The worker's
+#: reader stalls on every RTSP reconnect (backoff up to 60s
+#: plus the connect wait), and during that gap _stream_live
+#: used to write nothing at all — an idle connection a proxy
+#: (Ingress) or a phone browser is free to kill, and the
+#: page then had to rebuild the stream from scratch. A
+#: keepalive part every 2s of silence keeps bytes flowing
+#: through any gap (the part is the newest real frame, never
+#: an invented one). The send timeout bounds a viewer that
+#: stopped draining: without it one wedged phone held its
+#: handler thread forever.
+_LIVE_KEEPALIVE_S = 2.0
+_LIVE_SEND_TIMEOUT_S = 30.0
+
+
+#: Full app report (v1.9.0). Settings whose values are secrets:
+#: the report prints "set" / "not set" for these, never the
+#: value — the same two keys app/main.py masks before the panel
+#: ever sees them (PANEL_SECRET_KEYS there); the report re-masks
+#: in depth, and any other key whose name smells like a secret
+#: (password / token / secret) gets the same treatment.
+_REPORT_SECRET_KEYS = ("mqtt_password", "live_stream_url",
+                       "learn_kaggle_api_key")
+
+
+def _sha256_file(path: str) -> str | None:
+    """SHA-256 of one file, or None when it cannot be read.
+
+    The report fingerprints the configured model file from disk
+    rather than trusting a stored hash — a file that is absent
+    or unreadable is "unavailable", never an invented hash."""
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _crash_report_names(directory: str | None) -> list[str] | None:
+    """Names of crash reports in ``directory``.
+
+    Names only — the report never reads a crash file's
+    contents. None when no folder was given or it cannot
+    be listed."""
+    if not directory:
+        return None
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return None
+    return [name for name in names
+            if name.startswith("crash_")
+            and (name.endswith(".log") or name.endswith(".reported"))]
+
+
+def _scan_model_files(root: str | None) -> list[dict]:
+    """Model files in ``root`` and its subfolders one level deep.
+
+    Display-only: a listing, never a write. Returns
+    [{"name": file name, "path": full path}] sorted by name; a
+    missing or unreadable folder is simply an empty list.
+    """
+    if not root:
+        return []
+    found: list[dict] = []
+
+    def _add_dir(dirpath: str) -> None:
+        try:
+            names = sorted(os.listdir(dirpath))
+        except OSError:
+            return
+        for name in names:
+            full = os.path.join(dirpath, name)
+            if os.path.isfile(full) \
+                    and name.lower().endswith(_MODEL_SUFFIXES):
+                found.append({"name": name, "path": full})
+
+    _add_dir(root)
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return found
+    for name in entries:
+        full = os.path.join(root, name)
+        if os.path.isdir(full):
+            _add_dir(full)
+    found.sort(key=lambda item: (item["name"].lower(), item["path"]))
+    return found
+
+
+def _read_labelmap_names(path: str) -> list[str] | None:
+    """Class names from ONE labelmap file, or None if unreadable.
+
+    Same file shapes app/detector.py's load_labelmap accepts —
+    ``0 name`` indexed lines or plain one-name-per-line — parsed
+    here with the standard library only (the panel never imports
+    the detector). A file that cannot be read or does not parse
+    is None: the page then says the names are unavailable, and
+    nothing is ever guessed.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    indexed: dict[int, str] = {}
+    plain: list[str] = []
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split(None, 1)
+        if parts[0].isdigit() and len(parts) == 2:
+            indexed[int(parts[0])] = parts[1].strip()
+        else:
+            plain.append(s)
+    if indexed and plain:
+        return None
+    if indexed:
+        if sorted(indexed) != list(range(len(indexed))):
+            return None
+        return [indexed[i] for i in range(len(indexed))]
+    if plain:
+        return plain
+    return None
+
+
+def _model_class_names(model_path: str, labelmap_path: str) -> list[str] | None:
+    """What the configured model looks for, from its labelmap.
+
+    An explicit ``labelmap_path`` wins and is the only file tried
+    (mirroring the detector). Otherwise the labelmap is derived
+    from the model path the same way the app's NCNN paths are
+    derived (same folder, same stem): ``<stem>.txt``, then a
+    ``labelmap.txt`` in the model's folder. None when no model
+    is configured or no candidate can be read.
+    """
+    labelmap_path = (labelmap_path or "").strip()
+    if labelmap_path:
+        return _read_labelmap_names(labelmap_path)
+    model_path = (model_path or "").strip()
+    if not model_path:
+        return None
+    lowered = model_path.lower()
+    if lowered.endswith(".onnx"):
+        stem = model_path[:-len(".onnx")]
+    elif lowered.endswith(".ncnn.param"):
+        stem = model_path[:-len(".ncnn.param")]
+    else:
+        stem = os.path.splitext(model_path)[0]
+    candidates = [
+        stem + ".txt",
+        os.path.join(os.path.dirname(model_path), "labelmap.txt"),
+    ]
+    for candidate in dict.fromkeys(candidates):
+        names = _read_labelmap_names(candidate)
+        if names is not None:
+            return names
+    return None
+
+_PAGE_HTML = r"""
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bearded Dragon Detector</title>
+<style>
+  /* Home Assistant native look (v1.10.1 redesign): no
+     hard-coded dark palette, no gradients, no heavy
+     shadows. The panel uses HA's own theme variable names
+     (page / card background, primary / secondary text,
+     dividers, HA blue as the main accent) with HA-like
+     fallbacks, so it follows the theme when the variables
+     are provided — and light/dark automatically via
+     prefers-color-scheme otherwise. (Served through HA
+     Ingress the page is a standalone document, so it
+     cannot inherit the HA frontend's variables directly;
+     the fallbacks below are what it renders with.) */
+  :root { color-scheme: light dark;
+          --primary-background-color: #fafafa;
+          --secondary-background-color: #ffffff;
+          --card-background-color: #ffffff;
+          --primary-text-color: #212121;
+          --secondary-text-color: #727272;
+          --divider-color: #e0e0e0;
+          --primary-color: #03a9f4;
+          --accent-color: #ff9800;
+          --success-color: #43a047;
+          --warning-color: #ff9800;
+          --error-color: #db4437;
+          --mint: #63e6a4; --amber: #f0b95c;
+          --ink: var(--primary-text-color); --dim: var(--secondary-text-color);
+          --card: var(--card-background-color); --line: var(--divider-color); }
+  @media (prefers-color-scheme: dark) {
+    :root { --primary-background-color: #111111;
+            --secondary-background-color: #1c1c1c;
+            --card-background-color: #1e1e1e;
+            --primary-text-color: #e1e1e1;
+            --secondary-text-color: #9b9b9b;
+            --divider-color: rgba(255, 255, 255, .12);
+            --success-color: #66bb6a;
+            --warning-color: #ffb74d;
+            --error-color: #ef9a9a; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px 18px 28px; color: var(--primary-text-color);
+         background: var(--primary-background-color);
+         min-height: 100vh; font-size: 14px;
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 980px; margin: 0 auto; }
+  .updatebanner { display: none; align-items: center; justify-content: space-between;
+        gap: 10px; background: var(--secondary-background-color);
+        border: 1px solid var(--divider-color); color: var(--warning-color);
+        border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; font-weight: 600; }
+  .updatebanner a { padding: 8px 14px; border-radius: 999px;
+        background: transparent; color: var(--primary-color);
+        border: 1px solid var(--divider-color); text-decoration: none;
+        font-weight: 700; white-space: nowrap; }
+  header { display: flex; align-items: center; justify-content: space-between;
+           gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  h1 { font-size: 24px; margin: 0; letter-spacing: .2px; }
+  h1 .accent { color: var(--primary-color); }
+  .subtitle { color: var(--secondary-text-color); font-size: 13px; margin-top: 2px; }
+  .headpills { display: flex; gap: 8px; align-items: center; }
+  .verpill { display: inline-flex; align-items: center; padding: 5px 12px;
+        border-radius: 999px; font-size: 12.5px; font-weight: 600;
+        background: var(--secondary-background-color);
+        color: var(--primary-text-color); border: 1px solid var(--divider-color); }
+  /* The pill carries a hidden attribute until the update
+     check reports a version — but display:inline-flex above
+     overrides hidden's display:none, so without this rule
+     it shows as an empty pill outline (seen in the 1.10.1
+     preview, where no update checker runs). */
+  .verpill[hidden] { display: none; }
+  /* Tabs (v1.12.2): the top bar is a real tab bar — one
+     section visible at a time, right under the bar. It
+     sticks to the top while the tab's content scrolls, so
+     Settings is always one tap away, never a scroll down
+     the page. The active tab is solid primary colour. */
+  .tabbar { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px;
+        position: sticky; top: 0; z-index: 10;
+        background: var(--primary-background-color);
+        padding: 8px 0; }
+  .tabbar .tabbtn { display: inline-flex; align-items: center; min-height: 44px;
+        padding: 8px 14px; border-radius: 999px; font-size: 13px; font-weight: 600;
+        border: 1px solid var(--divider-color);
+        background: var(--card-background-color);
+        color: var(--primary-color); cursor: pointer; font-family: inherit; }
+  .tabbar .tabbtn.active { background: var(--primary-color);
+        border-color: var(--primary-color); color: #fff; }
+  /* A hidden tab pane never shows, whatever the theme
+     sets for display (same [hidden] lesson as .verpill). */
+  .tabpane[hidden] { display: none; }
+  .herochips { position: absolute; right: 12px; bottom: 12px; display: flex;
+        gap: 8px; flex-wrap: wrap; justify-content: flex-end;
+        max-width: 70%; pointer-events: none; }
+  .herochips .hchip { padding: 6px 12px; border-radius: 999px; font-size: 12.5px;
+        font-weight: 600; background: rgba(10,16,12,.72); color: #fff;
+        backdrop-filter: blur(6px); }
+  h2 { font-size: 15px; font-weight: 600; color: var(--primary-text-color);
+       margin: 24px 0 10px; scroll-margin-top: 12px; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px;
+           border-radius: 999px; font-size: 12.5px; font-weight: 600;
+           background: var(--secondary-background-color);
+           color: var(--success-color); border: 1px solid var(--divider-color); }
+  .badge.bad { color: var(--error-color); }
+  .badge.warn { color: var(--warning-color); }
+  .badge .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .sub { color: var(--secondary-text-color); font-size: 13px; }
+  .hero { position: relative; border-radius: 12px; overflow: hidden;
+          background: #000; border: 1px solid var(--divider-color); }
+  .artbanner { margin: 0 0 12px; border-radius: 12px; overflow: hidden;
+               border: 1px solid var(--divider-color); }
+  .artbanner img { width: 100%; height: 72px; object-fit: cover; display: block; }
+  .hero img { width: 100%; display: block; }
+  .hero .noframe { padding: 64px 16px; text-align: center;
+                   color: var(--secondary-text-color); background: #131a16; }
+  .chip { position: absolute; top: 12px; display: inline-flex; align-items: center;
+          gap: 7px; padding: 6px 12px; border-radius: 999px; font-size: 12.5px;
+          font-weight: 600; background: rgba(10,16,12,.72); color: #fff;
+          backdrop-filter: blur(6px); }
+  .chip.left { left: 12px; } .chip.right { right: 12px; }
+  .chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mint);
+               animation: pulse 1.6s infinite; }
+  @keyframes pulse { 0% { opacity: 1; } 50% { opacity: .35; } 100% { opacity: 1; } }
+  .hero-meta { display: flex; justify-content: space-between; gap: 8px;
+               margin-top: 8px; color: var(--secondary-text-color); font-size: 12.5px; }
+  /* Camera status row (v1.10.1): a proper status row under
+     the live view — dot + words + Retry button — not a small
+     grey line. The dot's colour always agrees with the words:
+     green = connected/OK, amber = discovering/connecting
+     (unsure), red = unreachable/failed. */
+  .camerarow { display: flex; flex-wrap: wrap; gap: 8px 12px;
+        align-items: center; margin-top: 10px; padding: 10px 12px;
+        background: var(--card-background-color);
+        border: 1px solid var(--divider-color); border-radius: 12px; }
+  .camerarow .dot { width: 10px; height: 10px; border-radius: 50%;
+        background: var(--warning-color); flex: none; }
+  .camerarow .dot.ok { background: var(--success-color); }
+  .camerarow .dot.bad { background: var(--error-color); }
+  .camerarow #camerasource { font-size: 14px; font-weight: 600;
+        color: var(--primary-text-color); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+           gap: 12px; }
+  .card { background: var(--card-background-color);
+          border: 1px solid var(--divider-color); border-radius: 12px; padding: 16px; }
+  .card .name { font-size: 13px; color: var(--secondary-text-color); text-transform: capitalize; }
+  .card .verdict { font-size: 21px; font-weight: 700; margin: 3px 0 8px; }
+  .present { color: var(--success-color); } .absent { color: var(--warning-color); }
+  .bar { height: 7px; border-radius: 99px; background: var(--divider-color); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 99px;
+           background: var(--success-color); }
+  .card .meta { font-size: 12.5px; color: var(--secondary-text-color); margin-top: 8px; }
+  .panelbox { background: var(--card-background-color);
+              border: 1px solid var(--divider-color);
+              border-radius: 12px; padding: 8px 16px; }
+  .event { display: flex; align-items: center; gap: 12px; padding: 10px 0;
+           border-bottom: 1px solid var(--divider-color); }
+  .event:last-child { border-bottom: none; }
+  .event img { width: 92px; height: 58px; object-fit: cover; border-radius: 10px; }
+  .event .what { font-size: 14.5px; text-transform: capitalize; }
+  .event .when { color: var(--secondary-text-color); font-size: 12.5px; margin-top: 2px; }
+  .pill { margin-left: auto; padding: 4px 12px; border-radius: 999px;
+          font-size: 12px; font-weight: 700;
+          background: var(--secondary-background-color);
+          border: 1px solid var(--divider-color); }
+  .pill.on { color: var(--success-color); }
+  .pill.off { color: var(--warning-color); }
+  .snaps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+           gap: 12px; }
+  .snap img { width: 100%; height: 96px; object-fit: cover; border-radius: 12px;
+              display: block; border: 1px solid var(--divider-color); }
+  .snap .cap { font-size: 12px; color: var(--secondary-text-color); margin-top: 5px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+           gap: 12px; }
+  .tile { background: var(--card-background-color);
+          border: 1px solid var(--divider-color); border-radius: 12px;
+          padding: 13px 15px; }
+  .tile .k { font-size: 12px; color: var(--secondary-text-color); }
+  .tile .v { font-size: 24px; font-weight: 700; margin-top: 3px;
+          color: var(--primary-text-color); }
+  .tile .v.amber { color: var(--warning-color); }
+  .tile .v.plain { color: var(--primary-text-color);
+          font-size: 17px; padding-top: 4px; }
+  .tile .v.bad { color: var(--error-color); }
+  .kv { display: flex; justify-content: space-between; gap: 14px;
+        padding: 7px 0; border-bottom: 1px solid var(--divider-color); font-size: 13.5px; }
+  .kv:last-child { border-bottom: none; }
+  .kv .kk { color: var(--secondary-text-color); }
+  .kv .vv { text-align: right; word-break: break-word; }
+  .field { margin: 10px 0; }
+  .field label { display: block; font-size: 12.5px; color: var(--secondary-text-color);
+        margin-bottom: 4px; text-transform: capitalize; }
+  .field input[type="text"], .field input[type="number"],
+  .field input[type="password"], .field select { width: 100%;
+        padding: 8px 10px; border-radius: 10px; border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        color: var(--primary-text-color); font-size: 14px; }
+  .field input[type="text"]:focus, .field input[type="number"]:focus,
+  .field input[type="password"]:focus, .field select:focus {
+        outline: none; border-color: var(--primary-color); }
+  .field.check input { accent-color: var(--primary-color); }
+  .field .hint { font-size: 12px; color: var(--secondary-text-color); margin-top: 3px; }
+  .field.check { display: flex; gap: 9px; align-items: center; }
+  .field.check label { margin: 0; }
+  .menu { border: 1px solid var(--divider-color); border-radius: 12px;
+        margin: 12px 0; overflow: hidden; position: relative;
+        background: var(--card-background-color); }
+  .menu.open { border-color: var(--primary-color); }
+  .menu.open::before { content: ""; position: absolute; left: 0;
+        top: 0; bottom: 0; width: 3px; background: var(--primary-color); }
+  .menu-head { width: 100%; display: flex; align-items: center;
+        justify-content: space-between; gap: 10px; padding: 14px 16px;
+        min-height: 44px;
+        background: transparent; color: var(--primary-text-color); border: none; cursor: pointer;
+        font-size: 15px; font-weight: 700; text-align: left;
+        font-family: inherit; }
+  .menu-head:hover { background: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
+  .menu-head .chev { color: var(--secondary-text-color); font-size: 13px; flex: none; }
+  .menu.open .chev { color: var(--primary-color); }
+  .menu-body { padding: 2px 16px 14px; }
+  .menu-body[hidden] { display: none; }
+  .savebtn { display: inline-block; margin-top: 14px; padding: 11px 22px;
+        min-height: 44px; border-radius: 8px;
+        border: 1px solid transparent; background: var(--primary-color, #03a9f4);
+        color: #fff; font-weight: 700; font-size: 14px; cursor: pointer;
+        text-decoration: none; }
+  .savebtn.outline { background: transparent;
+        border-color: var(--divider-color); color: var(--primary-color); }
+  .camerarow .savebtn { margin-top: 0; }
+  /* Rows holding a button plus its hint (Copy full report,
+     Download learning report): flex, so the button and the
+     hint never crowd or paint over each other on a narrow
+     phone. The download link is an <a>, and without the
+     inline-block above its padding painted over the
+     readout lines instead of pushing them apart (owner's
+     phone, 2026-10-24: it covered "frames waiting for
+     your answer: 14"). The row carries the gap above it;
+     the button inside carries none, so button and hint
+     line up. */
+  .reportrow { display: flex; flex-wrap: wrap; gap: 8px 12px;
+        align-items: center; margin-top: 14px; }
+  .reportrow .savebtn { margin-top: 0; }
+  #savemsg { margin-top: 10px; font-size: 13.5px; }
+  #savemsg.ok { color: var(--success-color); } #savemsg.err { color: var(--error-color); }
+  #teachmsg, #askmsg, #dlmsg { margin-top: 10px; font-size: 13.5px; }
+  #teachmsg.ok, #askmsg.ok, #dlmsg.ok { color: var(--success-color); }
+  #teachmsg.err, #askmsg.err, #dlmsg.err { color: var(--error-color); }
+  .askspot { border-top: 1px solid var(--divider-color); margin-top: 14px;
+        padding-top: 12px; }
+  .asktitle { font-size: 17px; font-weight: 700; margin: 2px 0 8px; }
+  .askimg { width: 100%; display: block; border-radius: 12px;
+        border: 1px solid var(--divider-color); }
+  .askmeta { color: var(--secondary-text-color); font-size: 12.5px; margin-top: 7px; }
+  .askbtns { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+  .askbtn { padding: 10px 18px; min-height: 44px; border-radius: 8px; cursor: pointer;
+        border: 1px solid transparent; background: var(--success-color);
+        color: #fff; font-weight: 700; font-size: 14px;
+        font-family: inherit; }
+  .askbtn.no { background: transparent; color: var(--primary-text-color);
+        border-color: var(--warning-color); }
+  .askcounts { color: var(--secondary-text-color); font-size: 13px; margin-top: 12px; }
+  .askbtn.draw { background: transparent; color: var(--primary-text-color);
+        border-color: var(--success-color); }
+  .livewrap { position: relative; border-radius: 12px; overflow: hidden;
+        background: #000; border: 1px solid var(--divider-color); }
+  .livewrap img { width: 100%; display: block; }
+  .livewrap .noframe { padding: 44px 16px; text-align: center;
+        color: var(--secondary-text-color); background: #131a16; font-size: 14px; }
+  .detbox { position: absolute; border: 2px solid var(--mint);
+        border-radius: 6px; pointer-events: none;
+        box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+  .detlabel { position: absolute; top: -25px; left: -2px;
+        background: var(--mint); color: #08130c; font-size: 12px;
+        font-weight: 700; padding: 2px 9px; border-radius: 999px;
+        white-space: nowrap; }
+  .detoverlay { position: absolute; inset: 0; pointer-events: none; }
+  .detbox.unsure { border-style: dashed; border-color: var(--amber); }
+  .detbox.unsure .detlabel { background: var(--amber); }
+  .detcaption { position: absolute; left: 12px; bottom: 12px;
+        padding: 4px 10px; border-radius: 999px; font-size: 12px;
+        font-weight: 600; background: rgba(10,16,12,.72);
+        color: #fff; backdrop-filter: blur(6px); }
+  .striplabel { font-size: 13px; color: var(--secondary-text-color); margin: 14px 0 6px; }
+  .strip-toggle { all: unset; cursor: pointer; display: flex;
+        align-items: center; gap: 6px; font-size: 13px;
+        color: var(--secondary-text-color); }
+  .strip-toggle .chev { font-size: 12px; }
+  .teachlist { margin-top: 6px; }
+  .teachrow { display: flex; align-items: center; gap: 12px;
+        padding: 8px 6px; border-bottom: 1px solid var(--divider-color);
+        cursor: pointer; border-radius: 10px; }
+  .teachrow:last-child { border-bottom: none; }
+  .teachrow:hover { background: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
+  .teachrow img { width: 120px; height: 80px; object-fit: cover;
+        border-radius: 10px; border: 2px solid var(--divider-color); flex: none; }
+  .teachrow.focused img { border-color: var(--mint); }
+  .teachrow .twhen { font-size: 14px; font-weight: 600; }
+  .teachrow .twhat { color: var(--secondary-text-color); font-size: 12.5px; margin-top: 3px; }
+  .lessonrow { display: flex; align-items: center; gap: 12px;
+        padding: 8px 6px; border-bottom: 1px solid var(--divider-color); }
+  .lessonrow:last-child { border-bottom: none; }
+  .lessonrow img { width: 96px; height: 64px; object-fit: cover;
+        border-radius: 10px; border: 1px solid var(--divider-color); flex: none; }
+  .lessonrow .lverdict { font-size: 14.5px; font-weight: 700; }
+  .lessonrow .lwhen { color: var(--secondary-text-color); font-size: 12.5px; margin-top: 2px; }
+  .snap .teachbtn { margin-top: 6px; padding: 6px 14px; min-height: 44px;
+        border-radius: 999px; cursor: pointer;
+        border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        color: var(--primary-color); font-weight: 700; font-size: 12.5px;
+        font-family: inherit; }
+  .drawwrap { position: relative; border-radius: 12px; overflow: hidden;
+        border: 1px solid var(--divider-color); background: #000;
+        touch-action: none; }
+  .drawwrap img { width: 100%; display: block; }
+  .drawrect { position: absolute; border: 2px dashed var(--mint);
+        background: rgba(99,230,164,.14); display: none;
+        pointer-events: none; }
+  .handle { position: absolute; width: 15px; height: 15px;
+        border-radius: 50%; background: var(--mint);
+        border: 2px solid #08130c; transform: translate(-50%, -50%);
+        display: none; pointer-events: none; }
+  .zonewrap { position: relative; border-radius: 12px; overflow: hidden;
+        background: #000; border: 1px solid var(--divider-color);
+        touch-action: none; }
+  .zonewrap img { width: 100%; display: block; }
+  .zonebox { position: absolute; border: 3px solid; border-radius: 8px;
+        pointer-events: none; }
+  .zonebox .zonechip { position: absolute; top: 4px; left: 4px;
+        padding: 2px 9px; border-radius: 999px; font-size: 12px;
+        font-weight: 700; color: #08130c; white-space: nowrap; }
+  .zonechips { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
+  .zonechipbtn { padding: 9px 16px; min-height: 44px; border-radius: 999px; cursor: pointer;
+        border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        color: var(--primary-text-color); font-weight: 700; font-size: 13.5px;
+        font-family: inherit; }
+  .zonechipbtn.active { outline: 2px solid var(--primary-color);
+        background: var(--secondary-background-color); }
+  .zonechipbtn .dot { display: inline-block; width: 9px; height: 9px;
+        border-radius: 50%; margin-right: 7px; }
+  .zonesvg { position: absolute; inset: 0; width: 100%; height: 100%;
+        pointer-events: none; }
+  .zonelabels { position: absolute; inset: 0; pointer-events: none; }
+  .zonelabel { position: absolute; padding: 2px 9px; border-radius: 999px;
+        font-size: 12px; font-weight: 700; color: #08130c;
+        white-space: nowrap; transform: translate(2px, 2px); }
+  .zonecontrols { display: flex; gap: 8px; flex-wrap: wrap;
+        align-items: center; margin: 10px 0 4px; }
+  .zonemodebtn { padding: 8px 15px; min-height: 44px; border-radius: 999px; cursor: pointer;
+        border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        color: var(--primary-text-color); font-weight: 700; font-size: 13px;
+        font-family: inherit; }
+  .zonemodebtn.active { outline: 2px solid var(--success-color);
+        background: var(--secondary-background-color); }
+  .zoneremove { padding: 9px 16px; min-height: 44px; border-radius: 999px; cursor: pointer;
+        border: 1px solid var(--warning-color); background: transparent;
+        color: var(--primary-text-color); font-weight: 700; font-size: 13.5px;
+        font-family: inherit; }
+  .zoneadd { display: flex; gap: 8px; flex-wrap: wrap;
+        align-items: center; margin-top: 10px; }
+  .zoneadd input[type="text"] { flex: 1 1 180px; padding: 9px 12px;
+        border-radius: 10px; border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        color: var(--primary-text-color); font-size: 14px; }
+  .zonedraftbar { display: flex; gap: 8px; flex-wrap: wrap;
+        align-items: center; margin-top: 10px; }
+  #zonesmsg { margin-top: 10px; font-size: 13.5px; }
+  #zonesmsg.ok { color: var(--success-color); } #zonesmsg.err { color: var(--error-color); }
+  .foot { color: var(--secondary-text-color); font-size: 12.5px; margin-top: 22px; line-height: 1.5; }
+  /* Mobile (v1.10.1): one column throughout. Tiles and
+     snapshots 2 across, everything else full width. Hero,
+     Teach photo and Zones drawer full content width; zone
+     chips and buttons wrap, minimum touch height 44px.
+     Teach rows stack (photo on top, time/confidence below).
+     Settings Save spans full width at the bottom of the
+     form. Nothing hidden on mobile — same content, stacked. */
+  @media (max-width: 640px) {
+    body { padding: 12px 12px 24px; }
+    h1 { font-size: 21px; }
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .snaps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cards { grid-template-columns: 1fr; }
+    .teachrow, .lessonrow { flex-direction: column; align-items: flex-start; }
+    .teachrow img, .lessonrow img { width: 100%; height: 140px; }
+    .event { flex-wrap: wrap; }
+    #settingsform .savebtn { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="updatebanner" id="updatebanner"></div>
+  <header>
+    <div><h1>Bearded Dragon <span class="accent">Detector</span></h1>
+    <div class="subtitle">Pet Life — Spike</div></div>
+    <div class="headpills"><span id="versionpill" class="verpill" hidden></span><span id="camstate" class="badge"><span class="dot"></span>…</span></div>
+  </header>
+  <nav class="tabbar" id="tabbar" role="tablist" aria-label="Sections"><button type="button" class="tabbtn active" id="tabbtn-live" role="tab" aria-selected="true" aria-controls="tab-live" data-tab="live">Live</button><button type="button" class="tabbtn" id="tabbtn-presence" role="tab" aria-selected="false" aria-controls="tab-presence" data-tab="presence">Presence</button><button type="button" class="tabbtn" id="tabbtn-teach" role="tab" aria-selected="false" aria-controls="tab-teach" data-tab="teach">Teach</button><button type="button" class="tabbtn" id="tabbtn-zones" role="tab" aria-selected="false" aria-controls="tab-zones" data-tab="zones">Zones</button><button type="button" class="tabbtn" id="tabbtn-settings" role="tab" aria-selected="false" aria-controls="tab-settings" data-tab="settings">Settings</button></nav>
+  <section class="tabpane" id="tab-live" role="tabpanel" aria-labelledby="tabbtn-live">
+  <div class="artbanner"><img src="art/hero.jpg" alt="Spike, the bearded dragon"></div>
+  <div class="hero" id="hero">
+    <div class="noframe" id="noframe">Waiting for the first frame…</div>
+    <span class="chip left"><span class="dot"></span><span id="chipcam">camera</span></span>
+    <span class="chip right" id="chipmode">Latest frame</span>
+    <div class="detoverlay" id="herooverlay"></div>
+    <div class="detcaption" id="herocaption" hidden></div>
+    <div class="herochips" id="herochips"></div>
+  </div>
+  <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
+  <div class="camerarow"><span class="dot" id="cameradot"></span><span id="camerasource">Camera: RTSP stream — Connecting to RTSP stream</span></div>
+
+  <h2>Audio & handling</h2>
+  <div class="panelbox">
+    <div id="audio"><span class="sub">Audio listening is off.</span></div>
+    <p class="sub">The detector only measures how loud the room is — no audio is recorded or stored. A loud noise plus Spike appearing or disappearing is logged as a possible handling, never a certainty: sound alone cannot prove what made the noise.</p>
+  </div>
+
+  <h2>Snapshots</h2>
+  <div class="snaps" id="snaps"><span class="sub">None yet.</span></div>
+
+  <h2>System</h2>
+  <div class="tiles" id="system"></div>
+  <div class="reportrow"><button id="copyreport" type="button" class="savebtn outline">Copy full report</button><span class="sub" id="reportmsg"></span></div>
+
+  <h2>Diagnostics</h2>
+  <div class="panelbox">
+    <div id="diagnostics"><span class="sub">Not run yet.</span></div>
+    <div class="reportrow"><button id="rundiag" type="button" class="savebtn">Run all checks</button><button id="testconn" type="button" class="savebtn">Test camera connection</button><span class="sub" id="diagmsg"></span></div>
+    <div class="reportrow"><a id="diagreport" class="savebtn outline" href="api/diagnostics-report" download="animal-detector-diagnostics.txt">Download diagnostics report</a><span class="sub">Plain-words checks: camera, frames, model, detection, MQTT, storage.</span></div>
+  </div>
+
+  </section>
+
+  <section class="tabpane" id="tab-presence" role="tabpanel" aria-labelledby="tabbtn-presence" hidden>
+  <h2 id="sec-presence">Presence</h2>
+  <div class="cards" id="cards"></div>
+
+  <h2>Today at a glance</h2>
+  <div class="tiles" id="today"><span class="sub">…</span></div>
+
+  <h2>Events</h2>
+  <div class="panelbox" id="events"><span class="sub">No presence changes yet.</span></div>
+
+  <h2>Behaviour history</h2>
+  <div class="panelbox">
+    <div id="behaviour"><span class="sub">…</span></div>
+  </div>
+
+  <h2>Feeding</h2>
+  <div class="panelbox">
+    <div id="feeding"><span class="sub">…</span></div>
+    <div class="reportrow"><input id="feednote" type="text" placeholder="Fed Spike — e.g. 5 crickets" style="flex:1"><button id="logfeed" type="button" class="savebtn">Log feeding</button><span class="sub" id="feedmsg"></span></div>
+  </div>
+  </section>
+
+  <section class="tabpane" id="tab-teach" role="tabpanel" aria-labelledby="tabbtn-teach" hidden>
+  <h2 id="sec-teach">Teach the AI</h2>
+  <div class="panelbox">
+    <div id="teachlive"></div>
+    <div class="askspot" id="askspot"></div>
+    <div id="teachlist"></div>
+    <div id="lessons"></div>
+    <div id="teach"><span class="sub">…</span></div>
+  </div>
+
+  <h2>Snapshots</h2>
+  <div class="snaps" id="teachsnaps"><span class="sub">None yet.</span></div>
+  <p class="sub">The same motion snapshots as the Live tab — tap Teach on any picture to teach on it right here, without going back to Live.</p>
+
+  <h2>Learning progress</h2>
+  <div class="panelbox">
+    <div id="learning"><span class="sub">…</span></div>
+    <div class="reportrow"><a id="learningreport" class="savebtn outline" href="api/learning-report" download="animal-detector-learning-report.txt">Download learning report</a><span class="sub">Hand this to Muse — it is the AI's feedback on what it is getting wrong and what it still needs to learn.</span></div>
+  </div>
+
+  <h2 id="sec-learn">Sign in to Kaggle</h2>
+  <div class="panelbox" id="learn">
+    <p class="sub">This is how the detector learns on its own. Kaggle has no
+    sign-in popup for this — your Kaggle username and API key below
+    <em>are</em> the Kaggle login. You already logged in to Home
+    Assistant to see this page; that is a different login.</p>
+    <p class="sub"><strong>Where to get the key:</strong> create a free
+    account at kaggle.com, then Kaggle → Settings → API →
+    Create New Token. Paste the username and key here once — you
+    do not need to place the downloaded file anywhere for this app.</p>
+    <p class="sub"><strong>Warning:</strong> a Kaggle API key is
+    account-wide. Kaggle offers no read-only or narrowly scoped key
+    for this, so anyone with Home Assistant admin access to this box
+    could in principle use the key stored here. Your home photos are
+    only ever sent to your own private Kaggle dataset, never a public
+    one. You can revoke the key at any time on Kaggle
+    (Settings → API). Learning stays opt-in and off until you turn
+    it on separately — signing in alone starts no training.</p>
+    <form id="learn-signin-form">
+      <div class="field"><label for="learn-username">Kaggle username</label>
+      <input type="text" id="learn-username" name="learn_kaggle_username" autocomplete="off"></div>
+      <div class="field"><label for="learn-kaggle-key">Kaggle API key</label>
+      <input type="password" id="learn-kaggle-key" name="learn_kaggle_api_key" autocomplete="new-password" placeholder="Leave blank to keep the saved key">
+      <div class="hint">The key is never shown back, never logged, and never included in diagnostics, reports, or exports. Leave it blank on a save to keep the saved key.</div></div>
+      <div class="reportrow">
+        <button type="submit" class="savebtn">Sign in to Kaggle</button>
+        <button type="button" id="learn-test" class="savebtn">Test login</button>
+        <button type="button" id="learn-logout" class="savebtn outline">Log out (wipes key)</button>
+      </div>
+    </form>
+    <p id="learn-login-status"><span class="sub">Not signed in to Kaggle.</span></p>
+    <p class="sub" id="learn-status-text">Learning is off.</p>
+    <p class="sub">Test login checks the username and key you typed — it trains nothing and uploads nothing, and it saves nothing. Sign in saves them, then the app restarts to apply it, like a Settings save.</p>
+    <div class="reportrow">
+      <button type="button" id="learn-prepare" class="savebtn">Prepare package</button>
+      <button type="button" id="learn-start" class="savebtn">Start retrain</button>
+      <button type="button" id="learn-approve" class="savebtn">Approve new model</button>
+      <button type="button" id="learn-reject" class="savebtn outline">Reject candidate</button>
+      <button type="button" id="learn-rollback" class="savebtn outline">Roll back model</button>
+    </div>
+    <p class="sub">Prepare package stages a local training package from the lessons you have taught — it uploads nothing. Approve installs a trained candidate (it refuses until training from the panel exists). Roll back restores the previous model.</p>
+    <p class="sub" id="learnmsg"></p>
+  </div>
+  </section>
+
+  <section class="tabpane" id="tab-zones" role="tabpanel" aria-labelledby="tabbtn-zones" hidden>
+  <h2 id="sec-zones">Zones</h2>
+  <div class="panelbox">
+    <div id="zones"><span class="sub">…</span></div>
+    <div id="zonesmsg"></div>
+  </div>
+  </section>
+
+
+  <p class="foot">This page shows what the detector sees. Its controls
+    do two things only: edit this app's own settings (saved through
+    Home Assistant and applied when the app restarts; the Zones
+    section edits the same zone settings by drawing them), and save
+    your answers in the Teach the AI spot — with the picture, as
+    lessons for the next training. Answers never change the running
+    detector. Detection only toward your home — it never controls
+    lights, heating, or anything else. Password-type settings are
+    never displayed, only whether they are set; leave one blank to
+    keep it.</p>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+// Tabs (v1.12.2): the top bar is a real tab bar — one section
+// visible at a time, right under the bar. The header (with the
+// camera status pill #camstate) sits above the bar and is never
+// hidden, so the pill stays visible on every tab. The 3-second
+// tick only re-renders the sections' contents (render()); it
+// never calls showTab, so the selected tab survives every
+// refresh. The choice also survives a page reload via
+// sessionStorage (guarded: a browser without it must not
+// break the page). An unknown tab name falls back to Live.
+// Settings is NOT on the front page at all (owner's ruling):
+// the served page has no settings section — the Settings view
+// is built on demand by ensureSettingsPane() the first time
+// the Settings tab is tapped, and renderSettings() does
+// nothing until that pane exists. Once built it stays in the
+// DOM, hidden like any other tab when it is not active —
+// never a section to scroll to on the front page.
+// --- tabs begin ---
+const TABS = ["live", "presence", "teach", "zones", "settings"];
+let activeTab = "live";
+try {
+  const savedTab = sessionStorage.getItem("ad-tab");
+  if (TABS.indexOf(savedTab) !== -1) activeTab = savedTab;
+} catch (e) { /* sessionStorage unavailable: fall back to Live */ }
+function ensureSettingsPane(){
+  // Build the Settings view with DOM calls (not innerHTML),
+  // so its parts are real elements renderSettings() can fill.
+  if ($("tab-settings")) return;
+  const wrap = document.querySelector(".wrap");
+  const pane = document.createElement("section");
+  pane.className = "tabpane";
+  pane.id = "tab-settings";
+  pane.setAttribute("role", "tabpanel");
+  pane.setAttribute("aria-labelledby", "tabbtn-settings");
+  const heading = document.createElement("h2");
+  heading.id = "sec-settings";
+  heading.textContent = "Settings";
+  const box = document.createElement("div");
+  box.className = "panelbox";
+  const host = document.createElement("div");
+  host.id = "settings";
+  const sub = document.createElement("span");
+  sub.className = "sub";
+  sub.textContent = "…";
+  host.appendChild(sub);
+  const msg = document.createElement("div");
+  msg.id = "savemsg";
+  box.appendChild(host);
+  box.appendChild(msg);
+  pane.appendChild(heading);
+  pane.appendChild(box);
+  const foot = document.querySelector(".foot");
+  if (wrap && foot) wrap.insertBefore(pane, foot);
+  else if (wrap) wrap.appendChild(pane);
+  else document.body.appendChild(pane);
+}
+function showTab(name){
+  if (TABS.indexOf(name) === -1) name = "live";
+  if (name === "settings") ensureSettingsPane();
+  activeTab = name;
+  try { sessionStorage.setItem("ad-tab", name); } catch (e) {}
+  for (const t of TABS){
+    const pane = $("tab-" + t);
+    if (pane) pane.hidden = (t !== name);
+    const btn = document.querySelector('[data-tab="' + t + '"]');
+    if (btn){
+      btn.classList.toggle("active", t === name);
+      btn.setAttribute("aria-selected", t === name ? "true" : "false");
+    }
+  }
+  window.scrollTo(0, 0);
+  // Opening Settings pulls a fresh status tick now, so the
+  // view fills in at once instead of showing "…" until the
+  // next 3-second tick.
+  if (name === "settings") tick();
+}
+showTab(activeTab);
+// --- tabs end ---
+// The form token is MUTABLE (v1.5.5 hotfix): every app
+// restart mints a new one — and every settings save restarts
+// the app — so the page refreshes this from each status tick
+// and every post (settings, teach, zones, answer, download)
+// uses the latest value, never the one baked into the HTML
+// when the page was first served.
+let FORM_TOKEN = "__PANEL_TOKEN__";
+let lastSnaps = "", lastFrameAt = "", formBuilt = false;
+let teachBuilt = false, askKey = "";
+function esc(s){ const d = document.createElement("div");
+  d.textContent = String(s); return d.innerHTML; }
+function fmtTime(iso){ return iso ? new Date(iso).toLocaleString() : "—"; }
+function ageText(iso){
+  if (!iso) return "";
+  const sec = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  return sec < 5 ? "just now" : sec < 60 ? sec + "s ago" : Math.round(sec / 60) + "m ago";
+}
+function snapCaption(name){
+  const m = name.match(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_(.+)\.jpg$/i);
+  if (!m) return name;
+  const when = new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5], +m[6]);
+  return when.toLocaleString() + " — " + m[7].replace(/_/g, " ");
+}
+// Live-stream retry (v1.12.2): a failed <img> load never
+// retries on its own. The hero img is created once, the
+// first time the stream is live — so one failed load (a
+// 503 from /live.mjpg because the request hit the
+// connecting window before the first frame, or any
+// transient drop) left the hero broken forever while
+// frames flowed: the owner's Live tab showed no picture
+// at 14:46 although the worker had frames since 14:32.
+// The error handler records the failure; the hero then
+// shows the newest still frame instead of the broken
+// picture, and after LIVE_RETRY_MS the stream is tried
+// again (the flag clears, the live branch re-creates the
+// img). Same pattern on the Teach live card below.
+const LIVE_RETRY_MS = 5000;
+let liveImgFailed = false;
+let liveImgFailedAt = 0;
+// Hero still broken on 1.12.5 (v1.12.7): the fallback above
+// had two holes. (1) The still's src was only assigned when
+// frame_at had changed since the last fallback — so the
+// SECOND live failure inside one scan cycle (10s) created
+// an <img> with no src at all: the browser's broken-image
+// icon, while frames flowed. The owner saw exactly that on
+// 1.12.5 (Camera OK, last frame 7s old, hero broken). (2) A
+// failed live load only fell back on the NEXT 3s tick, so
+// the broken picture sat there for up to 3s on every failure,
+// and a still whose own frame.jpg load failed had no recovery
+// at all. The fixes, all tick-driven like the live retry (no
+// timers): a frame img always gets a src when it is created
+// or has none; a live failure falls back at once using the
+// last status this function saw; a failed still is re-fetched
+// with a fresh cache-buster on the next tick. The v1.12.5
+// keep-through-gap rule is untouched: a live img that has
+// not itself failed still stays through a transient gap.
+let lastHeroStatus = null;
+let frameImgFailed = false;
+// Clean stream end (v1.12.9): a chunked stream ends with the
+// terminating 0-chunk, and a browser fires `load` (not
+// `error`) when a response completes cleanly — v1.12.5's
+// "the img fires onerror when the stream ends" was only ever
+// server-verified (raw socket sees EOF), never
+// browser-verified. So a clean end must land the hero on the
+// newest still too, never frozen on its last frame. The
+// `load` handler below does that when the status already says
+// the source is not live; the dead-duration retirement below
+// is the backstop for a silent end (no event fired, or fired
+// while the status still said live). LIVE_DEAD_MS is 90s:
+// past any single reconnect gap (backoff cap 60s), so a
+// transient gap can never trigger it — only a source that
+// stays dead. A fresh live img resets the end flag.
+// v1.12.12: the gap in that design was a clean end WHILE the
+// status still says live: the end flag was recorded but no
+// branch ever acted on it, so a completed response's frozen
+// img stayed up until the source happened to stay dead for
+// 90s — and a flapping source (live true/false inside 90s,
+// exactly what a reconnect cycle produces) kept it forever.
+// An ended img now retires to stills and the next live tick
+// re-creates the stream. Two guards keep this from spinning:
+// (1) only an end that arrives at least 2s after creation
+// counts — a `load` firing on the first part (if a browser
+// does that) cannot retire a healthy stream; (2) three ended
+// retires inside 60s park the hero on stills for 60s before
+// the next live attempt, so a proxy that ends every stream
+// cannot flap live/stills every few seconds.
+// v1.12.13: that retirement is exactly the flicker the owner
+// rejects — live and snaps are separate views, and a live
+// stream that ended after delivering frames must never
+// become the snaps view. So an ended live img now warms a
+// replacement in the background and swaps to it the moment
+// it decodes; the old img stays visible meanwhile, so the
+// view never blanks and never leaves live mode. Retires and
+// the 60s park now apply only to empty deaths (a stream
+// that ends before showing anything, or a replacement that
+// never delivers) and to a source that stays dead past
+// LIVE_DEAD_MS — the cases where there is genuinely no
+// live video to show.
+const LIVE_DEAD_MS = 90000;
+const LIVE_ENDED_MIN_AGE_MS = 2000;
+const LIVE_ENDED_MAX_RETIRES = 3;
+const LIVE_ENDED_WINDOW_MS = 60000;
+const LIVE_ENDED_BACKOFF_MS = 60000;
+// v1.12.13: live and snaps are separate views, and an ended
+// live stream must never turn into the snaps view. When a
+// stream ends after delivering frames, the hero warms up a
+// replacement stream in the background (hidden, appended to
+// the hero so it loads normally) and swaps to it the moment
+// its first frame decodes (naturalWidth > 0). Until then the
+// old img stays visible with its last frame — no blank, no
+// pill change, no stills interlude. A replacement that never
+// delivers within LIVE_PENDING_TIMEOUT_MS, or that errors,
+// counts as an empty death for the backoff above: after
+// three empty deaths in 60s the hero parks on stills for
+// 60s, the last resort for a proxy that ends every stream
+// before it shows anything. An ended stream that delivered
+// frames never retires and never parks — it just gets its
+// replacement, so the view stays a live view.
+const LIVE_PENDING_TIMEOUT_MS = 9000;
+let liveImgPending = null;
+let liveImgPendingSince = 0;
+function dropLivePending(){
+  if (liveImgPending) liveImgPending.remove();
+  liveImgPending = null; liveImgPendingSince = 0;
+}
+let liveImgEnded = false;
+let liveImgCreatedAt = 0;
+let liveImgEndedAt = 0;
+let liveEndedRetires = [];
+let liveEndedBackoffUntil = 0;
+let liveFalseSince = 0;
+function liveEndedActionable(){
+  return liveImgEnded && liveImgCreatedAt > 0 && liveImgEndedAt > 0 &&
+    (liveImgEndedAt - liveImgCreatedAt >= LIVE_ENDED_MIN_AGE_MS);
+}
+function noteLiveEndedRetire(){
+  const now = Date.now();
+  liveEndedRetires = liveEndedRetires.filter(
+    t => now - t < LIVE_ENDED_WINDOW_MS);
+  liveEndedRetires.push(now);
+  if (liveEndedRetires.length >= LIVE_ENDED_MAX_RETIRES)
+    liveEndedBackoffUntil = now + LIVE_ENDED_BACKOFF_MS;
+}
+function armLiveImg(el){
+  el.onerror = function(){
+    // Fall back at once (v1.12.7): waiting for the next
+    // tick would leave the broken picture up for up to
+    // 3s on every live failure. lastHeroStatus is the
+    // status the live img was created from (or a newer
+    // tick's), so the fallback below runs with real
+    // frame state, never a guess.
+    liveImgFailed = true; liveImgFailedAt = Date.now();
+    dropLivePending();
+    if (lastHeroStatus) setHero(lastHeroStatus);
+  };
+  el.onload = function(){
+    // The stream ended cleanly (chunked 0-chunk): the
+    // response is complete, so this img will never show
+    // another frame — it is frozen from here on. If the
+    // status already says the source is not live, fall
+    // back to the newest still at once, exactly like a
+    // failed load. If the status still says live, record
+    // the end with its time: the next tick warms a
+    // replacement (v1.12.13) unless the end arrived too
+    // early to trust, and a fresh stream resets the flag.
+    liveImgEnded = true;
+    liveImgEndedAt = Date.now();
+    if (lastHeroStatus && !lastHeroStatus.live){
+      liveImgFailed = true; liveImgFailedAt = Date.now();
+      dropLivePending();
+      if (lastHeroStatus) setHero(lastHeroStatus);
+    }
+  };
+}
+function setHero(s){
+  lastHeroStatus = s;
+  if (s.live) liveFalseSince = 0;
+  else {
+    if (!liveFalseSince) liveFalseSince = Date.now();
+    dropLivePending();
+  }
+  const hero = $("hero");
+  $("chipcam").textContent = s.camera_entity;
+  let img = hero.querySelector("img");
+  if (liveImgFailed && Date.now() - liveImgFailedAt > LIVE_RETRY_MS)
+    liveImgFailed = false;
+  if (s.live && !liveImgFailed &&
+      Date.now() >= liveEndedBackoffUntil){
+    $("chipmode").textContent = s.live_source === "rtsp"
+      ? "● LIVE · RTSP stream"
+      : s.live_source === "ha"
+      ? "● LIVE · Home Assistant camera" : "● LIVE";
+    if (liveImgPending){
+      if (liveImgPending.naturalWidth > 0){
+        const next = liveImgPending;
+        liveImgPending = null; liveImgPendingSince = 0;
+        hero.querySelectorAll("img").forEach(i => i.remove());
+        next.style.visibility = ""; next.style.position = "";
+        hero.prepend(next);
+        armLiveImg(next);
+        liveImgEnded = false;
+        liveImgCreatedAt = Date.now();
+        liveImgEndedAt = 0;
+        img = next;
+      } else if (Date.now() - liveImgPendingSince > LIVE_PENDING_TIMEOUT_MS){
+        dropLivePending(); noteLiveEndedRetire();
+      }
+      const nf = $("noframe"); if (nf) nf.style.display = "none";
+      return;
+    }
+    if (liveEndedActionable()){
+      // v1.12.13: the old stream ended after delivering
+      // frames. Warm a replacement WITHOUT leaving live
+      // mode: the old img stays visible (frozen last
+      // frame) until the replacement decodes, so the view
+      // never blanks and never becomes the snaps view.
+      const pend = document.createElement("img");
+      pend.dataset.kind = "live"; pend.alt = "Live camera view";
+      pend.style.visibility = "hidden"; pend.style.position = "absolute";
+      pend.onerror = function(){
+        if (liveImgPending !== pend) return;
+        dropLivePending(); noteLiveEndedRetire();
+        if (lastHeroStatus) setHero(lastHeroStatus);
+      };
+      pend.onload = function(){
+        if (liveImgPending !== pend) return;
+        if (pend.naturalWidth > 0){
+          const since = liveImgPendingSince;
+          liveImgPending = null; liveImgPendingSince = 0;
+          hero.querySelectorAll("img").forEach(i => i.remove());
+          pend.style.visibility = ""; pend.style.position = "";
+          hero.prepend(pend);
+          armLiveImg(pend);
+          liveImgEnded = true; liveImgCreatedAt = since;
+          liveImgEndedAt = Date.now();
+        } else {
+          dropLivePending(); noteLiveEndedRetire();
+          if (lastHeroStatus) setHero(lastHeroStatus);
+        }
+      };
+      liveImgPending = pend; liveImgPendingSince = Date.now();
+      hero.appendChild(pend);
+      pend.src = "live.mjpg";
+      const nf = $("noframe"); if (nf) nf.style.display = "none";
+      return;
+    }
+    if (!img || img.dataset.kind !== "live"){
+      hero.querySelectorAll("img").forEach(i => i.remove());
+      img = document.createElement("img");
+      img.dataset.kind = "live"; img.alt = "Live camera view";
+      armLiveImg(img);
+      liveImgEnded = false;
+      liveImgCreatedAt = Date.now();
+      liveImgEndedAt = 0;
+      img.src = "live.mjpg"; hero.prepend(img);
+      const nf = $("noframe"); if (nf) nf.style.display = "none";
+    }
+    return;
+  }
+  dropLivePending();
+  $("chipmode").textContent = s.live_mode === "snapshots"
+    ? "Snapshots" : "Latest frame";
+  // v1.12.5: a transient gap (RTSP reconnect, stall) makes
+  // live false for a tick or two — that must NOT tear the
+  // live stream down. A live img that has not itself failed
+  // stays: the server keeps it fed through gaps (re-sending
+  // the last frame) and ends the stream only when the source
+  // truly fails, which fires onerror and lands below with
+  // the img removed. Only a failed img falls back to stills.
+  // The chip above already says the feed is stale while it
+  // lasts, so keeping the picture is honest, not a fake feed.
+  // v1.12.9: unless the stream has ended and the source has
+  // stayed dead past LIVE_DEAD_MS — then the img is a frozen
+  // frame from a completed response, and it retires to the
+  // newest still below. A gap shorter than that keeps the img
+  // (the stream may still resume).
+  // v1.12.12: an ended img never counts as "kept through a
+  // gap" — a completed response cannot resume, so keeping it
+  // is exactly the stuck-black failure. It retires below
+  // (counted for the backoff), and the next live tick
+  // re-creates the stream.
+  const liveDeadMs = liveFalseSince ? Date.now() - liveFalseSince : 0;
+  if (img && img.dataset.kind === "live" && !liveImgFailed &&
+      !liveEndedActionable() && liveDeadMs <= LIVE_DEAD_MS) return;
+  if (img && img.dataset.kind === "live"){
+    if (liveEndedActionable()) noteLiveEndedRetire();
+    img.remove(); img = null;
+  }
+  if (!s.has_frame){
+    // No frame at all: say so in plain words. The "Waiting
+    // for the first frame…" box is in the served page; make
+    // sure it is visible here — a previous live img hid it,
+    // and a blank hero with no message looks broken.
+    const nf = $("noframe"); if (nf) nf.style.display = "";
+    return;
+  }
+  const nf = $("noframe"); if (nf) nf.style.display = "none";
+  if (!img){
+    img = document.createElement("img");
+    img.dataset.kind = "frame"; img.alt = "Latest frame the detector saw";
+    // The still itself can fail to load (a transient drop of
+    // frame.jpg): mark it so the next tick re-fetches it with
+    // a fresh cache-buster, instead of leaving a broken icon.
+    img.onerror = function(){ frameImgFailed = true; };
+    hero.prepend(img);
+  }
+  // A frame img never sits without a src (v1.12.7): assign
+  // one when it has none (just created, or the second
+  // fallback inside one scan cycle), when a newer frame
+  // arrived, or when the still's own load failed. The
+  // frame_at guard still stops the still being re-fetched on
+  // every tick when nothing changed.
+  if (!img.src || s.frame_at !== lastFrameAt || frameImgFailed){
+    lastFrameAt = s.frame_at; frameImgFailed = false;
+    img.src = "frame.jpg?t=" + Date.now();
+  }
+}
+// Show the detection (v1.7.1): one shared painter for the
+// hero picture and the Teach live card. DETECTED — every
+// threshold-passing detection in s.detections, a solid box
+// with a "label · N%" chip. UNSURE — only when nothing
+// passed, the best unsure-band candidate (s.live_candidate
+// with its server-computed uncertain flag) as a dashed
+// amber box with a "maybe · N%" chip, so the owner can
+// watch it nearly catch the tail. NOTHING — no box, clean
+// picture. Frame honesty: on a stills surface (stream
+// false) a box is drawn only on the frame it was computed
+// from (detection_frame_at must match frame_at when both
+// are known; PanelState also clears the data when a newer
+// frame arrives without it). On a stream surface the
+// moving picture is always newer than the last scan, so a
+// drawn overlay carries the "from the <time> check"
+// caption — the app scans stills, never continuous tracking.
+function paintDetections(overlay, caption, s, stream){
+  if (!overlay) return;
+  overlay.innerHTML = "";
+  if (caption){ caption.hidden = true; caption.textContent = ""; }
+  const dets = Array.isArray(s.detections) ? s.detections : [];
+  let drawn = [];
+  if (dets.length){
+    drawn = dets.map(d => ({det: d, unsure: false}));
+  } else {
+    const cand = s.live_candidate;
+    if (cand && cand.box && cand.uncertain)
+      drawn = [{det: cand, unsure: true}];
+  }
+  if (!stream && s.detection_frame_at && s.frame_at &&
+      s.detection_frame_at !== s.frame_at) drawn = [];
+  for (const item of drawn){
+    const d = item.det, b = d.box;
+    if (!b) continue;
+    const box = document.createElement("div");
+    box.className = item.unsure ? "detbox unsure" : "detbox";
+    box.style.left = (b[0] * 100) + "%";
+    box.style.top = (b[1] * 100) + "%";
+    box.style.width = Math.max(0, (b[2] - b[0]) * 100) + "%";
+    box.style.height = Math.max(0, (b[3] - b[1]) * 100) + "%";
+    const chip = document.createElement("span");
+    chip.className = "detlabel";
+    chip.textContent = item.unsure
+      ? "maybe · " + Math.round(d.confidence * 100) + "%"
+      : String(d.label || "candidate").replace(/_/g, " ") +
+        " · " + Math.round(d.confidence * 100) + "%";
+    box.appendChild(chip);
+    overlay.appendChild(box);
+  }
+  if (stream && drawn.length && caption){
+    const at = s.detection_frame_at || s.frame_at;
+    caption.hidden = false;
+    caption.textContent = at
+      ? "from the " + new Date(at).toLocaleTimeString() + " check"
+      : "from the last check";
+  }
+}
+function renderHeroDetections(s){
+  paintDetections($("herooverlay"), $("herocaption"), s, !!s.live);
+}
+// Hero chips (v1.9.6, Figma): built ONLY from the live
+// status — the top detection's label and confidence, and
+// the animal's current zone from today's activity. No
+// detection, no chips; nothing here is ever an example.
+function renderHeroChips(s){
+  const box = $("herochips");
+  if (!box) return;
+  const dets = Array.isArray(s.detections) ? s.detections : [];
+  const top = dets.length ? dets[0]
+    : (s.live_candidate && s.live_candidate.uncertain
+      ? s.live_candidate : null);
+  if (!top || top.confidence === null || top.confidence === undefined){
+    box.innerHTML = ""; return;
+  }
+  const label = String(top.label || top.name || "candidate")
+    .replace(/_/g, " ");
+  const chips = [esc(label),
+    Math.round(top.confidence * 100) + "% confidence"];
+  const act = Array.isArray(s.activity_today) && s.activity_today.length
+    ? s.activity_today[0] : null;
+  const zone = act && act.current_zone;
+  if (zone && zone !== "unknown")
+    chips.splice(1, 0, esc(String(zone).replace(/_/g, " ")) + " zone");
+  box.innerHTML = chips.map(c =>
+    '<span class="hchip">' + c + '</span>').join("");
+}
+function fmtDur(mins){
+  if (mins === null || mins === undefined || isNaN(mins)) return "—";
+  const m = Math.round(mins);
+  if (m < 60) return m + " min";
+  return Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0") + " min";
+}
+// Today at a glance (v1.9.6, Figma): Basking / Hide /
+// Active / Resting from status().activity_today — the
+// same ActivityTracker snapshots the full report uses.
+// Tracking off or no data yet: an honest line, never
+// Figma's example numbers.
+function renderToday(s){
+  const box = $("today");
+  if (!box) return;
+  const act = Array.isArray(s.activity_today) && s.activity_today.length
+    ? s.activity_today[0] : null;
+  if (!act){
+    const off = s.settings && s.settings.activity_enabled === false;
+    box.innerHTML = '<span class="sub">' +
+      (off ? "Activity tracking is off."
+           : "No activity data yet today.") + '</span>';
+    return;
+  }
+  const tiles = [
+    ["Basking", fmtDur(act.basking_minutes), ""],
+    ["Hide", fmtDur(act.hide_minutes), ""],
+    ["Active", fmtDur(act.active_minutes), ""],
+    ["Resting", fmtDur(act.rest_minutes), ""],
+  ];
+  box.innerHTML = tiles.map(t =>
+    '<div class="tile"><div class="k">' + esc(t[0]) + '</div>' +
+    '<div class="v ' + t[2] + '">' + esc(t[1]) + '</div></div>').join("");
+}
+// Audio & handling (v1.11.0): the RTSP stream's audio track,
+// measured for loudness and discarded — no audio is recorded
+// or stored. status()["audio"] carries the state; the last
+// handling event (if any) is shown with its time.
+function renderAudio(s){
+  const box = $("audio");
+  if (!box) return;
+  const a = s.audio || {};
+  if (!a.enabled){
+    box.innerHTML = '<span class="sub">Audio listening is off — turn it on in Settings (Camera &amp; scanning) to hear handling noises.</span>';
+    return;
+  }
+  const st = a.status || "no_audio";
+  let html;
+  if (st === "listening"){
+    html = "Listening — measuring how loud the room is.";
+  } else if (st === "no_audio"){
+    html = "The stream has no audio track, so handling noises cannot be heard.";
+  } else if (st === "error"){
+    html = "Audio is not working: " + esc(a.error || "unknown error");
+  } else {
+    html = "Audio: " + esc(st);
+  }
+  if (a.last_rms !== null && a.last_rms !== undefined)
+    html += ' <div class="meta">Last noise level: RMS ' +
+      Number(a.last_rms).toFixed(2) + '</div>';
+  if (a.last_spike_at)
+    html += ' <div class="meta">Last loud noise: ' +
+      fmtTime(a.last_spike_at) + '</div>';
+  const h = a.last_handling;
+  if (h){
+    const dir = h.direction === "taken_out" ? "taken out of the cage"
+      : h.direction === "put_in" ? "put back in the cage" : "handled";
+    html += ' <div class="meta">Last possible handling: Spike ' +
+      esc(dir) + ' — ' + fmtTime(h.at) + '</div>';
+  }
+  box.innerHTML = html;
+}
+function render(s){
+  // Pick up the current form token first (v1.5.5): if the app
+  // restarted since this page loaded, this is a new boot's
+  // token and every button below depends on it.
+  if (s.form_token) FORM_TOKEN = s.form_token;
+  const ub = $("updatebanner");
+  if (s.update && s.update.latest){
+    ub.style.display = "flex";
+    ub.innerHTML = '<span>Update available: ' + esc(s.update.latest) +
+      ' (you have ' + esc(s.update.current) + ')</span>' +
+      (s.update.slug
+        ? '<a href="/hassio/addon/' + encodeURIComponent(s.update.slug) +
+          '/info">Install in Home Assistant</a>'
+        : '');
+  } else { ub.style.display = "none"; }
+  // Status pill (v1.12.2): the pill must show the CURRENT frame
+  // state, not the last detection cycle's verdict. The worker
+  // only runs a cycle every scan_interval (up to 60s apart in
+  // backoff), so camera_ok can still say "failed" long after
+  // the stream recovered — while the live view already shows
+  // frames (the owner's 14:32 log: pill "unreachable" while
+  // frames started flowing seconds later). The live source's
+  // ok() is evaluated fresh on every status call (the reader
+  // thread's own 10s fresh window), so s.live is the live
+  // signal: frames flowing right now. A fresh still frame
+  // (snapshots, or a recent cycle) counts too — fresh means
+  // within the worker's longest gap between cycles (60s
+  // backoff cap) or three scan intervals, whichever is
+  // longer, so a slow-but-healthy scan rhythm never reads as
+  // down. Only when there is no live stream and no fresh
+  // frame does the pill say unreachable. A frozen picture
+  // stays "Frozen frame": the camera is reachable, the
+  // image is not moving.
+  const scanMs = (s.settings && s.settings.scan_interval
+    ? Number(s.settings.scan_interval) : 10) * 1000;
+  const freshStillMs = Math.max(60000, 3 * scanMs);
+  const frameAgeMs = s.frame_at
+    ? Date.now() - new Date(s.frame_at).getTime() : Infinity;
+  const frameFresh = s.has_frame && isFinite(frameAgeMs) &&
+    frameAgeMs <= freshStillMs;
+  const cam = $("camstate");
+  if (s.stale && s.has_frame){ cam.innerHTML = '<span class="dot"></span>Frozen frame'; cam.className = "badge warn"; }
+  else if (s.live || frameFresh){ cam.innerHTML = '<span class="dot"></span>Camera OK'; cam.className = "badge"; }
+  else if (s.camera_ok === null){ cam.innerHTML = '<span class="dot"></span>Waiting'; cam.className = "badge"; }
+  else if (!s.camera_ok){ cam.innerHTML = '<span class="dot"></span>Camera unreachable'; cam.className = "badge bad"; }
+  else { cam.innerHTML = '<span class="dot"></span>Camera OK'; cam.className = "badge"; }
+  // Tooltip: the live state in plain words — source, last
+  // frame time, and the error when there is one. The pill
+  // itself stays one short phrase. The source label is
+  // host-only / entity id by construction, never a URL.
+  const _last = s.frame_at
+    ? new Date(s.frame_at).toLocaleTimeString() : "";
+  cam.title = [
+    s.source_label || (s.source_mode === "home_assistant_camera"
+      ? "Home Assistant camera" : "RTSP stream"),
+    _last ? "last frame " + _last : "no frame yet",
+    s.camera_error || ""
+  ].filter(Boolean).join(" · ");
+  // Version pill (v1.9.6, Figma header): the running
+  // add-on's version from the update check, when the
+  // check has actually reported one — never guessed.
+  const vp = $("versionpill");
+  if (vp){
+    const cur = s.update && s.update.current;
+    if (cur){ vp.hidden = false; vp.textContent = "v" + cur; }
+    else vp.hidden = true;
+  }
+  $("modetext").textContent = (s.mode === "model" ? "AI model" : "Motion only") +
+    " · " + s.camera_entity;
+  $("frameat").textContent = s.live
+    ? (s.live_source === "rtsp" ? "Live through RTSP stream"
+       : s.live_source === "ha" ? "Live through Home Assistant camera"
+       : "")
+    : s.live_mode === "snapshots"
+      ? "Snapshots — the camera's stream didn't answer, showing " +
+        "the newest pictures instead"
+      : (s.frame_at ? "Frame " + ageText(s.frame_at) + " · " + new Date(s.frame_at).toLocaleTimeString() : "");
+  // Camera (v1.11.0 RTSP, v1.12.0 choice): the status row
+  // that says what detection is actually using — the
+  // worker's source label (RTSP host only, never the full
+  // URL; HA entity id) — so the owner can see the source's
+  // state without digging out the full report. The live view
+  // above is the same source's picture (its source is the
+  // "Live through …" line).
+  const fs = $("camerasource");
+  if (fs){
+    // Plain words end to end (v1.9.10): the worker sends
+    // "Connected — receiving frames" etc., not machine
+    // values — match both, so the dot always agrees with
+    // the words beside it. Connected = green, connecting =
+    // amber (unsure), every failure = red.
+    const _cs = String(s.camera_status ||
+      "Connecting to RTSP stream");
+    const _label = s.source_label ||
+      (s.source_mode === "home_assistant_camera"
+        ? "Home Assistant camera"
+        : "RTSP stream");
+    let t = "Camera: " + _label + " — " + _cs;
+    if (s.frame_source && s.frame_source !== "none"){
+      t += " · frame from " + _label + " (" + s.frame_source + ")";
+    }
+    if (s.camera_last_frame_at){
+      t += " · last frame " +
+        new Date(s.camera_last_frame_at).toLocaleTimeString();
+    }
+    if (s.frame_failures){
+      t += " · " + s.frame_failures + " failed frame" +
+        (s.frame_failures === 1 ? "" : "s") + " in a row";
+    }
+    fs.textContent = t;
+    const cd = $("cameradot");
+    if (cd){
+      cd.className = "dot " + ((_cs === "connected" ||
+        _cs === "Connected — receiving frames") ? "ok" :
+        (_cs === "connecting" ||
+         _cs === "Connecting to RTSP stream" ||
+         _cs === "Connecting to Home Assistant camera" ||
+         _cs.indexOf("No camera chosen yet") === 0) ? "warn" : "bad");
+    }
+  }
+  setHero(s);
+  renderHeroDetections(s);
+  renderHeroChips(s);
+  renderToday(s);
+  renderAudio(s);
+  $("cards").innerHTML = s.classes.map(c =>
+    '<div class="card"><div class="name">' + esc(c.name.replace(/_/g, " ")) + '</div>' +
+    '<div class="verdict ' + (c.present ? "present" : "absent") + '">' +
+    (c.present === null ? "—" : c.present ? "Present" : "Not seen") + '</div>' +
+    (c.confidence === null || c.confidence === undefined ? "" :
+      '<div class="bar"><i style="width:' + Math.round(c.confidence * 100) + '%"></i></div>' +
+      '<div class="meta">Confidence ' + Math.round(c.confidence * 100) + '%</div>') +
+    '<div class="meta">Last seen ' + fmtTime(c.last_seen) + '</div></div>').join("") ||
+    '<div class="sub">Waiting for the first scan…</div>';
+  $("events").innerHTML = s.events.length ? s.events.map(e =>
+    '<div class="event">' +
+    (e.snapshot ? '<img src="snapshots/' + encodeURIComponent(e.snapshot) + '" alt="">' : "") +
+    '<div><div class="what">' + esc(e.class.replace(/_/g, " ")) + " " + esc(e.kind) + '</div>' +
+    '<div class="when">' + fmtTime(e.at) + '</div></div>' +
+    '<span class="pill ' + (e.kind === "appeared" ? "on" : "off") + '">' +
+    (e.kind === "appeared" ? "present" : "absent") + '</span></div>').join("")
+    : '<span class="sub">No presence changes yet.</span>';
+  const key = s.snapshots.join(",");
+  if (key !== lastSnaps){
+    lastSnaps = key;
+    // v1.12.8: the same gallery renders in the Teach tab too
+    // (teachsnaps), so snapshots can be taught on without
+    // going back to Live. One HTML string feeds both
+    // containers; the Teach-button binding below is
+    // document-wide, so it picks up both galleries' buttons.
+    const snapsHtml = s.snapshots.length ? s.snapshots.map(n =>
+      '<div class="snap"><img src="snapshots/' + encodeURIComponent(n) + '" alt="">' +
+      '<div class="cap">' + esc(snapCaption(n)) + '</div>' +
+      '<button type="button" class="teachbtn" data-snapteach="' +
+      esc(n) + '">Teach</button></div>').join("")
+      : '<span class="sub">None yet.</span>';
+    $("snaps").innerHTML = snapsHtml;
+    const teachSnaps = $("teachsnaps");
+    if (teachSnaps) teachSnaps.innerHTML = snapsHtml;
+    // Teach from ANY snapshot (v1.9.0): every snapshot's Teach
+    // button focuses the same ask on that snapshot — the
+    // lesson files as a copy, the snapshot stays.
+    document.querySelectorAll("[data-snapteach]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        focusedAsk = {kind: "snapshot",
+                      filename: btn.getAttribute("data-snapteach")};
+        askKey = ""; tick();
+        const spot = $("askspot");
+        if (spot) spot.scrollIntoView({block: "nearest"});
+      });
+    });
+  }
+  const tiles = [
+    ["Detector", s.mode === "model" ? "AI model" : "Motion only", "plain"],
+    ["Scan interval", (s.meta.scan_interval_s ?? "—") + "s", ""],
+    ["Snapshots", s.snapshot_count, "amber"],
+    ["Frames to label", s.uncertain_waiting, ""],
+    ["Camera failures today", s.failures_today, s.failures_today ? "amber" : ""],
+    ["Started", fmtTime(s.started_at), "plain"],
+  ];
+  const sys = s.system || {};
+  const pcTile = (label, value, warn) => value === null || value === undefined
+    ? [label, "not available", "plain"]
+    : [label, value, warn ? "bad" : ""];
+  tiles.push(
+    pcTile("PC CPU", sys.cpu_percent == null ? null : Math.round(sys.cpu_percent) + "%",
+           sys.cpu_percent != null && sys.cpu_percent >= 90),
+    pcTile("PC CPU temp", sys.cpu_temp_c == null ? null : Math.round(sys.cpu_temp_c) + "°C",
+           sys.cpu_temp_c != null && sys.cpu_temp_c >= 80),
+    pcTile("PC memory", sys.mem_percent == null ? null : Math.round(sys.mem_percent) + "%", false),
+    pcTile("PC load (1 min)", sys.load1 == null ? null : sys.load1, false),
+    ["PC GPU", sys.gpu_percent == null ? "not used" : Math.round(sys.gpu_percent) + "%", "plain"],
+  );
+  $("system").innerHTML = tiles.map(t =>
+    '<div class="tile"><div class="k">' + esc(t[0]) + '</div>' +
+    '<div class="v ' + t[2] + '">' + esc(t[1]) + '</div></div>').join("");
+  renderSettings(s);
+  renderTeach(s);
+  renderTeachLive(s);
+  renderAsk(s);
+  renderTeachList(s);
+  renderLessons(s);
+  renderLearning(s);
+  renderDiagnostics(s);
+  renderBehaviour(s);
+  renderFeeding(s);
+  renderZones(s);
+}
+// Diagnostics, behaviour history, feeding (v1.10.0): rendered
+// from the status tick. Diagnostics only change when the owner
+// taps "Run all checks" (the result is cached server-side);
+// behaviour/feeding show real tracker data, or an honest
+// "no data yet" — never example numbers.
+function renderDiagnostics(s){
+  const el = $("diagnostics");
+  if (!el) return;
+  const d = s.diagnostics;
+  let html = '<div>Camera status: <b>' + esc(s.camera_status || "unknown") + '</b></div>';
+  html += '<div class="sub">Frame source now: ' + esc(s.frame_source || "none yet") +
+    (s.frame_at ? ' (last frame ' + esc(s.frame_at) + ')' : '') +
+    (s.stale ? ' — frame is stale' : '') + '.</div>';
+  if (!d || !d.checks){
+    html += '<div class="sub">Diagnostics not run yet — tap "Run all checks".</div>';
+    el.innerHTML = html;
+    return;
+  }
+  html += '<div class="sub">Last run: ' + esc(d.at || "") + ' — ' + esc(d.summary || "") + '.</div>';
+  html += d.checks.map(c =>
+    '<div><b>' + esc(c.label) + ':</b> ' + esc(c.status) + ' — ' + esc(c.detail) + '</div>').join("");
+  const hist = s.source_history || [];
+  if (hist.length){
+    html += '<div class="sub">Frame source changes (newest first):</div>' +
+      hist.slice().reverse().map(h =>
+        '<div class="sub">' + esc(h.at || "") + ': ' + esc(String(h.from)) + ' → ' + esc(String(h.to)) + ' — ' + esc(h.reason || "") + '</div>').join("");
+  }
+  el.innerHTML = html;
+}
+function renderBehaviour(s){
+  const el = $("behaviour");
+  if (!el) return;
+  const b = s.behaviour || {};
+  const hourly = b.hourly || [];
+  const trend = b.trend || [];
+  const timeline = b.timeline || [];
+  if (!hourly.length && !trend.length && !timeline.length){
+    el.innerHTML = '<span class="sub">No behaviour history yet — activity tracking records it once Spike is seen.</span>';
+    return;
+  }
+  let html = "";
+  if (hourly.length){
+    html += '<div class="sub">Today by hour (minutes basking / hide / feed):</div>' +
+      hourly.map(h => '<div>' + String(h.hour).padStart(2, "0") + ':00 — basking ' +
+        (h.basking_s / 60).toFixed(1) + ', hide ' + (h.hide_s / 60).toFixed(1) +
+        ', feed ' + (h.feed_s / 60).toFixed(1) + '</div>').join("");
+  }
+  if (trend.length){
+    html += '<div class="sub">Last ' + trend.length + ' days (minutes basking / hide / feed / active):</div>' +
+      trend.map(d => '<div>' + esc(d.date) + ' — basking ' + (d.basking_s / 60).toFixed(1) +
+        ', hide ' + (d.hide_s / 60).toFixed(1) + ', feed ' + (d.feed_s / 60).toFixed(1) +
+        ', active ' + (d.active_s / 60).toFixed(1) + '</div>').join("");
+  }
+  if (timeline.length){
+    html += '<div class="sub">Timeline (newest first):</div>' +
+      timeline.slice(0, 10).map(e => '<div>' + esc(e.ts || "") + ' — ' + esc(e.type) +
+        (e.zone ? ' (' + esc(e.zone) + ')' : '') + ' — ' + esc(e.detail || "") + '</div>').join("");
+  }
+  el.innerHTML = html;
+}
+function renderFeeding(s){
+  const el = $("feeding");
+  if (!el) return;
+  const f = s.feeding || {};
+  const log = f.log || [];
+  const events = f.events || [];
+  let html = "";
+  if (events.length){
+    html += '<div class="sub">Possible feeding events (labelled possible — not proof Spike ate):</div>' +
+      events.map(e => '<div>' + esc(e.ts || "") + ' — possible feeding' +
+        (typeof e.confidence === "number" ? ' (confidence ' + e.confidence.toFixed(2) + ')' : '') +
+        ' — verdict: ' + esc(e.verdict || "not answered") +
+        ' <button type="button" class="askbtn" data-feed-yes="' + e.id + '">Yes, that was feeding</button>' +
+        ' <button type="button" class="askbtn no" data-feed-no="' + e.id + '">No, not feeding</button></div>').join("");
+  } else {
+    html += '<div class="sub">No possible feeding events yet.</div>';
+  }
+  if (log.length){
+    html += '<div class="sub">Feeding log:</div>' +
+      log.map(l => '<div>' + esc(l.ts || "") + ' — ' + esc(l.source || "") + ' — ' + esc(l.note || "") + '</div>').join("");
+  } else {
+    html += '<div class="sub">No manual feeding entries yet.</div>';
+  }
+  el.innerHTML = html;
+  el.querySelectorAll("[data-feed-yes]").forEach(b => b.addEventListener("click", () => confirmFeeding(b.getAttribute("data-feed-yes"), "yes")));
+  el.querySelectorAll("[data-feed-no]").forEach(b => b.addEventListener("click", () => confirmFeeding(b.getAttribute("data-feed-no"), "no")));
+}
+async function postForm(path, fields){
+  const body = new URLSearchParams(fields);
+  body.set("token", FORM_TOKEN);
+  const r = await fetch(path, {method: "POST", body});
+  return r.json();
+}
+async function runDiagnostics(){
+  const msg = $("diagmsg");
+  if (msg) msg.textContent = "Running checks…";
+  try {
+    const out = await postForm("diagnostics/run", {});
+    if (msg) msg.textContent = out.ok ? ("Done — " + (out.diagnostics.summary || "")) : (out.message || "Checks failed.");
+  } catch (e) { if (msg) msg.textContent = "Could not run checks."; }
+  tick();
+}
+async function testConnection(){
+  const msg = $("diagmsg");
+  if (msg) msg.textContent = "Testing camera…";
+  try {
+    const out = await postForm("test-connection", {});
+    if (msg) msg.textContent = out.ok ? out.detail : out.detail;
+  } catch (e) { if (msg) msg.textContent = "Could not test the connection."; }
+}
+async function confirmFeeding(id, verdict){
+  const msg = $("feedmsg");
+  try {
+    const out = await postForm("feeding/confirm", {event_id: id, verdict});
+    if (msg) msg.textContent = out.ok ? "Saved." : (out.message || "Could not save.");
+  } catch (e) { if (msg) msg.textContent = "Could not save."; }
+  tick();
+}
+async function logFeeding(){
+  const msg = $("feedmsg");
+  const note = ($("feednote") || {}).value || "";
+  try {
+    const out = await postForm("feeding/log", {note});
+    if (msg) msg.textContent = out.ok ? "Logged." : (out.message || "Could not log.");
+    if (out.ok && $("feednote")) $("feednote").value = "";
+  } catch (e) { if (msg) msg.textContent = "Could not log."; }
+  tick();
+}
+async function copyReport(){
+  // Full app report (v1.9.0): fetch the plain-text report
+  // and put it on the clipboard, so the owner can paste it
+  // to his AI for a check — the AI cannot see this panel.
+  // The report itself never contains a secret (see
+  // PanelState.full_report); the copy is a local clipboard
+  // write, nothing is posted anywhere.
+  const msg = $("reportmsg");
+  try {
+    const r = await fetch("api/report", {cache: "no-store"});
+    if (!r.ok) throw new Error("report unavailable");
+    const text = await r.text();
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text; document.body.appendChild(ta);
+      ta.select(); document.execCommand("copy"); ta.remove();
+    }
+    if (msg) msg.textContent = "Copied — paste it to your AI.";
+  } catch (e) {
+    if (msg) msg.textContent = "Could not copy the report.";
+  }
+}
+const SETTINGS_GROUPS = [
+  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold"]},
+  {title: "AI model", keys: ["model_version"]},
+  {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
+  {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
+  {title: "Notifications", keys: ["notify_service", "notify_events", "quiet_hours_start", "quiet_hours_end"]},
+  {title: "System", keys: ["log_level"]},
+];
+function fieldHtmlFor(f, st){
+  const label = k => k.replace(/_/g, " ");
+  const k = f.key, v = st[k];
+  if (f.kind === "bool"){
+    // v1.12.4: the VA-API toggle's label says what it does in
+    // plain words — the option name alone ("use vaapi") would
+    // not. The warning next to it is the plain-words version
+    // of the rule: only a host whose container can see a GPU
+    // may turn this on.
+    const displayLabel = k === "use_vaapi"
+      ? "Use VA-API hardware decode" : label(k);
+    return '<div class="field check"><input type="checkbox" id="f_' + k +
+      '" name="' + k + '"' + (v ? " checked" : "") + '><label for="f_' + k +
+      '">' + esc(displayLabel) + '</label></div>' +
+      (k === "audio_enabled"
+        ? '<div class="hint">Listen to the camera\'s microphone ' +
+          'for handling noises. Off by default — no audio is ' +
+          'recorded or stored.</div>'
+        : k === "use_vaapi"
+        ? '<div class="hint">Only turn this on if your Home Assistant host has a supported GPU (/dev/dri available). On older hardware without one, turning it on will break the camera feed (no picture) until you turn it off again.</div>'
+        : "");
+  } else if (f.kind === "password"){
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><input type="password" id="f_' + k + '" name="' + k +
+      '" autocomplete="new-password" placeholder="' +
+      (v === "set" ? "saved" : "not set") + '">' +
+      '<div class="hint">' + (v === "set" ? "Saved. " : "") +
+      'Leave blank to keep the current value.</div>' +
+      (k === "live_stream_url"
+        ? '<div class="hint">The ONLY source for the picture and ' +
+          'detection — the camera\'s RTSP stream URL, with the ' +
+          'camera-account login from the Tapo app. Blank means ' +
+          'no picture and no detection. This connection ' +
+          'permanently uses one of the camera\'s two stream ' +
+          'slots.</div>'
+        : "") + '</div>';
+  } else if (f.kind === "log_level" || f.kind === "source_mode" || f.kind === "model_version"){
+    const opts = (f.choices || []).map(c =>
+      '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") +
+      '>' + esc(c === "direct_rtsp" ? "Direct RTSP stream"
+        : c === "home_assistant_camera" ? "Home Assistant camera"
+        : c === "v1" ? "v1 (the original model)"
+        : c === "v3" ? "v3 (newer 640px retrain)"
+        : c) + '</option>').join("");
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><select id="f_' + k + '" name="' + k + '">' + opts +
+      '</select></div>' +
+      (f.kind === "source_mode"
+        ? '<div class="hint">Which feed detection reads from — you find the camera yourself, there is no auto-detect. Direct RTSP stream: paste the camera\'s RTSP URL below (the healthy go2rtc feed). Home Assistant camera: one exact camera through Home Assistant (held stream, then snapshots) — type its entity id below. Auto-detect was removed: if your config still says auto-detect, pick one of these two instead.</div>'
+        : f.kind === "model_version"
+        ? '<div class="hint">Which AI model detection runs. v1 is the default — and the fallback: if v3 isn\'t downloaded yet, v1 runs instead and the panel says so. v3 is the newer 640px retrain: better on Spike\'s photo, lower overall accuracy.</div>'
+        : "");
+  } else if (f.kind === "int" || f.kind === "float" || f.kind === "port"){
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><input type="number" step="' + (f.kind === "float" ? "any" : "1") +
+      '" id="f_' + k + '" name="' + k + '" value="' +
+      esc(v === null || v === undefined ? "" : v) + '"></div>' +
+      (k === "audio_threshold"
+        ? '<div class="hint">How loud (RMS 0.01–0.9) a noise must ' +
+          'be to count — lower hears quieter noises.</div>'
+        : "");
+  } else if (f.kind === "zone"){
+    // Not rendered anywhere since v1.6.0 (the owner's
+    // draw-only ruling): zone values are drawn in the Zones
+    // section, whose form submits only the three zone keys,
+    // and the settings menus show no zone numbers at all.
+    // This branch stays only so a zone field can never render
+    // as a bare text box by accident — it renders disabled.
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
+      esc(Array.isArray(v) ? v.join(",") : "") + '" disabled data-zone-field="1">' +
+      '<div class="hint">x1,y1,x2,y2 — fractions of the frame, 0 to 1.</div>' +
+      '<div class="hint">Draw these in the Zones section below.</div></div>';
+  } else if (f.kind === "zones_json"){
+    // Zones v2 storage (v1.7.0): never rendered as a field —
+    // the Zones section edits it by drawing, exactly like the
+    // classic zone keys. Disabled, like the zone branch, so
+    // it can never appear as a bare text box by accident.
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><input type="text" id="f_' + k + '" name="' + k +
+      '" value="" disabled data-zones-json-field="1">' +
+      '<div class="hint">Draw these in the Zones section below.</div></div>';
+  } else if (f.kind === "strlist"){
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
+      esc(Array.isArray(v) ? v.join(", ") : "") + '">' +
+      '<div class="hint">Comma-separated list.</div></div>';
+  } else {
+    return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
+      '</label><input type="text" id="f_' + k + '" name="' + k + '" value="' +
+      esc(v === null || v === undefined ? "" : v) + '"></div>';
+  }
+}
+// "What to look for" chooser (v1.5.3; in the bottom "Teach the
+// AI" spot since v1.5.4): model_path as a dropdown of the model
+// files actually in the app's folder, or the plain text field as
+// fallback when there are none, plus the read-only AI status
+// lines. It renders inside the teach spot's own mini-form and
+// posts as model_path through the same POST /settings — no new
+// endpoint, no new write path.
+function modelChooserHtml(s, st, byKey){
+  const ai = s.ai_status || {};
+  const files = Array.isArray(s.model_files) ? s.model_files : [];
+  const current = st["model_path"] || "";
+  const statusLines =
+    '<div class="hint">AI detection: ' +
+    (ai.ai_on ? "ON — model" : "OFF — motion only") + '</div>' +
+    '<div class="hint">Looking for: ' +
+    (ai.classes && ai.classes.length
+      ? esc(ai.classes.join(", ")) : "class names unavailable") +
+    '</div>';
+  const pickedVersion = st["model_version"] === "v3" ? "v3" : "v1";
+  const pickedName = pickedVersion === "v3"
+    ? "bearded_dragon_v3.onnx" : "bearded_dragon.onnx";
+  if (!files.length){
+    const fmp = byKey["model_path"];
+    return (fmp ? fieldHtmlFor(fmp, st) : "") +
+      '<div class="hint">No model files in the app folder yet — the AI has nothing to look for.</div>' +
+      (s.model_download_available
+        ? '<button type="button" class="savebtn" id="modeldownload" data-version="' +
+          pickedVersion + '">Download Spike\'s ' + pickedVersion +
+          ' model</button><div id="dlmsg"></div>'
+        : "") +
+      statusLines;
+  }
+  const opts = ['<option value=""' + (current ? "" : " selected") +
+    '>None — motion only</option>'];
+  let matched = false;
+  for (const mf of files){
+    const sel = mf.path === current;
+    if (sel) matched = true;
+    opts.push('<option value="' + esc(mf.path) + '"' +
+      (sel ? " selected" : "") + '>' + esc(mf.name) + '</option>');
+  }
+  if (current && !matched){
+    // The saved model lives outside the scanned folder: keep it
+    // selectable so saving never silently drops it.
+    opts.push('<option value="' + esc(current) + '" selected>' +
+      esc(String(current).split("/").pop()) + ' (current)</option>');
+  }
+  const havePicked = files.some(mf => mf.name === pickedName);
+  return '<div class="field"><label for="f_model_path">' +
+    'What to look for</label>' +
+    '<select id="f_model_path" name="model_path">' + opts.join("") +
+    '</select>' +
+    // Next-step hint (v1.5.5 hotfix): a downloaded model just
+    // sits on "None" otherwise and the owner cannot tell it
+    // arrived or what to do with it.
+    (current ? "" :
+      '<div class="hint">Model downloaded — pick it here and ' +
+      'tap Save choice.</div>') +
+    // v1.12.3: the picked version's file is missing, so v1 is
+    // running instead — offer the download for that version.
+    ((!havePicked && s.model_download_available)
+      ? '<div class="hint">' + pickedVersion +
+        ' is picked in Settings (AI model) but isn\'t downloaded ' +
+        'yet — v1 is running instead.</div>' +
+        '<button type="button" class="savebtn" id="modeldownload" data-version="' +
+        pickedVersion + '">Download Spike\'s ' + pickedVersion +
+        ' model</button><div id="dlmsg"></div>'
+      : "") +
+    statusLines + '</div>';
+}
+// Save-recovery helpers (v1.5.5 hotfix). A settings save
+// restarts the app; if the save's own answer is cut off by
+// that restart (the browser sees a broken or non-JSON reply),
+// the page must NOT print the raw exception. Instead it polls
+// status until the app answers again and checks whether the
+// submitted values actually landed; only then does it claim
+// the save. The restart itself is deferred server-side so
+// this stays a rare path, not the normal one.
+function sleepMs(ms){ return new Promise(r => setTimeout(r, ms)); }
+function zonesJsonEqual(a, b){
+  // Compare two zones_json strings by parsed value, with
+  // numbers rounded the way the save writes them — the raw
+  // strings can differ in spacing or float spelling.
+  try {
+    const norm = raw => JSON.stringify(JSON.parse(raw || "[]"),
+      (key, val) => typeof val === "number"
+        ? Math.round(val * 10000) / 10000 : val);
+    return norm(a) === norm(b);
+  } catch (e) { return false; }
+}
+function settingsLanded(s, pairs){
+  const st = s.settings || {};
+  for (const [k, v] of pairs){
+    if (k === "token" || k === "_form") continue;
+    if (k === "zones_json"){
+      if (!zonesJsonEqual(st[k], v)) return false;
+      continue;
+    }
+    // Password-kind values are masked in status ("set"), so
+    // they cannot be compared — they are not proof either way.
+    if (k === "mqtt_password" || k === "live_stream_url") continue;
+    if (!(k in st)) continue;
+    const cur = st[k];
+    if (Array.isArray(cur)){
+      const want = String(v).split(",").map(x => parseFloat(x));
+      if (cur.length !== want.length) return false;
+      for (let i = 0; i < cur.length; i++)
+        if (Math.abs(Number(cur[i]) - want[i]) > 0.001) return false;
+    } else if (typeof cur === "boolean"){
+      if (cur !== (v === "on" || v === "true")) return false;
+    } else if (typeof cur === "number"){
+      if (isNaN(Number(v)) || Math.abs(cur - Number(v)) > 1e-9)
+        return false;
+    } else if (String(cur) !== String(v)) return false;
+  }
+  return true;
+}
+async function recoverSave(msg, pairs){
+  if (msg){ msg.className = "";
+    msg.textContent = "The app is restarting — checking your save…"; }
+  for (let i = 0; i < 24; i++){
+    await sleepMs(1000);
+    try {
+      const r = await fetch("api/status", {cache: "no-store"});
+      if (!r.ok) continue;
+      const s = await r.json();
+      if (s.form_token) FORM_TOKEN = s.form_token;
+      if (settingsLanded(s, pairs)){
+        if (msg){ msg.className = "ok";
+          msg.textContent = "Saved — the app restarted to apply it"; }
+        return;
+      }
+    } catch (e) { /* still restarting — keep polling */ }
+  }
+  if (msg){ msg.className = "err";
+    msg.textContent = "Save didn't finish — reload the page and " +
+      "check the setting before trying again."; }
+}
+function renderSettings(s){
+  // Settings lives behind its tab (v1.12.2): until the owner
+  // taps Settings, its pane does not exist — the tick must
+  // not build it, and must not throw on the missing host.
+  const host = $("settings");
+  if (!host) return;
+  const st = s.settings || {};
+  const form = s.settings_form || {};
+  if (!form.enabled || !form.fields || !form.fields.length){
+    const stKeys = Object.keys(st).sort();
+    const fmtVal = v => Array.isArray(v) ? v.join(", ")
+      : (v === null || v === undefined ? "—" : String(v));
+    host.innerHTML = stKeys.length ? stKeys.map(k =>
+      '<div class="kv"><span class="kk">' + esc(k.replace(/_/g, " ")) + '</span>' +
+      '<span class="vv">' + esc(fmtVal(st[k])) + '</span></div>').join("")
+      : '<span class="sub">No settings to show.</span>';
+    return;
+  }
+  if (formBuilt) return;  // never rebuild under the user's edits
+  formBuilt = true;
+  const fieldHtml = f => fieldHtmlFor(f, st);
+  const byKey = {};
+  for (const f of form.fields) byKey[f.key] = f;
+  const rendered = new Set();
+  // model_path is NOT a settings-menu field: since v1.5.4 it
+  // renders once in the "Teach the AI" spot at the bottom of
+  // the page (renderTeach) and saves through its own
+  // mini-form. Marking it rendered here keeps it out of the
+  // leftover "Other" menu, and the save handler skips it when
+  // a settings post does not carry it — a settings save can
+  // never clear the chooser's value.
+  if (byKey["model_path"]) rendered.add("model_path");
+  // The three zone keys are NOT settings-menu fields either
+  // (v1.6.0, the owner's draw-only ruling): zones are drawn
+  // in the Zones section and saved through its own scoped
+  // form — no numbers for zones are shown or typed anywhere
+  // in the settings menus. Marking them rendered keeps them
+  // out of the leftover "Other" menu; the save handler skips
+  // them when absent, so a settings save can never clear a
+  // drawn zone. Their stored values are unchanged — the
+  // drawer reads and produces them.
+  for (const zk of ["basking_zone", "hide_zone", "feed_zone"])
+    if (byKey[zk]) rendered.add(zk);
+  // zones_json (v1.7.0) is the Zones drawer's storage, not a
+  // settings-menu field either — same fence as the zone keys.
+  if (byKey["zones_json"]) rendered.add("zones_json");
+  // panel_enabled is NOT a settings-menu field (v1.9.4, the
+  // owner's "don't need live view and panel"): the panel is
+  // the app itself, so it is not a setting to change from
+  // inside the panel. Marking it rendered keeps it out of
+  // the leftover "Other" menu; the save handler skips it
+  // when absent, so a settings save can never clear it (an
+  // absent bool would parse as False and switch the panel
+  // off — see _save_settings). live_stream_url IS a field
+  // again (v1.11.0, RTSP mode in v1.12.0): in RTSP mode it
+  // is the source for picture and detection, so it sits in
+  // Camera & scanning.
+  for (const lk of ["panel_enabled"])
+    if (byKey[lk]) rendered.add(lk);
+  // The Detection / Zones & behaviour / AI model menus are
+  // gone (v1.10.4, the owner's call) — their 12 options are
+  // NOT settings-menu fields any more, but they stay in the
+  // add-on's options and the detector keeps using them.
+  // Marking them rendered keeps them out of the leftover
+  // "Other" menu; the save handler skips them when absent,
+  // so a settings save can never clear them (an absent bool
+  // would parse as False, an absent number would fail the
+  // save — see _save_settings).
+  for (const fk of ["motion_threshold", "min_blob_area",
+    "confidence_threshold", "moving_motion_threshold",
+    "basking_settle_seconds", "hide_timeout_minutes",
+    "activity_enabled", "activity_gap_seconds",
+    "track_grace_seconds", "feeding_settle_seconds",
+    "model_sha256", "labelmap_path"])
+    if (byKey[fk]) rendered.add(fk);
+  // Learn on its own keys are NOT settings-menu fields either
+  // (in-app Kaggle auto-retrain): they live in the Learn
+  // section's own form (see learn_panel_fragment.html) and
+  // are saved through that form only. Marking them rendered
+  // keeps them out of the leftover "Other" menu; the save
+  // handler skips them when absent, so a settings save can
+  // never clear a sign-in or switch learning off by accident
+  // (an absent bool would parse as False, an absent number
+  // would fail the save — see _save_settings).
+  for (const lk of ["learn_enabled", "learn_kaggle_username",
+    "learn_kaggle_api_key", "learn_trigger_min_new",
+    "learn_trigger_min_boxed", "learn_trigger_min_days",
+    "learn_time_cap_days", "learn_auto_promote"])
+    if (byKey[lk]) rendered.add(lk);
+  const parts = ['<form id="settingsform">',
+    '<input type="hidden" name="_form" value="settings">'];
+  SETTINGS_GROUPS.forEach((group, gi) => {
+    const groupFields = group.keys.map(k => byKey[k]).filter(Boolean);
+    if (!groupFields.length) return;
+    const open = gi === 0;
+    parts.push('<div class="menu' + (open ? " open" : "") +
+      '" data-group="' + esc(group.title) + '">');
+    parts.push('<button type="button" class="menu-head" data-menu-toggle="' +
+      esc(group.title) + '" aria-expanded="' + (open ? "true" : "false") +
+      '"><span>' + esc(group.title) + '</span>' +
+      '<span class="chev" aria-hidden="true">' + (open ? "▾" : "▸") + '</span></button>');
+    parts.push('<div class="menu-body" data-menu-body="' + esc(group.title) + '"' +
+      (open ? "" : " hidden") + '>');
+    for (const f of groupFields){ rendered.add(f.key); parts.push(fieldHtml(f)); }
+    parts.push('</div></div>');
+  });
+  const leftover = form.fields.filter(f => !rendered.has(f.key));
+  if (leftover.length){
+    parts.push('<div class="menu" data-group="Other">');
+    parts.push('<button type="button" class="menu-head" data-menu-toggle="Other" ' +
+      'aria-expanded="false"><span>Other</span>' +
+      '<span class="chev" aria-hidden="true">▸</span></button>');
+    parts.push('<div class="menu-body" data-menu-body="Other" hidden>');
+    for (const f of leftover) parts.push(fieldHtml(f));
+    parts.push('</div></div>');
+  }
+  parts.push('<input type="hidden" name="token" value="' + esc(FORM_TOKEN) + '">');
+  parts.push('<button type="submit" class="savebtn">Save settings</button></form>');
+  host.innerHTML = parts.join("");
+  document.querySelectorAll("[data-menu-toggle]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const body = btn.parentElement
+        ? btn.parentElement.querySelector(".menu-body") : null;
+      if (!body) return;
+      const open = body.hidden;
+      body.hidden = !open;
+      if (btn.parentElement)
+        btn.parentElement.classList.toggle("open", open);
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      const chev = btn.querySelector(".chev");
+      if (chev) chev.textContent = open ? "▾" : "▸";
+    });
+  });
+  $("settingsform").addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const msg = $("savemsg");
+    msg.className = ""; msg.textContent = "Saving…";
+    const fd = new FormData(ev.target);
+    const params = new URLSearchParams(fd);
+    // The CURRENT token (v1.5.5): the hidden field in this
+    // build-once form holds the token from when the page was
+    // served, which dies at the first restart.
+    params.set("token", FORM_TOKEN);
+    try {
+      const r = await fetch("settings", {method: "POST", body: params});
+      const out = await r.json();
+      msg.className = out.ok ? "ok" : "err";
+      msg.textContent = out.message || (out.ok ? "Saved." : "Save failed.");
+    } catch (e) {
+      // Never print the raw exception (v1.5.5): a cut-off
+      // answer usually means the restart — poll and verify.
+      await recoverSave(msg, [...fd.entries()]);
+    }
+  });
+}
+// "Teach the AI" spot (v1.5.4): its own section on the page
+// (before Zones; Settings sits at the bottom since v1.10.1) —
+// the owner's placement ruling — NOT a settings
+// menu and NOT inside the settings form. It holds the "What to
+// look for" chooser as its own mini-form (marked _form=teach so
+// the server parses ONLY model_path out of its post; a chooser
+// save can never touch another setting) plus the ask spot
+// (renderAsk, a sibling div). Built once, like the settings
+// form, so the 3-second refresh never rebuilds it under the
+// user; the ask card below it manages its own rebuild rule.
+function renderTeach(s){
+  if (teachBuilt) return;
+  const st = s.settings || {};
+  const form = s.settings_form || {};
+  teachBuilt = true;
+  if (form.enabled && form.fields && form.fields.length){
+    const byKey = {};
+    for (const f of form.fields) byKey[f.key] = f;
+    $("teach").innerHTML =
+      '<form id="teachform">' + modelChooserHtml(s, st, byKey) +
+      '<input type="hidden" name="token" value="' + esc(FORM_TOKEN) + '">' +
+      '<input type="hidden" name="_form" value="teach">' +
+      '<button type="submit" class="savebtn">Save choice</button></form>' +
+      '<div id="teachmsg"></div>';
+    $("teachform").addEventListener("submit", async ev => {
+      ev.preventDefault();
+      const msg = $("teachmsg");
+      msg.className = ""; msg.textContent = "Saving…";
+      const fd = new FormData(ev.target);
+      const params = new URLSearchParams(fd);
+      params.set("token", FORM_TOKEN);  // current token (v1.5.5)
+      try {
+        const r = await fetch("settings", {method: "POST", body: params});
+        const out = await r.json();
+        msg.className = out.ok ? "ok" : "err";
+        msg.textContent = out.message || (out.ok ? "Saved." : "Save failed.");
+      } catch (e) {
+        await recoverSave(msg, [...fd.entries()]);  // v1.5.5
+      }
+    });
+    // One-tap model download (v1.5.4; versioned v1.12.3):
+    // present when the chooser found no model files, or when
+    // the picked version's file is missing and a downloader
+    // is wired. On success the spot is rebuilt so the
+    // chooser appears with the downloaded model in it — no
+    // manual reload.
+    const dl = $("modeldownload");
+    if (dl) dl.addEventListener("click", async () => {
+      const msg = $("dlmsg");
+      dl.disabled = true;
+      if (msg){ msg.className = ""; msg.textContent = "Downloading Spike's model…"; }
+      try {
+        const r = await fetch("model/download", {method: "POST",
+          body: new URLSearchParams({token: FORM_TOKEN,
+            version: dl.dataset.version || "v1"})});
+        const out = await r.json();
+        if (out.ok){
+          teachBuilt = false;  // rebuild: the chooser takes over
+          tick();
+        } else {
+          if (msg){
+            msg.className = "err";
+            msg.textContent = out.message ||
+              "Download didn't finish — check the box's internet and try again.";
+          }
+          dl.disabled = false;
+        }
+      } catch (e) {
+        if (msg){
+          msg.className = "err";
+          msg.textContent = "Download didn't finish — check the box's internet and try again.";
+        }
+        dl.disabled = false;
+      }
+    });
+  } else {
+    // No save callback (read-only deployments): the spot still
+    // says, in plain words, what the AI is set to look for.
+    const ai = s.ai_status || {};
+    const current = st.model_path || "";
+    $("teach").innerHTML =
+      '<div class="field"><label>What to look for</label><div>' +
+      (current ? esc(String(current).split("/").pop())
+               : "None — motion only") + '</div></div>' +
+      '<div class="hint">AI detection: ' +
+      (ai.ai_on ? "ON — model" : "OFF — motion only") + '</div>' +
+      '<div class="hint">Looking for: ' +
+      (ai.classes && ai.classes.length
+        ? esc(ai.classes.join(", ")) : "class names unavailable") +
+      '</div>';
+  }
+}
+// Teach live card (v1.6.0; detection overlay v1.7.1): the
+// Teach the AI section OPENS with the live view — the same
+// live.mjpg stream the hero uses (the panel's one live
+// plumbing; no second stream path). The worker's detections
+// are drawn over it with the shared painter (paintDetections,
+// the same three states as the hero: solid boxes for
+// threshold detections, a dashed amber "maybe" box for the
+// unsure candidate, nothing when nothing was seen), plus
+// the "from the <time> check" caption — the moving picture
+// is newer than the scan the boxes came from. No live
+// stream configured means a plain, honest state — never a
+// faked feed. The skeleton is built once per live-mode
+// change; the overlay is updated in place each refresh.
+let teachLiveMode = "";
+let teachSnapFrameAt = "";
+// Teach live retry (v1.12.2): the live card's <img> is built
+// once per live-mode change, so — like the hero — one failed
+// live.mjpg load left a broken image until the mode changed.
+// The error handler records the failure; while it stands the
+// card falls back to its snapshots picture (a real frame,
+// labelled as snapshots), and after LIVE_RETRY_MS the live
+// mode is tried again (the flag clears, the skeleton is
+// rebuilt with a fresh live.mjpg img).
+let teachLiveFailed = false;
+let teachLiveFailedAt = 0;
+function renderTeachLive(s){
+  // Live-source modes (v1.12.0): "live" is the chosen
+  // source (RTSP stream or Home Assistant camera);
+  // "snapshots" is the honest fallback when that source
+  // didn't answer — the newest scan pictures,
+  // auto-refreshed and labelled as snapshots, never dressed
+  // up as a feed; "nolive" is no source at all (no URL set
+  // in RTSP mode, no camera chosen in HA mode).
+  // The v1.7.1 overlay paints on both picture modes:
+  // stream=true on the stream, stream=false (frame-paired
+  // boxes only) on snapshots.
+  if (teachLiveFailed &&
+      Date.now() - teachLiveFailedAt > LIVE_RETRY_MS)
+    teachLiveFailed = false;
+  // v1.12.5: like the hero, the Teach live card must not
+  // tear its stream down on a transient gap — once it is
+  // showing the live stream it stays live until the img
+  // itself fails (or there is no source at all). The server
+  // keeps the stream fed through gaps; only a truly dead
+  // source ends it, which fires onerror and flips the card
+  // to its snapshots picture.
+  const stayingLive = teachLiveMode.indexOf("live:") === 0 &&
+    !teachLiveFailed && s.live_mode !== "none";
+  const mode = ((s.live && !teachLiveFailed) || stayingLive) ? "live"
+    : (s.live_mode === "snapshots" || teachLiveFailed
+      ? "snapshots" : "nolive");
+  const key = mode + ":" + (s.live_source || "");
+  if (key !== teachLiveMode){
+    teachLiveMode = key;
+    teachSnapFrameAt = "";
+    if (mode === "live"){
+      $("teachlive").innerHTML =
+        '<div class="livewrap"><img id="teachliveimg" src="live.mjpg" ' +
+        'alt="Live camera view">' +
+        '<div class="detoverlay" id="teachoverlay"></div>' +
+        '<div class="detcaption" id="teachdetcaption" hidden></div></div>' +
+        '<div class="hint">' +
+        (s.live_source === "rtsp"
+          ? 'Live through RTSP stream'
+          : s.live_source === "ha"
+          ? 'Live through Home Assistant camera'
+          : 'Live view') +
+        ' — when the AI spots your ' +
+        'animal, the box is drawn on the picture: solid when ' +
+        'it\'s sure, dashed amber when it\'s only maybe.</div>';
+      const _tl = $("teachliveimg");
+      if (_tl) _tl.onerror = function(){
+        teachLiveFailed = true; teachLiveFailedAt = Date.now();
+      };
+    } else if (mode === "snapshots"){
+      $("teachlive").innerHTML =
+        '<div class="livewrap"><img id="teachliveimg" ' +
+        'alt="Latest picture the detector saw">' +
+        '<div class="detoverlay" id="teachoverlay"></div>' +
+        '<div class="detcaption" id="teachdetcaption" hidden></div></div>' +
+        '<div class="hint">Snapshots — the camera\'s stream ' +
+        'didn\'t answer, showing the newest pictures instead. ' +
+        'When the AI spots your animal, the box is drawn on ' +
+        'the picture it was worked out from.</div>';
+    } else {
+      $("teachlive").innerHTML =
+        '<div class="livewrap"><div class="noframe">' +
+        'Live view isn\'t available right now</div></div>' +
+        '<div class="hint">You can still teach from the photos below.</div>';
+    }
+  }
+  if (drawState) return;
+  if (mode === "live"){
+    paintDetections($("teachoverlay"), $("teachdetcaption"), s, true);
+  } else if (mode === "snapshots"){
+    const img = $("teachliveimg");
+    if (img && s.has_frame && s.frame_at !== teachSnapFrameAt){
+      teachSnapFrameAt = s.frame_at;
+      img.src = "frame.jpg?t=" + Date.now();
+    }
+    paintDetections($("teachoverlay"), $("teachdetcaption"), s, false);
+  }
+}
+// The ask's focused picture (v1.6.0; teach list + any
+// snapshot in v1.9.0). One ask, three kinds of
+// picture: the live moment, an uncertain still from the teach
+// list, or ANY snapshot from the gallery. focusedAsk is what the owner
+// tapped; when it is null (or its picture has gone away) the
+// ask defaults to the live moment when the detector is unsure
+// about it, else the newest uncertain still — the v1.5.4
+// behaviour. drawState is set while the owner is drawing a
+// box: renders must not rebuild under the drawing.
+let focusedAsk = null;  // {kind, filename} | null
+let drawState = null;   // {target, box, freezeId} while drawing
+function liveTarget(s){
+  const cand = s.live_candidate;
+  if (s.live && cand && cand.uncertain){
+    return {kind: "live", filename: "live", timestamp: null,
+            confidence: cand.confidence, label: cand.label};
+  }
+  return null;
+}
+function askTarget(s){
+  const ask = s.ask || {frames: [], next: null};
+  const frames = ask.frames || [];
+  if (focusedAsk){
+    if (focusedAsk.kind === "uncertain"){
+      const f = frames.find(fr => fr.filename === focusedAsk.filename);
+      if (f) return {kind: "uncertain", filename: f.filename,
+                     timestamp: f.timestamp, confidence: f.confidence};
+    }
+    if (focusedAsk.kind === "snapshot" &&
+        s.snapshots && s.snapshots.includes(focusedAsk.filename)){
+      return {kind: "snapshot", filename: focusedAsk.filename,
+              timestamp: null, confidence: null};
+    }
+    focusedAsk = null;  // the tapped picture is gone; fall back
+  }
+  const live = liveTarget(s);
+  if (live) return live;
+  if (ask.next){
+    return {kind: "uncertain", filename: ask.next.filename,
+            timestamp: ask.next.timestamp,
+            confidence: ask.next.confidence};
+  }
+  return null;
+}
+function normRect(r){
+  const cx = v => Math.min(1, Math.max(0, v));
+  const x1 = cx(Math.min(r[0], r[2])), x2 = cx(Math.max(r[0], r[2]));
+  const y1 = cx(Math.min(r[1], r[3])), y2 = cx(Math.max(r[1], r[3]));
+  return [x1, y1, x2, y2];
+}
+function wrapFrac(wrap, ev){
+  const r = wrap.getBoundingClientRect();
+  const cx = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+  const cy = Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height));
+  return [cx, cy];
+}
+// Ask spot: "Is this Spike?" — since v1.6.0 the question sits
+// directly under the live picture and is about the live view
+// when the detector is unsure about it right now; the teach
+// list's stills and any snapshot open the same ask on
+// that photo. Three answers: Yes / No / draw the box. Rebuilt
+// ONLY when what it shows changes (askKey): the 3-second
+// refresh must not yank a picture mid-answer, so while the
+// same question is up only the counts line is refreshed.
+function renderAsk(s){
+  if (drawState) return;  // never rebuild under a drawing owner
+  const ask = s.ask || {awaiting: 0, yes: 0, no: 0, boxed: 0, next: null};
+  const ai = s.ai_status || {};
+  const countsText = "Waiting to ask: " + ask.awaiting +
+    " · Lessons saved: " + ask.yes + " yes, " + ask.no + " no, " +
+    (ask.boxed || 0) + " boxed";
+  let key, html, target = askTarget(s);
+  if (target){
+    // One card, two honest captions (v1.5.5 hotfix): with the
+    // AI on, the frame's score is the AI's and the caption says
+    // so. With the AI OFF the frame was set aside by MOVEMENT
+    // (the queue files motion-scored frames too) — the card
+    // must never claim an AI verdict that does not exist. The
+    // question and answers work the same either way: answers
+    // save as lessons for the next training.
+    key = (ai.ai_on ? "ask:" : "ask-motion:") + target.kind +
+      ":" + target.filename;
+    const meta = [];
+    let imgHtml = "";
+    if (target.kind === "uncertain"){
+      imgHtml = '<img class="askimg" src="uncertain/' +
+        encodeURIComponent(target.filename) +
+        '" alt="A picture waiting for an answer">';
+      if (target.timestamp) meta.push(fmtTime(target.timestamp));
+    } else if (target.kind === "snapshot"){
+      imgHtml = '<img class="askimg" src="snapshots/' +
+        encodeURIComponent(target.filename) +
+        '" alt="A snapshot">';
+      meta.push(s.snapshots && s.snapshots[0] === target.filename
+        ? "The latest snapshot"
+        : "A snapshot — " + snapCaption(target.filename));
+    } else {
+      meta.push("In the live view right now");
+    }
+    if (ai.ai_on){
+      if (target.confidence !== null && target.confidence !== undefined)
+        meta.push("the AI was " + Math.round(target.confidence * 100) +
+                  "% sure — not sure enough");
+    } else {
+      meta.push("Movement set this one aside — the AI isn't on yet");
+    }
+    html = '<div class="asktitle">Is this Spike?</div>' + imgHtml +
+      (meta.length ? '<div class="askmeta">' + esc(meta.join(" · ")) +
+                     '</div>' : "") +
+      (ai.ai_on ? "" :
+        '<div class="sub">Your answers still save as lessons ' +
+        'for the next training.</div>') +
+      '<div class="askbtns">' +
+      '<button type="button" class="askbtn" id="askyes">' +
+      (target.kind === "live" ? 'That\'s Spike' : 'Yes — that\'s Spike') +
+      '</button>' +
+      '<button type="button" class="askbtn no" id="askno">No</button>' +
+      '<button type="button" class="askbtn draw" id="askdraw">' +
+      'He\'s there — draw the box</button>' +
+      '</div><div id="askmsg"></div>' +
+      '<div class="askcounts">' + esc(countsText) + '</div>';
+  } else if (!ai.ai_on){
+    key = "off";
+    html = '<div class="asktitle">Is this Spike?</div>' +
+      '<div class="sub">The ask spot needs AI detection on. Right ' +
+      'now the AI is off (motion only), so it never gets unsure ' +
+      'about a picture. Pick a model above and, once the AI is ' +
+      'running, the pictures it is not sure about will show up ' +
+      'here.</div>' +
+      '<div class="askcounts">' + esc(countsText) + '</div>';
+  } else {
+    key = "empty";
+    html = '<div class="asktitle">Is this Spike?</div>' +
+      '<div class="sub">Nothing to ask right now — when the AI ' +
+      'isn\'t sure about a picture, it will show up here.</div>' +
+      '<div class="askcounts">' + esc(countsText) + '</div>';
+  }
+  if (key !== askKey){
+    askKey = key;
+    $("askspot").innerHTML = html;
+    const yes = $("askyes"), no = $("askno"), draw = $("askdraw");
+    if (yes && target)
+      yes.addEventListener("click", () => answerAsk(target, "yes"));
+    if (no && target)
+      no.addEventListener("click", () => answerAsk(target, "no"));
+    if (draw && target)
+      draw.addEventListener("click", () => startDraw(target));
+  } else {
+    const box = $("askspot").querySelector(".askcounts");
+    if (box) box.textContent = countsText;
+  }
+}
+// Teach list (v1.9.0, replacing the v1.6.0 review strip): the
+// waiting pictures as a full list under the ask — every
+// unanswered uncertain still, newest first, one row per
+// picture with a comfortably sized thumbnail, its time, and
+// what the app thought (AI confidence when the AI is on —
+// the v1.5.5 caption rule — the honest "from motion" label
+// when it isn't). The heading count is the ask's awaiting
+// count, the SAME source as the "Frames to label" tile.
+// Tapping a row focuses the SAME ask on that picture (all
+// three answers, the same /answer filing). Rebuilt only when
+// the queue changes (or the AI on/off caption rule flips),
+// so a refresh never yanks a picture mid-answer; answering
+// files the lesson server-side, the frame leaves the queue,
+// and the next tick rebuilds the list without that row —
+// no page reload.
+let teachListKey = "";
+function renderTeachList(s){
+  if (drawState) return;  // never rebuild under a drawing owner
+  const ask = s.ask || {frames: [], awaiting: 0};
+  const frames = ask.frames || [];
+  const ai = s.ai_status || {};
+  const key = frames.map(f => f.filename).join(",") + "|" +
+    (ai.ai_on ? "ai" : "motion") + "|" +
+    (focusedAsk && focusedAsk.kind === "uncertain"
+      ? focusedAsk.filename : "");
+  if (key === teachListKey) return;
+  teachListKey = key;
+  let html = '<div class="striplabel">Teach list — pictures ' +
+    'waiting (' + frames.length + ')</div>';
+  if (!frames.length){
+    html += '<div class="sub">No pictures waiting to teach ' +
+      'from right now — when the app isn\'t sure about a ' +
+      'picture, it will wait here.</div>';
+  } else {
+    html += '<div class="teachlist">' + frames.map(f => {
+      const what = ai.ai_on
+        ? (f.confidence !== null && f.confidence !== undefined
+            ? "the AI was " + Math.round(f.confidence * 100) +
+              "% sure — not sure enough"
+            : "no score recorded")
+        : "from motion — Movement set this one aside — " +
+          "the AI isn't on yet";
+      const focused = focusedAsk &&
+        focusedAsk.kind === "uncertain" &&
+        focusedAsk.filename === f.filename;
+      return '<div class="teachrow' + (focused ? " focused" : "") +
+        '" data-teach="' + esc(f.filename) +
+        '" title="Tap to answer about this picture">' +
+        '<img src="uncertain/' + encodeURIComponent(f.filename) +
+        '" alt="A picture waiting for an answer">' +
+        '<div><div class="twhen">' +
+        (f.timestamp ? esc(fmtTime(f.timestamp)) : "Time not recorded") +
+        '</div><div class="twhat">' + esc(what) + '</div></div></div>';
+    }).join("") + '</div>';
+  }
+  $("teachlist").innerHTML = html;
+  document.querySelectorAll("[data-teach]").forEach(row => {
+    row.addEventListener("click", () => {
+      focusedAsk = {kind: "uncertain",
+                    filename: row.getAttribute("data-teach")};
+      teachListKey = ""; askKey = ""; tick();
+    });
+  });
+}
+// Lessons you've given (v1.9.0): a READ-ONLY list of the
+// lessons already filed, newest first, from status.lessons
+// (verdicts.jsonl + the filed pictures, via feedback.py).
+// Capped server-side; when there are more than shown, a line
+// says so. No undo, no buttons — display only. Rebuilt only
+// when the lessons change. Collapsed by default (v1.11.0:
+// the owner found 25 big thumbnails too congested and long)
+// — a header row with the count, tap to expand/collapse.
+// Collapsing hides the list only; the lessons themselves
+// (verdicts + filed pictures) are training data and are
+// never deleted.
+let lessonsKey = "";
+let lessonsOpen = false;
+function renderLessons(s){
+  const lessons = Array.isArray(s.lessons) ? s.lessons : [];
+  const total = s.lessons_total || 0;
+  const key = lessons.map(l => l.verdict + ":" + l.stored_name +
+    ":" + l.ts).join(",") + "|" + total + "|" +
+    (lessonsOpen ? "open" : "shut");
+  if (key === lessonsKey) return;
+  lessonsKey = key;
+  let html = '<div class="striplabel"><button type="button" ' +
+    'class="strip-toggle" data-lessons-toggle aria-expanded="' +
+    (lessonsOpen ? "true" : "false") + '">' +
+    'Lessons you\'ve given (' + total + ')' +
+    '<span class="chev" aria-hidden="true">' +
+    (lessonsOpen ? "▾" : "▸") + '</span></button></div>';
+  if (!lessons.length){
+    html += '<div class="sub">No lessons yet — answers you ' +
+      'give above will show up here.</div>';
+  } else if (!lessonsOpen){
+    html += '<div class="sub">Collapsed — tap above to see the ' +
+      'latest ' + lessons.length + ' lessons.</div>';
+  } else {
+    if (total > lessons.length)
+      html += '<div class="sub">Showing latest ' +
+        lessons.length + ' of ' + total + ' lessons</div>';
+    const words = {yes: "Yes — that's Spike", no: "No",
+                   boxed: "Boxed"};
+    html += lessons.map(l =>
+      '<div class="lessonrow"><img src="lessons/' +
+      encodeURIComponent(l.verdict) + '/' +
+      encodeURIComponent(l.stored_name) +
+      '" alt="A lesson you gave">' +
+      '<div><div class="lverdict">' +
+      esc(words[l.verdict] || l.verdict) + '</div>' +
+      '<div class="lwhen">' + (l.ts ? esc(fmtTime(l.ts)) : "") +
+      '</div></div></div>').join("");
+  }
+  $("lessons").innerHTML = html;
+  const btn = document.querySelector("[data-lessons-toggle]");
+  if (btn) btn.addEventListener("click", () => {
+    lessonsOpen = !lessonsOpen;
+    lessonsKey = "";  // force a rebuild with the new state
+    renderLessons(s);
+  });
+}
+// Learning progress (v1.9.7): a readout of whether the AI
+// is actually detecting, and how its learning is going —
+// lessons given, frames still waiting. Rendered from the
+// status tick (mode, ai_status, classes, ask, lessons_total);
+// the full text report is the Download link beside it, which
+// Kris hands to Muse as the AI's feedback on what it is
+// getting wrong and what it still needs to learn.
+let learningKey = "";
+function renderLearning(s){
+  const ai = s.ai_status || {};
+  const ask = s.ask || {};
+  const classes = Array.isArray(s.classes) ? s.classes : [];
+  const key = [s.mode, ai.ai_on,
+    classes.map(c => c.name + ":" + c.present + ":" + c.confidence).join(","),
+    ask.yes, ask.no, ask.boxed, ask.awaiting,
+    s.lessons_total].join("|");
+  if (key === learningKey) return;
+  learningKey = key;
+  let html = "";
+  if (ai.ai_on){
+    html += '<div>AI detection is <b>on</b> — model'
+      + (ai.model_path ? ' ' + esc(ai.model_path) : '') + '.</div>';
+    const seen = classes.filter(c => c.present === true);
+    html += seen.length
+      ? '<div class="sub">Seeing now: ' + seen.map(c =>
+          esc(c.name) + (typeof c.confidence === "number"
+            ? " (" + c.confidence.toFixed(2) + ")" : "")).join(", ")
+        + '.</div>'
+      : '<div class="sub">Not seeing Spike right now.</div>';
+  } else {
+    html += '<div>AI detection is <b>off</b> — motion only, no model. '
+      + 'Nothing here is the AI recognising Spike.</div>';
+  }
+  html += '<div class="sub">Lessons given: ' + (s.lessons_total || 0)
+    + ' (yes ' + (ask.yes || 0) + ', no ' + (ask.no || 0)
+    + ', boxed ' + (ask.boxed || 0) + ') — frames waiting for your '
+    + 'answer: ' + (ask.awaiting || 0) + '.</div>';
+  $("learning").innerHTML = html;
+}
+// Draw the box (v1.6.0): the third answer. Drawing happens on
+// a STILL — for a live question the current live frame is
+// frozen first (the server hands out that one frame plus its
+// freeze id, and the save must present the same id, so the
+// lesson is the moment that was drawn on, never a later one).
+// Drag with mouse or touch; drag again to redo; then Save.
+async function startDraw(target){
+  drawState = {target: target, box: null, freezeId: null};
+  let src;
+  if (target.kind === "live"){
+    try {
+      const r = await fetch("liveframe.jpg", {cache: "no-store"});
+      if (!r.ok) throw new Error("no live frame");
+      drawState.freezeId = r.headers.get("X-Freeze-Id");
+      src = URL.createObjectURL(await r.blob());
+    } catch (e) {
+      drawState = null;
+      const msg = $("askmsg");
+      if (msg){
+        msg.className = "err";
+        msg.textContent = "Could not freeze the live view — try again.";
+      }
+      return;
+    }
+  } else if (target.kind === "snapshot"){
+    src = "snapshots/" + encodeURIComponent(target.filename);
+  } else {
+    src = "uncertain/" + encodeURIComponent(target.filename);
+  }
+  askKey = "draw:" + target.kind + ":" + target.filename;
+  $("askspot").innerHTML =
+    '<div class="asktitle">Draw a box around him</div>' +
+    '<div class="drawwrap" id="drawwrap">' +
+    '<img id="drawimg" src="' + src + '" alt="Draw on this picture">' +
+    '<div class="drawrect" id="drawrect"></div>' +
+    '<span class="handle" id="drawh0"></span>' +
+    '<span class="handle" id="drawh1"></span>' +
+    '<span class="handle" id="drawh2"></span>' +
+    '<span class="handle" id="drawh3"></span></div>' +
+    '<div class="askmeta">' +
+    (target.kind === "live"
+      ? 'This is a frozen frame from the live view — nobody can ' +
+        'draw on moving video. Drag a rectangle around him; ' +
+        'drag again to redo it.'
+      : 'Drag a rectangle around him; drag again to redo it.') +
+    '</div>' +
+    '<div class="askbtns">' +
+    '<button type="button" class="askbtn" id="drawsave" disabled>' +
+    'Save the box</button>' +
+    '<button type="button" class="askbtn no" id="drawcancel">' +
+    'Cancel</button></div><div id="askmsg"></div>';
+  const wrap = $("drawwrap"), rect = $("drawrect");
+  const save = $("drawsave");
+  const paint = () => {
+    if (!drawState.box){ rect.style.display = "none"; return; }
+    const b = normRect(drawState.box);
+    rect.style.display = "block";
+    rect.style.left = (b[0] * 100) + "%";
+    rect.style.top = (b[1] * 100) + "%";
+    rect.style.width = ((b[2] - b[0]) * 100) + "%";
+    rect.style.height = ((b[3] - b[1]) * 100) + "%";
+    const corners = [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]];
+    corners.forEach((c, i) => {
+      const h = $("drawh" + i);
+      h.style.display = "block";
+      h.style.left = (c[0] * 100) + "%";
+      h.style.top = (c[1] * 100) + "%";
+    });
+    const nb = normRect(drawState.box);
+    save.disabled = (nb[2] - nb[0]) < 0.01 || (nb[3] - nb[1]) < 0.01;
+  };
+  let dragStart = null;
+  wrap.addEventListener("pointerdown", ev => {
+    ev.preventDefault();
+    try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
+    dragStart = wrapFrac(wrap, ev);
+    drawState.box = [dragStart[0], dragStart[1], dragStart[0], dragStart[1]];
+    paint();
+  });
+  wrap.addEventListener("pointermove", ev => {
+    if (!dragStart) return;
+    const p = wrapFrac(wrap, ev);
+    drawState.box = [dragStart[0], dragStart[1], p[0], p[1]];
+    paint();
+  });
+  wrap.addEventListener("pointerup", () => { dragStart = null; });
+  save.addEventListener("click", () => {
+    if (drawState && drawState.box)
+      answerAsk(drawState.target, "boxed",
+                normRect(drawState.box), drawState.freezeId);
+  });
+  $("drawcancel").addEventListener("click", () => {
+    drawState = null; askKey = ""; tick();
+  });
+}
+async function answerAsk(target, verdict, box, freezeId){
+  const msg = $("askmsg");
+  if (msg){ msg.className = ""; msg.textContent = "Saving…"; }
+  const params = {token: FORM_TOKEN, verdict: verdict,
+                  source: target.kind, frame: target.filename};
+  if (box) params.box = box.map(v => v.toFixed(4)).join(",");
+  if (freezeId) params.freeze_id = freezeId;
+  try {
+    const r = await fetch("answer", {method: "POST",
+      body: new URLSearchParams(params)});
+    const out = await r.json();
+    if (out.ok){
+      drawState = null; focusedAsk = null; askKey = "";
+      tick();  // pull the next question (or the empty state) now
+    } else if (msg){
+      msg.className = "err";
+      msg.textContent = out.message || "Could not save that answer.";
+    }
+  } catch (e) {
+    // No raw exception text (v1.5.5): if the app was mid-
+    // restart the answer may still have landed — say so.
+    if (msg){ msg.className = "err";
+      msg.textContent = "Could not save that answer — if the " +
+        "app just restarted, check the counts before tapping again."; }
+  }
+}
+// Zones drawer (v1.6.0; Zones v2 in v1.7.0): its own
+// section, NOT inside Settings. The canvas is a frozen
+// frame from the live view when one is available, else the
+// newest snapshot — the hint line says which. Zones v2:
+// every zone can be removed, the owner can add their own
+// named marks, and a zone is drawn either as a Rectangle
+// (drag) or as an Outline (tap points around the thing;
+// tap the first point again or Finish outline to close).
+// Zones are drawn as filled outlines (an SVG polygon per
+// zone, semi-transparent fill + strong stroke + name label)
+// so they are unmistakable on the picture. All zones ride
+// the existing settings endpoint as their own scoped form
+// (_form: "zones", only zones_json — the server keeps the
+// three classic options in sync with it). Built once per
+// picture/values key so the 3-second refresh never yanks a
+// drag or a half-drawn outline.
+const ZONE_CLASSICS = [
+  {classic: "basking", key: "basking_zone", name: "Basking", color: "#f0b95c"},
+  {classic: "hide", key: "hide_zone", name: "Hide", color: "#56b6f5"},
+  {classic: "feed", key: "feed_zone", name: "Feed", color: "#63e6a4"},
+];
+// Kept for the settings-form fallback values and old names.
+const ZONE_META = ZONE_CLASSICS;
+const ZONE_DEFAULTS = {basking_zone: [0.55, 0.05, 0.95, 0.45],
+  hide_zone: [0.02, 0.55, 0.30, 0.95],
+  feed_zone: [0.40, 0.60, 0.60, 0.95]};
+const ZONE_PALETTE = ["#f472b6", "#a78bfa", "#fb923c", "#22d3ee",
+  "#e879f9", "#facc15", "#f87171", "#94a3b8"];
+let zonesKey = "", zonesList = null, zonesActiveId = null;
+let zonesMode = "rect", zonesDraft = null, zonesPending = null;
+let zonesRectDraft = null, zonesDragging = false, zonesDirty = false;
+let zonesCanvasInfo = null, zonesNameDraft = "";
+function zoneColor(z){
+  const classic = ZONE_CLASSICS.find(c => c.classic === z.classic);
+  if (classic) return classic.color;
+  if (!zonesList) return ZONE_PALETTE[0];
+  const customs = zonesList.filter(x => !x.classic);
+  return ZONE_PALETTE[Math.max(0, customs.indexOf(z)) % ZONE_PALETTE.length];
+}
+function zonePointsAttr(points){
+  return points.map(p => (p[0] * 100) + "," + (p[1] * 100)).join(" ");
+}
+function zoneRectPoints(r){
+  return [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
+}
+function paintZones(){
+  const svg = $("zonesvg"), labels = $("zonelabels");
+  if (!svg || !labels || !zonesList) return;
+  let shapes = "", chips = "";
+  const drawShape = (points, color, active, dashed) => {
+    shapes += '<polygon points="' + zonePointsAttr(points) +
+      '" fill="' + color + '40" stroke="' + color +
+      '" stroke-width="' + (active ? 1.1 : 0.6) +
+      '" stroke-linejoin="round"' +
+      (dashed ? ' stroke-dasharray="2,1.2"' : "") + '/>';
+  };
+  for (const z of zonesList){
+    const color = zoneColor(z);
+    const pts = z.shape === "rect"
+      ? zoneRectPoints([z.points[0][0], z.points[0][1],
+                        z.points[1][0], z.points[1][1]])
+      : z.points;
+    drawShape(pts, color, z.id === zonesActiveId && !zonesPending, false);
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    chips += '<span class="zonelabel" style="background:' + color +
+      ';left:' + (Math.min(...xs) * 100) + '%;top:' +
+      (Math.min(...ys) * 100) + '%">' + esc(z.name) + '</span>';
+  }
+  if (zonesRectDraft){
+    const r = normRect(zonesRectDraft);
+    drawShape(zoneRectPoints(r), "#ffffff", true, true);
+  }
+  if (zonesDraft && zonesDraft.points.length){
+    const pts = zonesDraft.points;
+    shapes += '<polyline points="' + zonePointsAttr(pts) +
+      '" fill="rgba(255,255,255,0.10)" stroke="#ffffff" ' +
+      'stroke-width="0.7" stroke-linejoin="round"/>';
+    pts.forEach((p, i) => {
+      shapes += '<circle cx="' + (p[0] * 100) + '" cy="' +
+        (p[1] * 100) + '" r="' + (i === 0 ? 1.5 : 1.1) +
+        '" fill="#ffffff" stroke="#08130c" stroke-width="0.3"/>';
+    });
+  }
+  svg.innerHTML = shapes;
+  labels.innerHTML = chips;
+  const finish = $("zonefinish");
+  if (finish) finish.disabled = !zonesDraft || zonesDraft.points.length < 3;
+}
+function validateZoneName(name){
+  const n = String(name || "").trim();
+  if (!n) return "Give the mark a name first.";
+  if (n.length > 40)
+    return "That name is too long (40 characters max).";
+  const reserved = ZONE_CLASSICS.find(
+    c => c.name.toLowerCase() === n.toLowerCase());
+  if (reserved && !(zonesList || []).some(z => z.classic === reserved.classic))
+    return "That is one of the three tracked zones — use its Add button below instead.";
+  const clash = (zonesList || []).some(
+    z => z.name.toLowerCase() === n.toLowerCase());
+  if (clash)
+    return "There's already a mark called \"" + n +
+      "\" — pick a different name.";
+  return null;
+}
+function addCustomMark(){
+  const msg = $("zonesmsg");
+  const err = validateZoneName(zonesNameDraft);
+  if (err){
+    if (msg){ msg.className = "err"; msg.textContent = err; }
+    return;
+  }
+  const name = zonesNameDraft.trim();
+  zonesPending = {id: "custom-" + Date.now().toString(36) + "-" +
+    Math.floor(Math.random() * 46656).toString(36),
+    name: name, classic: null};
+  zonesNameDraft = "";
+  if (msg){ msg.className = ""; msg.textContent = "Now draw the " +
+    name + " on the picture (" +
+    (zonesMode === "outline" ? "tap points around it" : "drag a rectangle") +
+    ")."; }
+  buildZones();
+}
+function addClassicMark(classic){
+  const meta = ZONE_CLASSICS.find(c => c.classic === classic);
+  if (!meta) return;
+  zonesPending = {id: meta.classic, name: meta.name, classic: meta.classic};
+  const msg = $("zonesmsg");
+  if (msg){ msg.className = ""; msg.textContent = "Now draw the " +
+    meta.name + " zone on the picture."; }
+  buildZones();
+}
+function cancelPending(){
+  zonesPending = null; zonesDraft = null; zonesRectDraft = null;
+  buildZones();
+}
+function removeZone(id){
+  // Remove this zone: a classic becomes unset (it can be
+  // drawn again from the Add row); a custom mark disappears.
+  // The removal saves through the same scoped zones save.
+  zonesList = (zonesList || []).filter(z => z.id !== id);
+  if (zonesActiveId === id)
+    zonesActiveId = zonesList.length ? zonesList[0].id : null;
+  zonesDraft = null;
+  zonesDirty = true;
+  buildZones();
+  saveZones();
+}
+function zonesTargetLabel(){
+  if (zonesPending) return zonesPending.name;
+  const z = (zonesList || []).find(x => x.id === zonesActiveId);
+  return z ? z.name : null;
+}
+function commitDrawn(shape, points){
+  if (zonesPending){
+    zonesList = zonesList || [];
+    zonesList.push({id: zonesPending.id, name: zonesPending.name,
+      classic: zonesPending.classic, shape: shape, points: points});
+    zonesActiveId = zonesPending.id;
+    zonesPending = null;
+  } else {
+    const z = (zonesList || []).find(x => x.id === zonesActiveId);
+    if (!z) return;
+    z.shape = shape; z.points = points;
+  }
+  zonesDirty = true;
+  buildZones();
+}
+function closeOutline(){
+  // Finish the outline: at least 3 points, closed into a
+  // polygon for the target zone (or the pending new mark).
+  if (!zonesDraft) return;
+  if (zonesDraft.points.length < 3){
+    const msg = $("zonesmsg");
+    if (msg){ msg.className = "err";
+      msg.textContent = "An outline needs at least 3 points — " +
+        "tap more points around it, or Cancel."; }
+    return;
+  }
+  const points = zonesDraft.points.map(p => p.slice());
+  zonesDraft = null;
+  commitDrawn("poly", points);
+}
+function undoOutlinePoint(){
+  if (!zonesDraft) return;
+  zonesDraft.points.pop();
+  if (!zonesDraft.points.length) zonesDraft = null;
+  paintZones();
+}
+function cancelOutline(){
+  zonesDraft = null;
+  buildZones();
+}
+function buildZones(){
+  const host = $("zones");
+  if (!host || !zonesCanvasInfo || !zonesCanvasInfo.source) return;
+  const zc = zonesCanvasInfo;
+  const src = zc.source === "live"
+    ? "liveframe.jpg?t=" + Date.now()
+    : "snapshots/" + encodeURIComponent(zc.snapshot);
+  const hint = zc.source === "live"
+    ? "Zones are drawn on a frozen frame from the live view."
+    : "Zones are drawn on the newest snapshot — no live frame was available.";
+  const missing = ZONE_CLASSICS.filter(
+    c => !(zonesList || []).some(z => z.classic === c.classic));
+  const active = (zonesList || []).find(z => z.id === zonesActiveId);
+  host.innerHTML =
+    '<div class="hint">' + esc(hint) + '</div>' +
+    '<div class="hint">Basking, Hide and Feed are the ones the app ' +
+    'tracks time in. Your other marks are labels on the picture — ' +
+    'the app doesn\'t track time in them.</div>' +
+    '<div class="zonechips">' + (zonesList || []).map(z =>
+      '<button type="button" class="zonechipbtn' +
+      (z.id === zonesActiveId && !zonesPending ? " active" : "") +
+      '" data-zonechip="' + esc(z.id) + '">' +
+      '<span class="dot" style="background:' + zoneColor(z) +
+      '"></span>' + esc(z.name) + '</button>').join("") + '</div>' +
+    '<div class="zonewrap" id="zonewrap"><img src="' + src +
+    '" alt="Picture for drawing the cage zones">' +
+    '<svg class="zonesvg" id="zonesvg" viewBox="0 0 100 100" ' +
+    'preserveAspectRatio="none" aria-hidden="true"></svg>' +
+    '<div class="zonelabels" id="zonelabels"></div></div>' +
+    (zonesPending
+      ? '<div class="hint">Drawing: <strong>' + esc(zonesPending.name) +
+        '</strong> — ' +
+        (zonesMode === "outline"
+          ? "tap points around it on the picture, then Finish outline."
+          : "drag a rectangle around it on the picture.") +
+        ' <button type="button" class="zonemodebtn" id="zonecancelpending">' +
+        'Cancel</button></div>'
+      : "") +
+    '<div class="zonecontrols">' +
+    '<span class="hint">Draw:</span>' +
+    '<button type="button" class="zonemodebtn' +
+    (zonesMode === "rect" ? " active" : "") +
+    '" data-zonemode="rect">Rectangle</button>' +
+    '<button type="button" class="zonemodebtn' +
+    (zonesMode === "outline" ? " active" : "") +
+    '" data-zonemode="outline">Outline</button>' +
+    (active && !zonesPending
+      ? '<button type="button" class="zoneremove" id="zoneremove">' +
+        'Remove this zone</button>' : "") +
+    '</div>' +
+    '<div class="zonedraftbar" id="zonedraftbar"' +
+    (zonesDraft ? "" : " hidden") + '>' +
+    '<button type="button" class="askbtn" id="zonefinish">Finish outline</button>' +
+    '<button type="button" class="zonemodebtn" id="zoneundo">Undo point</button>' +
+    '<button type="button" class="zonemodebtn" id="zonecancel">Cancel drawing</button>' +
+    '<span class="hint">Tap the first point again to close the outline.</span></div>' +
+    '<div class="hint">' +
+    (zonesMode === "outline"
+      ? "Tap a zone name, then tap points around it on the picture. " +
+        "Tap the first point again (or Finish outline) to close it."
+      : "Tap a zone name, then drag a new rectangle for it on the picture.") +
+    ' Repeat for each zone. Removals save right away; a newly drawn zone needs Save zones.</div>' +
+    '<div class="zoneadd">' +
+    '<input type="text" id="zonename" maxlength="40" ' +
+    'placeholder="Name a mark — Rock, Log, Supply tub, Water dish…" ' +
+    'value="' + esc(zonesNameDraft) + '">' +
+    '<button type="button" class="savebtn" id="zoneadd">Add a mark</button>' +
+    missing.map(c =>
+      '<button type="button" class="zonemodebtn" data-addclassic="' +
+      c.classic + '">Add ' + c.name + '</button>').join("") +
+    '</div>' +
+    '<button type="button" class="savebtn" id="zonessave">' +
+    'Save zones</button>';
+  paintZones();
+  document.querySelectorAll("[data-zonechip]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      zonesActiveId = btn.getAttribute("data-zonechip");
+      zonesPending = null; zonesDraft = null;
+      buildZones();
+    });
+  });
+  document.querySelectorAll("[data-zonemode]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      zonesMode = btn.getAttribute("data-zonemode");
+      zonesDraft = null; zonesRectDraft = null;
+      buildZones();
+    });
+  });
+  document.querySelectorAll("[data-addclassic]").forEach(btn => {
+    btn.addEventListener("click", () =>
+      addClassicMark(btn.getAttribute("data-addclassic")));
+  });
+  const nameInput = $("zonename");
+  if (nameInput) nameInput.addEventListener("input", () => {
+    zonesNameDraft = nameInput.value;
+  });
+  const addBtn = $("zoneadd");
+  if (addBtn) addBtn.addEventListener("click", addCustomMark);
+  const removeBtn = $("zoneremove");
+  if (removeBtn) removeBtn.addEventListener("click", () => {
+    if (zonesActiveId) removeZone(zonesActiveId);
+  });
+  const cancelPendingBtn = $("zonecancelpending");
+  if (cancelPendingBtn)
+    cancelPendingBtn.addEventListener("click", cancelPending);
+  const finishBtn = $("zonefinish");
+  if (finishBtn) finishBtn.addEventListener("click", closeOutline);
+  const undoBtn = $("zoneundo");
+  if (undoBtn) undoBtn.addEventListener("click", undoOutlinePoint);
+  const cancelBtn = $("zonecancel");
+  if (cancelBtn) cancelBtn.addEventListener("click", cancelOutline);
+  const wrap = $("zonewrap");
+  let dragStart = null;
+  wrap.addEventListener("pointerdown", ev => {
+    if (!zonesPending && !zonesActiveId){
+      const msg = $("zonesmsg");
+      if (msg){ msg.className = "";
+        msg.textContent = "Add a mark or a zone first, then draw it."; }
+      return;
+    }
+    ev.preventDefault();
+    const p = wrapFrac(wrap, ev);
+    if (zonesMode === "outline"){
+      if (!zonesDraft) zonesDraft = {points: [p]};
+      else if (zonesDraft.points.length >= 3 &&
+               Math.hypot(p[0] - zonesDraft.points[0][0],
+                          p[1] - zonesDraft.points[0][1]) < 0.035){
+        // Tapping the first point again closes the outline.
+        closeOutline();
+        return;
+      } else zonesDraft.points.push(p);
+      const bar = $("zonedraftbar"); if (bar) bar.hidden = false;
+      paintZones();
+      return;
+    }
+    try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
+    zonesDragging = true;
+    dragStart = p;
+    zonesRectDraft = [p[0], p[1], p[0], p[1]];
+    paintZones();
+  });
+  wrap.addEventListener("pointermove", ev => {
+    if (!dragStart || zonesMode !== "rect") return;
+    const p = wrapFrac(wrap, ev);
+    zonesRectDraft = [dragStart[0], dragStart[1], p[0], p[1]];
+    paintZones();
+  });
+  wrap.addEventListener("pointerup", ev => {
+    if (!dragStart || zonesMode !== "rect") return;
+    const p = wrapFrac(wrap, ev);
+    const r = normRect([dragStart[0], dragStart[1], p[0], p[1]]);
+    dragStart = null; zonesDragging = false; zonesRectDraft = null;
+    if (r[2] - r[0] < 0.01 || r[3] - r[1] < 0.01){
+      const msg = $("zonesmsg");
+      if (msg){ msg.className = "err";
+        msg.textContent = "That rectangle is too small — drag a bigger one."; }
+      paintZones();
+      return;
+    }
+    commitDrawn("rect", [[r[0], r[1]], [r[2], r[3]]]);
+  });
+  $("zonessave").addEventListener("click", saveZones);
+}
+function renderZones(s){
+  if (zonesDragging) return;  // never rebuild mid-drag
+  const zc = s.zones_canvas || {source: null, snapshot: null};
+  const serverZones = Array.isArray(s.zones) ? s.zones : [];
+  const key = (zc.source || "none") + "|" + (zc.snapshot || "") +
+    "|" + JSON.stringify(serverZones);
+  if (zonesDirty || zonesDraft || zonesPending){
+    // Local work in progress wins over the 3-second refresh.
+    if (!zonesCanvasInfo && zc.source){
+      zonesCanvasInfo = zc;
+      buildZones();
+    }
+    return;
+  }
+  if (key === zonesKey) return;
+  zonesKey = key;
+  zonesCanvasInfo = zc;
+  zonesList = serverZones.map(z => ({
+    id: String(z.id), name: String(z.name),
+    classic: z.classic || null, shape: z.shape,
+    points: (z.points || []).map(p => [Number(p[0]), Number(p[1])]),
+  }));
+  if (!zonesList.some(z => z.id === zonesActiveId))
+    zonesActiveId = zonesList.length ? zonesList[0].id : null;
+  if (!zc.source){
+    $("zones").innerHTML =
+      '<div class="sub">No picture yet — once the camera has ' +
+      'taken a snapshot, you can draw the cage zones here.</div>';
+    return;
+  }
+  buildZones();
+}
+async function saveZones(){
+  const msg = $("zonesmsg");
+  if (msg){ msg.className = ""; msg.textContent = "Saving…"; }
+  const clean = (zonesList || []).map(z => ({
+    id: z.id, name: z.name, classic: z.classic || null,
+    shape: z.shape,
+    points: z.points.map(p => [Number(p[0].toFixed(4)),
+                                Number(p[1].toFixed(4))]),
+  }));
+  const params = {token: FORM_TOKEN, _form: "zones",
+                  zones_json: JSON.stringify(clean)};
+  try {
+    const r = await fetch("settings", {method: "POST",
+      body: new URLSearchParams(params)});
+    const out = await r.json();
+    if (msg){
+      msg.className = out.ok ? "ok" : "err";
+      msg.textContent = out.message ||
+        (out.ok ? "Saved." : "Save failed.");
+    }
+    if (out.ok){ zonesDirty = false; zonesKey = ""; tick(); }
+  } catch (e) {
+    // Same v1.5.5 rule as the two form saves: no raw exception
+    // text — poll status and verify the zones landed.
+    await recoverSave(msg, Object.entries(params));
+    if (msg && msg.className === "ok") zonesDirty = false;
+  }
+}
+async function tick(){
+  try {
+    const r = await fetch("api/status", {cache: "no-store"});
+    if (r.ok) render(await r.json());
+  } catch (e) { /* next tick retries */ }
+}
+tick();
+const copyBtn = $("copyreport");
+if (copyBtn) copyBtn.addEventListener("click", copyReport);
+// Tabs (v1.12.2): the bar's buttons switch sections —
+// plain show/hide, no navigation, no page reload.
+document.querySelectorAll("[data-tab]").forEach(function(btn){
+  btn.addEventListener("click", function(){
+    showTab(btn.getAttribute("data-tab"));
+  });
+});
+const diagBtn = $("rundiag");
+if (diagBtn) diagBtn.addEventListener("click", runDiagnostics);
+const connBtn = $("testconn");
+if (connBtn) connBtn.addEventListener("click", testConnection);
+const feedBtn = $("logfeed");
+if (feedBtn) feedBtn.addEventListener("click", logFeeding);
+// Sign in to Kaggle (Learn on its own): the login section lives
+// in the Teach tab. Status is loaded on page load and after
+// every learn action — not on the 3-second tick, so a test or
+// sign-in is never re-run by a refresh. All three POSTs carry
+// the current form token, like Settings. The key field is never
+// filled from status (status carries token_set only), and the
+// key is never shown back. Test login posts what is typed;
+// sign-in saves it; log out wipes it. A sign-in or log out
+// restarts the app to apply, like a Settings save.
+async function loadLearn(){
+  const statusEl = $("learn-login-status");
+  const textEl = $("learn-status-text");
+  if (!statusEl) return;
+  try {
+    const r = await fetch("api/learn/status", {cache: "no-store"});
+    if (!r.ok) return;
+    const s = await r.json();
+    if (s.token_set && s.username){
+      statusEl.innerHTML = "Logged in as <strong>" + esc(s.username) + "</strong>.";
+    } else {
+      statusEl.innerHTML = '<span class="sub">Not signed in to Kaggle.</span>';
+    }
+    if (textEl){
+      // Cycle states (v1.12.9) outrank the generic on/off line:
+      // the owner needs to see where a cycle stands at a glance.
+      const cycleText = {
+        triggered: "New lessons reached the retrain threshold — tap Prepare package to stage them.",
+        prepared: "Package staged from your lessons — training from the panel is still being built, so nothing has been uploaded or trained yet.",
+        training: "A retrain cycle is training on Kaggle's GPU — detection keeps running.",
+        awaiting_approval: "A new model finished training and passed the gate — tap Approve new model to install it, or Reject candidate to keep the running model.",
+        promoted: "A new model was promoted after approval — tap Roll back model if it behaves worse.",
+        refused: "The last candidate was rejected — the running model stays.",
+        failed: "The last cycle failed — check the status and try again.",
+        rolled_back: "Rolled back to the previous model.",
+      };
+      if (s.status && cycleText[s.status]){
+        textEl.textContent = cycleText[s.status];
+      } else {
+        textEl.textContent = s.enabled
+          ? "Learning is on — lessons package at threshold, Kaggle trains, and you approve each new model here."
+          : (s.token_set
+             ? "Signed in, but learning is off — turn it on separately. Signing in alone starts no training."
+             : "Learning is off.");
+      }
+    }
+  } catch (e) { /* panel still loading: leave the placeholder */ }
+}
+async function learnPost(path, params, msgEl){
+  params.set("token", FORM_TOKEN);
+  try {
+    const r = await fetch(path, {method: "POST", body: params});
+    const out = await r.json();
+    if (msgEl) msgEl.textContent = out.message || (out.ok ? "Done." : "Failed.");
+    return out;
+  } catch (e) {
+    if (msgEl) msgEl.textContent = "Could not reach the app — it may be restarting. Reload the page and check the login status.";
+    return {ok: false};
+  }
+}
+const learnForm = $("learn-signin-form");
+if (learnForm) learnForm.addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const params = new URLSearchParams(new FormData(ev.target));
+  const out = await learnPost("api/learn/signin", params, $("learnmsg"));
+  if (out.ok) setTimeout(loadLearn, 3000);
+});
+const learnTestBtn = $("learn-test");
+if (learnTestBtn) learnTestBtn.addEventListener("click", async () => {
+  const params = new URLSearchParams();
+  params.set("learn_kaggle_username", $("learn-username") ? $("learn-username").value : "");
+  params.set("learn_kaggle_api_key", $("learn-kaggle-key") ? $("learn-kaggle-key").value : "");
+  await learnPost("api/learn/test", params, $("learnmsg"));
+});
+const learnLogoutBtn = $("learn-logout");
+if (learnLogoutBtn) learnLogoutBtn.addEventListener("click", async () => {
+  const out = await learnPost("api/learn/logout", new URLSearchParams(), $("learnmsg"));
+  if (out.ok) setTimeout(loadLearn, 3000);
+});
+// Learn cycle controls (v1.12.9): Prepare stages a local
+// package (no restart, no Kaggle call); Approve/Roll back
+// change the model via the Settings writer path (restart,
+// like a Settings save); Reject installs nothing.
+const learnPrepareBtn = $("learn-prepare");
+if (learnPrepareBtn) learnPrepareBtn.addEventListener("click", async () => {
+  await learnPost("api/learn/prepare", new URLSearchParams(), $("learnmsg"));
+  loadLearn();
+});
+const learnApproveBtn = $("learn-approve");
+if (learnApproveBtn) learnApproveBtn.addEventListener("click", async () => {
+  const out = await learnPost("api/learn/approve", new URLSearchParams(), $("learnmsg"));
+  if (out.ok) setTimeout(loadLearn, 3000); else loadLearn();
+});
+const learnStartBtn = $("learn-start");
+if (learnStartBtn) learnStartBtn.addEventListener("click", async () => {
+  await learnPost("api/learn/start", new URLSearchParams(), $("learnmsg"));
+  loadLearn();
+});
+const learnRejectBtn = $("learn-reject");
+if (learnRejectBtn) learnRejectBtn.addEventListener("click", async () => {
+  await learnPost("api/learn/reject", new URLSearchParams(), $("learnmsg"));
+  loadLearn();
+});
+const learnRollbackBtn = $("learn-rollback");
+if (learnRollbackBtn) learnRollbackBtn.addEventListener("click", async () => {
+  const out = await learnPost("api/learn/rollback", new URLSearchParams(), $("learnmsg"));
+  if (out.ok) setTimeout(loadLearn, 3000); else loadLearn();
+});
+loadLearn();
+setInterval(tick, 3000);
+</script>
+</body>
+</html>
+"""
+
+
+class PanelState:
+    """Latest detector state for the panel; the worker writes, the
+    HTTP handler reads. Plain data only — no behaviour attached."""
+
+    def __init__(self, camera_entity: str, mode: str, snapshot_dir: str,
+                 uncertain_dir: str = "", settings: dict | None = None,
+                 sampler=None, settings_fields: list | None = None,
+                 on_save=None, update_checker=None, model_dir: str = "",
+                 feedback_root: str = "", model_downloader=None,
+                 crash_log_dir: str = "", activity_summary=None,
+                 tracker=None, diagnostics_provider=None,
+                 test_connection=None, learn_state_path: str = "",
+                 learn_test_runner=None, learn_cycle_starter=None):
+        # "What to look for" chooser (v1.5.3): the folder the panel
+        # scans, display-only, for model files the owner can pick
+        # as model_path (main.py passes /share/animal_detector).
+        # Empty means no scan — the chooser then offers no files.
+        self._model_dir = model_dir or ""
+        # Ask spot (v1.5.4): where app/feedback.py files the
+        # owner's Yes/No verdicts as training lessons. main.py
+        # passes the configured feedback_root; the default is
+        # feedback.py's own live default.
+        self.feedback_root = feedback_root or feedback.DEFAULT_FEEDBACK_ROOT
+        # Model download (v1.5.4): the caller-supplied downloader
+        # (app/model_download.ModelDownloader) behind the Teach
+        # spot's "Download Spike's model" button. None means the
+        # button is not offered and POST /model/download refuses.
+        self._model_downloader = model_downloader
+        # Full app report (v1.9.0): the folder crash reports
+        # are written to (app/main.py's crash_log_dir; the
+        # report lists NAMES only, never file contents), and
+        # an optional callable returning today's activity
+        # snapshots — one today_snapshot dict per class, as
+        # app/activity.py's ActivityTracker produces them.
+        # Either may be absent: the report then says so
+        # instead of inventing the section.
+        self._crash_log_dir = crash_log_dir or ""
+        self._activity_summary = activity_summary
+        # v1.10.0: the activity tracker (for hourly/trend/timeline/
+        # feeding), the diagnostics provider (Worker.run_diagnostics)
+        # and the camera test-connection callable (Worker).
+        # All optional — a panel without a worker reports "not
+        # available" for those sections instead of inventing data.
+        self._tracker = tracker
+        self._diagnostics_provider = diagnostics_provider
+        self._test_connection = test_connection
+        # In-app Kaggle login (Learn on its own): the state file
+        # holds status/counts/metrics/model paths only — never
+        # the key (see app/learn.py). The test runner is
+        # injectable so tests never touch Kaggle; None means
+        # the real Kaggle CLI via learn.test_connection.
+        self._learn_state_path = (learn_state_path
+                                  or learn.DEFAULT_STATE_PATH)
+        self._learn_test_runner = learn_test_runner
+        self._learn_cycle_starter = learn_cycle_starter
+        self._diagnostics_last: dict | None = None
+        # Frame-source history (v1.10.0, rebased v1.10.4):
+        # every frame-source change the worker records,
+        # newest last, capped at 20 — "stream" / "snapshot" /
+        # "no frame" — because that is what changes. The full
+        # report labels the history as frame-source changes,
+        # so the heading never lies about what the entries are.
+        self._source_history: list[dict] = []
+        self._inference_reused: int = 0
+        self._inference_runs: int = 0
+        self.camera_entity = camera_entity
+        self.mode = mode
+        self.snapshot_dir = snapshot_dir
+        self.uncertain_dir = uncertain_dir
+        # Display extras (v1.5.2): the resolved settings, with
+        # credential values already masked by the caller, and the
+        # host health sampler.
+        self._settings = dict(settings) if settings else {}
+        self._sampler = sampler if sampler is not None else SysStats()
+        # The settings form (v1.5.2): field descriptors from the
+        # caller plus the ONE save callback (app/selfconfig.py via
+        # main.py). The per-boot random token is the CSRF fence:
+        # the page is served with it embedded, and POST /settings
+        # must present it back.
+        self._settings_fields = list(settings_fields) if settings_fields \
+            else []
+        self._on_save = on_save
+        self.form_token = secrets.token_urlsafe(24)
+        # Update banner (v1.5.2): a callable returning
+        # {"current", "latest", "slug"} when the Supervisor reports
+        # a newer version of this add-on, else None (app/selfconfig
+        # .UpdateChecker, throttled there). The panel only LINKS to
+        # the app's Home Assistant page — an add-on cannot update
+        # itself, and this page never tries.
+        self._update_checker = update_checker
+        self.started_at = datetime.now().astimezone().isoformat()
+        self._lock = threading.Lock()
+        self._frame: bytes | None = None
+        self._frame_at: str | None = None
+        self._present: dict = {}
+        self._confidence: dict = {}
+        self._last_seen: dict = {}
+        self._camera_ok: bool | None = None
+        # Last fetch error, verbatim (v1.9.3): shown in status()
+        # and the full report so the panel says WHY the camera
+        # is down, not just that it is. None while fetching.
+        self._camera_error: str | None = None
+        # Frame source (v1.9.5): where the last good frame came
+        # from — "stream" or "snapshot" — and which camera
+        # entity it came from. Shown in status() and the full
+        # report so the owner can see which path is carrying
+        # the picture. None until the first good frame.
+        self._frame_source: str | None = None
+        self._frame_entity: str | None = None
+        # Inference source (v1.12.0): the chosen mode and the
+        # plain-words label of the active source (RTSP host
+        # only, never the full URL; HA entity id). The worker
+        # hands both in via update() each cycle; the settings
+        # dict seeds the mode so the panel reads right before
+        # the first update lands.
+        self._source_mode: str = str(
+            (settings or {}).get("source_mode", "direct_rtsp")
+            or "direct_rtsp")
+        self._source_label: str | None = None
+        # Model provenance (v1.12.0): the detector's recorded
+        # engine / provider / SHA / label-map facts, handed in
+        # by the worker via update(). None until then.
+        self._model_provenance: dict | None = None
+        # Camera status (v1.11.0, RTSP wording; v1.12.0: HA
+        # wording when that mode is chosen): the worker's
+        # plain-words connection state ("Connecting to RTSP
+        # stream" / "Connecting to Home Assistant camera",
+        # "Connected — receiving frames", "RTSP stream
+        # unavailable — retrying" / "Home Assistant camera
+        # unavailable — retrying", "Waiting for a camera
+        # choice"), when the last good frame arrived, how
+        # many frame fetches failed in a row, and the last
+        # failure — the panel home's "Camera: ..." line and
+        # the full report show it as-is. A machine value
+        # handed in via update() is translated to plain words
+        # there.
+        self._camera_status = (
+            "Connecting to Home Assistant camera"
+            if self._source_mode == "home_assistant_camera"
+            else "Connecting to RTSP stream")
+        self._camera_last_frame_at: str | None = None
+        self._camera_failures = 0
+        self._camera_last_error: str | None = None
+        # Audio / handling (v1.11.0): whether listening is
+        # on, the audio track's state ("off" / "listening" /
+        # "no_audio" / "error"), the last loudness level and
+        # spike time, the last possible-handling event, and
+        # the last audio error. Plain data only — never audio.
+        self._audio_enabled = False
+        self._audio_status = "off"
+        self._audio_last_rms: float | None = None
+        self._audio_last_spike_at: str | None = None
+        self._audio_last_handling: dict | None = None
+        self._audio_error: str | None = None
+        # Video decode (v1.11.0, old hardware): "vaapi"
+        # (GPU) or "cpu", and whether the VA-API attempt
+        # failed and fell back to CPU.
+        self._hwaccel = "cpu"
+        self._vaapi_fallback = False
+        self._vaapi_render_node = None
+        self._vaapi_driver = None
+        self._stream_codec = None
+        self._codec_gate_cpu = False
+        self._stale = False
+        self._failures_today = 0
+        self._meta: dict = {}
+        self._events: deque = deque(maxlen=60)
+        self._live = None  # RTSP source (app/rtsp_source.py)
+        # Teach-live overlay (v1.6.0): the worker's current best
+        # detection candidate {"label", "confidence", "box"} as
+        # handed in via update(candidate=...), or None when the
+        # last cycle had no candidate at all. Plain data the
+        # worker measured — the panel never invents one.
+        self._candidate: dict | None = None
+        # Show the detection (v1.7.1): the latest cycle's
+        # threshold-passing detections (ALL of them, each
+        # {"label", "confidence", "box"}) as handed in via
+        # update(detections=...), plus the frame time those
+        # detections and the unsure candidate were computed
+        # from. Under the v1.7.1 split the worker hands
+        # `candidate` ONLY for the best unsure-band candidate
+        # and only when no detection passed, so the overlay's
+        # three states are: detections non-empty (DETECTED),
+        # else candidate in the unsure band (UNSURE), else
+        # nothing. _detection_frame_at binds the data to its
+        # frame: a box is drawn on a stills surface only when
+        # it matches the frame on show.
+        self._detections: list = []
+        self._detection_frame_at: str | None = None
+        # The last frame frozen via freeze_live_frame(), with
+        # its freeze id: a draw-the-box save for the live moment
+        # must present the id, so the lesson filed is the exact
+        # frame the owner drew on.
+        self._frozen_live: bytes | None = None
+        self._frozen_live_id = 0
+        self._freeze_counter = 0
+
+    def attach_live(self, source) -> None:
+        """Attach the optional live-view source (latest()/ok()).
+
+        The source is a frame grabber only — the panel reads frames
+        from it exactly like it reads its own state, and nothing
+        about it (including any stream URL) is ever exposed here.
+        """
+        with self._lock:
+            self._live = source
+
+    def has_live(self) -> bool:
+        """True when a live-view source is attached (configured)."""
+        with self._lock:
+            return self._live is not None
+
+    def live_latest(self) -> tuple[bytes | None, int]:
+        """Newest live frame + sequence from the attached source,
+        or (None, 0) when no live view is attached."""
+        with self._lock:
+            source = self._live
+        if source is None:
+            return None, 0
+        return source.latest()
+
+    def live_source(self):
+        """The attached live source object (or None). Plain reads
+        only — the handler uses it for the viewer gate below."""
+        with self._lock:
+            return self._live
+
+    def acquire_live_source(self):
+        """Acquire the attached live source and return it.
+
+        Like live_acquire() but hands the caller the source
+        object it acquired, so a streaming request can keep
+        reading (and finally release) THAT source even if the
+        panel swaps in a different one mid-request — the
+        in-flight request keeps its old source and releases
+        that same one, never the new one.
+        Returns None when no source is attached, or when a
+        gated source refuses inside its failure cooldown.
+        """
+        with self._lock:
+            source = self._live
+        if source is None:
+            return None
+        acquire = getattr(source, "acquire", None)
+        if acquire is None:
+            return source
+        return source if acquire() else None
+
+    def live_acquire(self) -> bool:
+        """Register one stream viewer with the attached source.
+
+        The RTSP source (v1.11.0) is always on: acquire is a
+        no-op that always accepts. The method stays so the
+        streaming handler need not know the source kind."""
+        source = self.live_source()
+        if source is None:
+            return False
+        acquire = getattr(source, "acquire", None)
+        if acquire is None:
+            return True
+        return bool(acquire())
+
+    def live_release(self) -> None:
+        """Unregister one stream viewer (a no-op for the
+        always-on RTSP source)."""
+        source = self.live_source()
+        if source is None:
+            return
+        release = getattr(source, "release", None)
+        if release is not None:
+            release()
+
+    def live_failed(self) -> bool:
+        """True when the attached source reports a failed stream."""
+        source = self.live_source()
+        if source is None:
+            return False
+        failed = getattr(source, "failed", None)
+        return bool(failed()) if failed is not None else False
+
+    def set_meta(self, **kw) -> None:
+        with self._lock:
+            self._meta.update(kw)
+
+    def parse_settings_form(self, form: dict, *, only=None,
+                            skip_absent=None) -> tuple[dict | None, str | None]:
+        """Convert a flat submitted form (key -> string) to typed
+        option values using the field descriptors.
+
+        Returns (submitted, None) or (None, error). Password fields
+        pass through as strings — "" means "keep current" and is
+        resolved by the writer, never here. A value that cannot be
+        parsed is an error, and nothing is saved.
+
+        Scoping (v1.5.4, the two-form fence): by default a field
+        ABSENT from the form is parsed anyway, from a fabricated
+        empty value — the behaviour the single full settings form
+        has always relied on. That is a trap once a second form
+        exists: the Teach-the-AI mini-form carries only
+        model_path, and the settings form no longer renders
+        model_path at all, so an unscoped parse would fabricate
+        values for the other form's fields and the writer would
+        save those fabrications over the real values. So:
+
+        - ``only``: parse exactly these keys (the teach post —
+          the writer then merges just model_path over the current
+          options and every other value survives untouched);
+        - ``skip_absent``: for these keys, absence means "not
+          this form's field — leave it out entirely" instead of
+          fabricating (the settings post and model_path).
+        """
+        submitted: dict = {}
+        for field in self._settings_fields:
+            key, kind = field["key"], field["kind"]
+            if only is not None and key not in only:
+                continue
+            raw = form.get(key)
+            if raw is None and skip_absent and key in skip_absent:
+                continue
+            try:
+                if kind == "bool":
+                    submitted[key] = raw is not None and str(raw).lower() \
+                        not in ("", "0", "false", "off")
+                elif kind in ("int", "port"):
+                    submitted[key] = int(str(raw).strip())
+                elif kind == "float":
+                    submitted[key] = float(str(raw).strip())
+                elif kind == "zone":
+                    parts = [p.strip() for p in str(raw).split(",")]
+                    values = [float(p) for p in parts if p != ""]
+                    if len(values) == 4:
+                        # Normalise at parse (v1.6.0, for the
+                        # Zones drawer's drags): clamp every
+                        # value to the frame and order the
+                        # corners, so a drag in any direction —
+                        # or a hand-typed field — lands as a
+                        # valid rectangle. The writer still runs
+                        # config.validate_config over the result:
+                        # this is preprocessing, not a parallel
+                        # validation. A sliver under 1% of the
+                        # frame per side is not a zone.
+                        values = [
+                            min(1.0, max(0.0, v)) for v in values]
+                        x1, x2 = sorted((values[0], values[2]))
+                        y1, y2 = sorted((values[1], values[3]))
+                        if x2 - x1 < 0.01 or y2 - y1 < 0.01:
+                            return None, (
+                                f"{key}: zone is too small "
+                                "(min 0.01 of the frame per side)")
+                        values = [x1, y1, x2, y2]
+                    submitted[key] = values
+                elif kind == "zones_json":
+                    # Zones v2 storage: the string passes
+                    # through as-is here; structural validation
+                    # is config.validate_config's job, run by
+                    # the writer before anything is written,
+                    # and it derives the synced classic options.
+                    # A malformed value is therefore a clean
+                    # save refusal, never a partial write. An
+                    # absent zones_json under `only` (a legacy
+                    # classic-keys zones post) fabricates "",
+                    # which the handler's scoping avoids — see
+                    # _save_settings.
+                    submitted[key] = "" if raw is None else str(raw)
+                elif kind == "strlist":
+                    submitted[key] = [
+                        p.strip() for p in str(raw or "").split(",")
+                        if p.strip()]
+                else:  # str, password, log_level
+                    submitted[key] = "" if raw is None else str(raw)
+            except (TypeError, ValueError):
+                return None, f"{key}: could not read {raw!r} as {kind}"
+        return submitted, None
+
+    def save_settings(self, submitted: dict) -> tuple[bool, str]:
+        """Hand a parsed form to the caller's save callback."""
+        if self._on_save is None:
+            return False, "Settings cannot be saved from this page."
+        ok, message = self._on_save(submitted)
+        if ok:
+            self._apply_saved_settings(submitted)
+        return ok, message
+
+    def _apply_saved_settings(self, submitted: dict) -> None:
+        """Refresh the panel's own settings from a save that
+        succeeded, so status() reports the new values at once
+        instead of the startup values until the restart.
+
+        This is the Zones-removal fix (v1.9.1): the writer
+        (SelfConfigWriter) keeps its own copy, but the panel
+        kept the startup copy — so after removing a zone the
+        next 3-second tick handed the drawer the OLD zones and
+        the removed zone popped straight back on the picture.
+        Tapping "Save zones" after that (as the hint told the
+        owner to) then re-saved it for real. Blank password
+        fields are skipped (blank means "keep current" — the
+        writer resolves that, and the panel must not overwrite
+        the stored value with ""). A zones_json save also syncs
+        the three classic options, exactly as validate_config
+        does on the writer side.
+        """
+        kinds = {f["key"]: f["kind"] for f in self._settings_fields}
+        with self._lock:
+            for key, value in submitted.items():
+                if kinds.get(key) == "password" and value == "":
+                    continue
+                self._settings[key] = value
+            raw = submitted.get("zones_json")
+            if isinstance(raw, str) and raw.strip() != "":
+                try:
+                    zones = parse_zones_json(raw)
+                except ConfigError:
+                    zones = None
+                if zones is not None:
+                    for key, rect in sync_classic_zones(zones).items():
+                        self._settings[key] = rect
+
+    # -- Kaggle login (Learn on its own, in-app) -------------------
+    # Kaggle has no OAuth popup for this API, so the username +
+    # API key form IS the Kaggle login — the panel says so
+    # plainly and never promises an OAuth redirect.
+    # Storage: ONLY Supervisor options (learn_kaggle_username
+    # str, learn_kaggle_api_key schema password), via the same
+    # on_save callback as Settings (deferred restart, like a
+    # Settings save). The key is never written to the learn
+    # state file, never put into PanelState._settings (the
+    # masked value "set" is stored there instead), never
+    # logged, and never returned by any endpoint — status
+    # carries token_set (bool) and username only.
+    # Test login tests exactly what the user typed, without
+    # saving anything: the panel never receives a saved key
+    # (blank = keep), so a saved key cannot be re-tested
+    # without retyping it — that is the price of never
+    # showing the key back. Signing in does NOT turn
+    # learning on: learn_enabled stays as it was until the
+    # user opts in separately.
+    def learn_status(self) -> dict:
+        state = learn.load_state(self._learn_state_path)
+        settings = dict(self._settings)
+        username = str(settings.get("learn_kaggle_username")
+                       or state.get("username") or "")
+        raw_key = settings.get("learn_kaggle_api_key")
+        token_set = (raw_key == "set") or (
+            isinstance(raw_key, str) and raw_key.strip()
+            not in ("", "not set") and raw_key != "set")
+        # A raw key in settings (only possible in a test fixture
+        # — production settings are masked by panel_settings)
+        # still only counts as token_set; it is never copied out.
+        enabled = bool(settings.get("learn_enabled"))
+        if not token_set:
+            status = "signed_out"
+        elif enabled:
+            status = (state.get("status") if state.get("status")
+                      in ("triggered", "prepared", "training",
+                          "awaiting_approval", "promoted",
+                          "refused", "failed", "rolled_back")
+                      else "signed_in_ready")
+        else:
+            status = "off"
+        out = learn.public_state(state)
+        out.update({"username": username, "token_set": bool(token_set),
+                    "enabled": enabled, "status": status})
+        return out
+
+    def learn_signin(self, username: str, key: str) -> tuple[bool, str]:
+        username = str(username or "").strip()
+        key = str(key or "")
+        if not username or not key:
+            return False, "Type both a Kaggle username and an API key."
+        if self._on_save is None:
+            return False, "Sign-in cannot be saved from this page."
+        ok, message = self._on_save({
+            "learn_kaggle_username": username,
+            "learn_kaggle_api_key": key})
+        if not ok:
+            return False, message
+        with self._lock:
+            self._settings["learn_kaggle_username"] = username
+            # Masked, never the real key.
+            self._settings["learn_kaggle_api_key"] = "set"
+            state = learn.sign_in_state(
+                learn.load_state(self._learn_state_path), username)
+            state["enabled"] = bool(self._settings.get("learn_enabled"))
+            learn.save_state(self._learn_state_path, state)
+        return True, ("Signed in to Kaggle as " + username
+                      + ". The app is restarting to apply it, "
+                        "like a Settings save.")
+
+    def learn_test(self, username: str, key: str) -> tuple[bool, str]:
+        # Tests the typed credentials only; saves nothing.
+        return learn.test_connection(
+            str(username or "").strip(), str(key or ""),
+            runner=self._learn_test_runner)
+
+    def learn_logout(self) -> tuple[bool, str]:
+        if self._on_save is None:
+            return False, "Log out cannot be saved from this page."
+        # Blank key would mean KEEP (selfconfig blank rule), so
+        # log out must post the explicit CLEAR_PASSWORD sentinel,
+        # which merge_options converts to "" — never written as-is.
+        ok, message = self._on_save({
+            "learn_kaggle_username": "",
+            "learn_kaggle_api_key": CLEAR_PASSWORD})
+        if not ok:
+            return False, message
+        with self._lock:
+            self._settings["learn_kaggle_username"] = ""
+            self._settings["learn_kaggle_api_key"] = "not set"
+            learn.save_state(
+                self._learn_state_path,
+                learn.logout_state(
+                    learn.load_state(self._learn_state_path)))
+        return True, ("Signed out of Kaggle; the key is wiped. "
+                      "The app is restarting to apply it, "
+                      "like a Settings save.")
+
+    # -- Learn cycle controls (v1.12.9) -------------------------
+    # Token-guarded like sign-in, but these do NOT go through
+    # on_save (no restart) except approve/rollback, which change
+    # model_path/model_sha256 via the Settings writer path
+    # (deferred restart, like a Settings save). The panel
+    # never holds the real Kaggle key (masked "set"), so no
+    # cycle step here can call Kaggle — prepare only stages
+    # a local package from filed lessons; training execution
+    # (dataset upload + kernels push) is the next piece and
+    # approve refuses cleanly until a trained candidate exists.
+    def learn_prepare(self) -> tuple[bool, str]:
+        state = learn.load_state(self._learn_state_path)
+        _base, package_dir, watermark_path = learn.learn_paths(
+            self._learn_state_path)
+        try:
+            report = learn.merge_lessons(
+                self.feedback_root, package_dir,
+                watermark_path=watermark_path)
+        except FileNotFoundError:
+            return False, ("No lessons filed yet — teach the AI "
+                           "first (boxed answers are the training "
+                           "signal).")
+        except Exception as exc:  # noqa: BLE001 - surfaced, no key
+            return False, f"Package failed: {exc}"
+        with self._lock:
+            state["status"] = "prepared"
+            state["package"] = {
+                "merged": len(report["merged"]),
+                "skipped": len(report["skipped"]),
+                "rebox_queue": len(report["rebox_queue"]),
+                "days": report["days"],
+                "split_days": report["split_days"],
+                "out_dir": package_dir,
+            }
+            learn.save_state(self._learn_state_path, state)
+        return True, (
+            f"Package ready: {len(report['merged'])} lessons over "
+            f"{len(report['days'])} days "
+            f"({len(report['rebox_queue'])} waiting to be re-boxed). "
+            "Training from the panel is still being built — "
+            "nothing has been uploaded or trained yet.")
+
+    def learn_approve(self) -> tuple[bool, str]:
+        state = learn.load_state(self._learn_state_path)
+        cand = state.get("candidate") or {}
+        if not (cand.get("path") and cand.get("sha256")
+                and cand.get("run_name")):
+            return False, ("No trained candidate yet — training "
+                           "execution is still being built; "
+                           "nothing installed.")
+        if self._on_save is None:
+            return False, "Approve cannot save from this page."
+        try:
+            installed = learn.install_candidate(
+                cand["path"], cand["sha256"],
+                self._model_dir, cand["run_name"])
+        except (ValueError, OSError) as exc:
+            return False, f"Install refused: {exc}"
+        ok, message = self._on_save({
+            "model_path": installed["model_path"],
+            "model_sha256": installed["model_sha256"]})
+        if not ok:
+            return False, message
+        with self._lock:
+            # Previous model = whatever was running BEFORE this
+            # install (captured before the settings are overwritten).
+            prev_model = {
+                "model_path": str(self._settings.get("model_path") or ""),
+                "model_sha256": str(
+                    self._settings.get("model_sha256") or ""),
+            }
+            self._settings["model_path"] = installed["model_path"]
+            self._settings["model_sha256"] = installed["model_sha256"]
+            state["previous_model"] = prev_model
+            state["status"] = "promoted"
+            state["candidate"] = None
+            learn.save_state(self._learn_state_path, state)
+        return True, ("New model promoted. The app is restarting "
+                      "to apply it, like a Settings save.")
+
+    def learn_reject(self) -> tuple[bool, str]:
+        state = learn.load_state(self._learn_state_path)
+        with self._lock:
+            state["candidate"] = None
+            state["gate_report"] = None
+            state["status"] = "refused"
+            learn.save_state(self._learn_state_path, state)
+        return True, ("Candidate rejected — nothing installed, "
+                      "the running model stays.")
+
+    def learn_rollback(self) -> tuple[bool, str]:
+        state = learn.load_state(self._learn_state_path)
+        prev = learn.rollback_options(state)
+        if prev is None:
+            return False, ("Nothing to roll back to — no previous "
+                           "model was kept.")
+        if self._on_save is None:
+            return False, "Roll back cannot save from this page."
+        current = {
+            "model_path": str(self._settings.get("model_path") or ""),
+            "model_sha256": str(self._settings.get("model_sha256") or ""),
+        }
+        ok, message = self._on_save(prev)
+        if not ok:
+            return False, message
+        with self._lock:
+            self._settings["model_path"] = prev["model_path"]
+            self._settings["model_sha256"] = prev["model_sha256"]
+            state["previous_model"] = current
+            state["status"] = "rolled_back"
+            learn.save_state(self._learn_state_path, state)
+        return True, ("Rolled back to the previous model. The app "
+                      "is restarting to apply it, like a Settings "
+                      "save.")
+
+    def learn_start_cycle(self) -> tuple[bool, str]:
+        """Trigger a retrain cycle via the worker's starter.
+        Returns at once — the cycle runs in the worker's
+        background thread for as long as Kaggle takes, and
+        its result lands in learn state (and the Learn
+        section) when it finishes. Without a starter (panel
+        without a worker), it refuses instead of pretending
+        to start anything."""
+        starter = self._learn_cycle_starter
+        if starter is None:
+            return False, ("Retrain cannot start from this panel — "
+                           "no worker is attached.")
+        return starter()
+
+    def add_event(self, kind: str, cls: str, at: str,
+                  snapshot: str | None = None) -> None:
+        with self._lock:
+            self._events.append({
+                "kind": kind,
+                "class": cls,
+                "at": at,
+                "snapshot": os.path.basename(snapshot) if snapshot else None,
+            })
+
+    # Sentinel for update(candidate=...): "not passed" must not
+    # clear the candidate a previous cycle set, while an explicit
+    # candidate=None (a cycle with no candidate, or a failed
+    # fetch) must.
+    _CANDIDATE_UNSET = object()
+    # Same sentinel discipline for update(camera_error=...):
+    # "not passed" must not clear the error a failed cycle set,
+    # while an explicit camera_error=None (a good frame) must.
+    _CAMERA_ERROR_UNSET = object()
+    # Same sentinel discipline for update(detections=...).
+    _DETECTIONS_UNSET = object()
+    # Same sentinel discipline for update(frame_source=...) /
+    # update(frame_entity=...): "not passed" (a failed cycle)
+    # must not clear the source the last good frame came from,
+    # while an explicit value (a good frame) must set it.
+    _FRAME_SOURCE_UNSET = object()
+    _FRAME_ENTITY_UNSET = object()
+    # Same sentinel discipline for the camera status
+    # (v1.10.4): "not passed" keeps the last reported
+    # state, while an explicit value (every worker cycle
+    # passes one) sets it — including a zero failure
+    # count, which means "receiving frames".
+    _CAMERA_UNSET = object()
+    # Same sentinel discipline for the audio state
+    # (v1.11.0): "not passed" keeps the last reported
+    # audio state, while an explicit value sets it —
+    # including an explicit None, which clears it.
+    _AUDIO_UNSET = object()
+
+    def attach_tracker(self, tracker) -> None:
+        """v1.10.0: the activity tracker for history/feeding."""
+        with self._lock:
+            self._tracker = tracker
+
+    def set_diagnostics_provider(self, provider) -> None:
+        """v1.10.0: callable returning Worker.run_diagnostics()."""
+        with self._lock:
+            self._diagnostics_provider = provider
+
+    def set_test_connection(self, fn) -> None:
+        """v1.10.0: callable returning Worker.test_camera_connection()."""
+        with self._lock:
+            self._test_connection = fn
+
+    def set_learn_cycle_starter(self, fn) -> None:
+        """v1.12.9: callable starting a retrain cycle in the
+        worker (Worker.start_learn_cycle). The panel itself
+        never holds the real Kaggle key, so it cannot run a
+        cycle — it only triggers the worker's starter."""
+        with self._lock:
+            self._learn_cycle_starter = fn
+
+    def run_diagnostics(self) -> dict:
+        """Run all checks via the provider; caches the last run."""
+        provider = self._diagnostics_provider
+        if provider is None:
+            return {"checks": [], "summary": "diagnostics not available",
+                    "at": None}
+        try:
+            result = provider()
+        except Exception:
+            return {"checks": [], "summary": "diagnostics failed to run",
+                    "at": None}
+        if isinstance(result, dict) and result.get("checks") is not None:
+            with self._lock:
+                self._diagnostics_last = result
+            return result
+        return {"checks": [], "summary": "diagnostics not available",
+                "at": None}
+
+    def test_connection(self) -> dict:
+        """Test the chosen inference source via the worker callable."""
+        fn = self._test_connection
+        if fn is None:
+            return {"ok": False,
+                    "detail": "Test connection is not available — "
+                              "no worker is attached to this panel.",
+                    "cameras": []}
+        try:
+            result = fn()
+        except Exception as exc:
+            return {"ok": False, "detail": f"Test failed: {exc}",
+                    "cameras": []}
+        return result if isinstance(result, dict) else {
+            "ok": False, "detail": "Test returned an unexpected result.",
+            "cameras": []}
+
+    def log_feeding(self, note: str) -> tuple[bool, str]:
+        """v1.10.0: one manual feeding-log entry via the tracker."""
+        if self._tracker is None:
+            return False, "Feeding log is not available — activity tracking is off."
+        note = str(note or "").strip()
+        if not note:
+            return False, "Write what Spike was fed first."
+        entry_id = self._tracker.log_feeding(
+            datetime.now().astimezone(), source="manual", note=note)
+        if entry_id is None:
+            return False, "Could not save the feeding entry."
+        return True, "Feeding logged."
+
+    def confirm_feeding(self, event_id, verdict: str) -> tuple[bool, str]:
+        """v1.10.0: confirm/correct a possible-feeding event."""
+        if self._tracker is None:
+            return False, "Feeding events are not available — activity tracking is off."
+        try:
+            event_id = int(event_id)
+        except (TypeError, ValueError):
+            return False, "That feeding event could not be found."
+        ok = self._tracker.confirm_event(event_id, verdict)
+        if not ok:
+            return False, "That feeding event could not be found, or the answer was not yes/no."
+        return True, "Saved — thank you, that helps the AI learn."
+
+    def behaviour_history(self) -> dict:
+        """v1.10.0: hourly + trend + timeline for the panel/report."""
+        if self._tracker is None:
+            return {"hourly": [], "trend": [], "timeline": [],
+                    "feeding_log": [], "feeding_events": [],
+                    "handling_events": []}
+        try:
+            cls = "bearded_dragon"
+            timeline = self._tracker.timeline(cls, limit=20)
+            return {
+                "hourly": self._tracker.hourly_summary(cls),
+                "trend": self._tracker.daily_trend(cls, days=7),
+                "timeline": timeline,
+                "feeding_log": self._tracker.list_feeding_log(limit=20),
+                "feeding_events": [
+                    e for e in self._tracker.timeline(cls, limit=50)
+                    if e.get("type") == "feeding_possible"][:10],
+                # Handling / noise events (v1.11.0): the same
+                # timeline, filtered to the audio events.
+                "handling_events": [
+                    e for e in timeline
+                    if e.get("type") in ("handling_possible",
+                                         "noise_heard")],
+            }
+        except Exception:
+            return {"hourly": [], "trend": [], "timeline": [],
+                    "feeding_log": [], "feeding_events": [],
+                    "handling_events": []}
+
+    def diagnostics_report(self) -> str:
+        """Plain-text diagnostics report (v1.10.0)."""
+        out = ["Bearded Dragon Detector — diagnostics report",
+               "Generated: " + datetime.now().astimezone().isoformat()]
+        result = self.run_diagnostics()
+        out.append("Summary: " + str(result.get("summary") or "not available"))
+        checks = result.get("checks") or []
+        if not checks:
+            out.append("No checks ran — diagnostics is not available "
+                       "in this run.")
+        for check in checks:
+            out.append(f"- {check.get('label')}: {check.get('status')} — "
+                       f"{check.get('detail')}")
+        st = self.status()
+        audio = st.get("audio") or {}
+        out.append("")
+        out.append("Audio & handling: listening "
+                   + ("on" if audio.get("enabled") else "off")
+                   + ", status " + str(audio.get("status") or "off")
+                   + " — no audio is recorded or stored.")
+        out.append("")
+        out.append("Frame source history:")
+        hist = list(self._source_history)
+        if not hist:
+            out.append("No frame source change has been recorded yet.")
+        for entry in hist:
+            out.append(f"- {entry.get('at')}: {entry.get('from')} -> "
+                       f"{entry.get('to')} ({entry.get('reason')})")
+        out.append("")
+        out.append("Camera observations are not a veterinary diagnosis.")
+        return "\n".join(out) + "\n"
+
+
+    @staticmethod
+    def _norm_detection(item) -> dict:
+        return {
+            "label": str(item.get("label", "")),
+            "confidence": float(item.get("confidence", 0.0)),
+            "box": [float(v) for v in item["box"]],
+        }
+
+    def update(self, *, frame=None, frame_at=None, present=None,
+               confidence=None, last_seen=None, camera_ok=None,
+               stale=None, failures_today=None,
+               camera_error=_CAMERA_ERROR_UNSET,
+               candidate=_CANDIDATE_UNSET,
+               detections=_DETECTIONS_UNSET,
+               frame_source=_FRAME_SOURCE_UNSET,
+               frame_entity=_FRAME_ENTITY_UNSET,
+               camera_status=_CAMERA_UNSET,
+               last_frame_at=_CAMERA_UNSET,
+               frame_failures=_CAMERA_UNSET,
+               last_error=_CAMERA_UNSET,
+               audio_enabled=_AUDIO_UNSET,
+               audio_status=_AUDIO_UNSET,
+               audio_last_rms=_AUDIO_UNSET,
+               audio_last_spike_at=_AUDIO_UNSET,
+               audio_last_handling=_AUDIO_UNSET,
+               audio_error=_AUDIO_UNSET,
+               hwaccel=_CAMERA_UNSET,
+               vaapi_fallback=_CAMERA_UNSET,
+               vaapi_render_node=_CAMERA_UNSET,
+               vaapi_driver=_CAMERA_UNSET,
+               stream_codec=_CAMERA_UNSET,
+               codec_gate_cpu=_CAMERA_UNSET,
+               source_history=None,
+               inference_reused=None,
+               inference_runs=None,
+               source_mode=_CAMERA_UNSET,
+               source_label=_CAMERA_UNSET,
+               model_provenance=_CAMERA_UNSET) -> None:
+        with self._lock:
+            if model_provenance is not PanelState._CAMERA_UNSET:
+                self._model_provenance = (
+                    dict(model_provenance)
+                    if isinstance(model_provenance, dict) else None)
+            if source_mode is not PanelState._CAMERA_UNSET:
+                self._source_mode = str(
+                    source_mode or "direct_rtsp")
+            if source_label is not PanelState._CAMERA_UNSET:
+                self._source_label = (
+                    str(source_label) if source_label else None)
+            if source_history is not None:
+                self._source_history = list(source_history)[-20:]
+            if inference_reused is not None:
+                self._inference_reused = int(inference_reused)
+            if inference_runs is not None:
+                self._inference_runs = int(inference_runs)
+            if frame is not None:
+                self._frame = frame
+                self._frame_at = frame_at
+            if present is not None:
+                self._present = dict(present)
+            if confidence is not None:
+                self._confidence = dict(confidence)
+            if last_seen is not None:
+                self._last_seen = dict(last_seen)
+            if camera_ok is not None:
+                self._camera_ok = camera_ok
+            if stale is not None:
+                self._stale = bool(stale)
+            if failures_today is not None:
+                self._failures_today = int(failures_today)
+            if camera_error is not PanelState._CAMERA_ERROR_UNSET:
+                self._camera_error = camera_error
+            if frame_source is not PanelState._FRAME_SOURCE_UNSET:
+                self._frame_source = frame_source
+            if frame_entity is not PanelState._FRAME_ENTITY_UNSET:
+                self._frame_entity = frame_entity
+            if camera_status is not PanelState._CAMERA_UNSET:
+                # Plain words end to end (v1.9.10 worker +
+                # spec tests hand in plain words; a machine
+                # value is translated, anything else falls
+                # back to the mode's connecting words). The
+                # translation is mode-aware (v1.12.0): the same
+                # machine value means the RTSP stream in RTSP
+                # mode and the Home Assistant camera in HA mode.
+                _cs = str(camera_status or "connecting")
+                _plain = set(
+                    PanelState._CAMERA_STATUS_TEXT.values()) | set(
+                    PanelState._CAMERA_STATUS_TEXT_HA.values()) | {
+                    AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE}
+                _map = (
+                    PanelState._CAMERA_STATUS_TEXT_HA
+                    if self._source_mode == "home_assistant_camera"
+                    else PanelState._CAMERA_STATUS_TEXT)
+                if _cs in _map:
+                    _cs = _map[_cs]
+                elif _cs not in _plain:
+                    _cs = _map.get("connecting", _cs)
+                self._camera_status = _cs
+            if last_frame_at is not PanelState._CAMERA_UNSET:
+                self._camera_last_frame_at = last_frame_at or None
+            if frame_failures is not PanelState._CAMERA_UNSET:
+                self._camera_failures = int(frame_failures or 0)
+            if last_error is not PanelState._CAMERA_UNSET:
+                self._camera_last_error = last_error or None
+            if audio_enabled is not PanelState._AUDIO_UNSET:
+                self._audio_enabled = bool(audio_enabled)
+            if audio_status is not PanelState._AUDIO_UNSET:
+                self._audio_status = str(audio_status or "off")
+            if audio_last_rms is not PanelState._AUDIO_UNSET:
+                self._audio_last_rms = (
+                    None if audio_last_rms is None
+                    else float(audio_last_rms))
+            if audio_last_spike_at is not PanelState._AUDIO_UNSET:
+                self._audio_last_spike_at = audio_last_spike_at or None
+            if audio_last_handling is not PanelState._AUDIO_UNSET:
+                self._audio_last_handling = audio_last_handling
+            if audio_error is not PanelState._AUDIO_UNSET:
+                self._audio_error = audio_error or None
+            if hwaccel is not PanelState._CAMERA_UNSET:
+                self._hwaccel = str(hwaccel or "cpu")
+            if vaapi_fallback is not PanelState._CAMERA_UNSET:
+                self._vaapi_fallback = bool(vaapi_fallback)
+            if vaapi_render_node is not PanelState._CAMERA_UNSET:
+                self._vaapi_render_node = vaapi_render_node or None
+            if vaapi_driver is not PanelState._CAMERA_UNSET:
+                self._vaapi_driver = vaapi_driver or None
+            if stream_codec is not PanelState._CAMERA_UNSET:
+                self._stream_codec = stream_codec or None
+            if codec_gate_cpu is not PanelState._CAMERA_UNSET:
+                self._codec_gate_cpu = bool(codec_gate_cpu)
+            det_passed = detections is not PanelState._DETECTIONS_UNSET
+            cand_passed = candidate is not PanelState._CANDIDATE_UNSET
+            if det_passed:
+                self._detections = [
+                    self._norm_detection(d) for d in (detections or [])]
+            if cand_passed:
+                if candidate is None:
+                    self._candidate = None
+                else:
+                    self._candidate = self._norm_detection(candidate)
+            if det_passed or cand_passed:
+                # Frame honesty (v1.7.1): the detections and
+                # the unsure candidate bind to the frame in
+                # this same update (the worker's scan cycle
+                # produces them together), or to the frame
+                # already on show when no new frame rides
+                # along. Stored under the same lock — atomic.
+                self._detection_frame_at = self._frame_at
+            elif frame is not None:
+                # A newer frame handed in WITHOUT detection
+                # data: the previous cycle's boxes were not
+                # computed from it, so they must not land on
+                # it — clear them and bind the (empty) result
+                # to this frame.
+                self._detections = []
+                self._candidate = None
+                self._detection_frame_at = self._frame_at
+
+    def live_frame_bytes(self) -> bytes | None:
+        """The live view's newest frame right now, or None."""
+        data, _seq = self.live_latest()
+        return data
+
+    def freeze_live_frame(self) -> tuple[bytes | None, int]:
+        """Freeze the live view's current frame for drawing on.
+
+        Stores the frame with a fresh freeze id and returns
+        (frame, freeze_id); (None, 0) when there is no live
+        frame. A draw-the-box save for the live moment must
+        present this id (see frozen_live_frame), so the lesson
+        filed is the exact frame the owner drew on — if a newer
+        freeze has replaced it, the save is refused instead of
+        filing a different moment.
+        """
+        data, _seq = self.live_latest()
+        if data is None:
+            return None, 0
+        with self._lock:
+            self._freeze_counter += 1
+            self._frozen_live = data
+            self._frozen_live_id = self._freeze_counter
+            return data, self._frozen_live_id
+
+    def frozen_live_frame(self, freeze_id) -> bytes | None:
+        """The frozen live frame for `freeze_id`, or None when
+        that freeze is not the one currently held."""
+        try:
+            freeze_id = int(freeze_id)
+        except (TypeError, ValueError):
+            return None
+        with self._lock:
+            if self._frozen_live is not None \
+                    and freeze_id == self._frozen_live_id:
+                return self._frozen_live
+        return None
+
+    def frame(self) -> bytes | None:
+        with self._lock:
+            return self._frame
+
+    def status(self) -> dict:
+        with self._lock:
+            classes = [
+                {
+                    "name": name,
+                    "present": self._present.get(name),
+                    "confidence": self._confidence.get(name),
+                    "last_seen": self._last_seen.get(name),
+                }
+                for name in self._present
+            ]
+            events = list(reversed(self._events))
+            meta = dict(self._meta)
+            live_source = self._live
+            candidate = dict(self._candidate) if self._candidate else None
+            detections = [
+                dict(d, box=list(d["box"])) for d in self._detections]
+            detection_frame_at = self._detection_frame_at
+            base = {
+                "camera_entity": self.camera_entity,
+                "mode": self.mode,
+                "camera_ok": self._camera_ok,
+                "camera_error": self._camera_error,
+                "frame_source": self._frame_source,
+                "frame_entity": self._frame_entity,
+                "stale": self._stale,
+                "failures_today": self._failures_today,
+                "frame_at": self._frame_at,
+                "has_frame": self._frame is not None,
+                "started_at": self.started_at,
+                "meta": meta,
+                "classes": classes,
+                "events": events,
+            }
+        all_snaps = self._all_snapshots()
+        base["snapshots"] = all_snaps[:24]
+        base["snapshot_count"] = len(all_snaps)
+        # Teach list count parity (v1.9.0): the "Frames to
+        # label" tile and the teach list are the SAME number
+        # from the SAME source — ask_status()'s awaiting count,
+        # computed once here.
+        ask = self.ask_status()
+        base["ask"] = ask
+        base["uncertain_waiting"] = ask["awaiting"]
+        lessons, lessons_total = self.lessons_status()
+        base["lessons"] = lessons
+        base["lessons_total"] = lessons_total
+        # Today at a glance (v1.9.6): the same activity
+        # snapshots the full report uses, so the panel home
+        # shows real counters, never example numbers. A
+        # broken callable means an empty list, never a
+        # broken status call.
+        try:
+            summaries = self._activity_summary() \
+                if self._activity_summary is not None else []
+        except Exception:
+            summaries = []
+        base["activity_today"] = summaries \
+            if isinstance(summaries, list) else []
+        # Form token (v1.5.5 hotfix): status carries the CURRENT
+        # token on the same Ingress-authenticated channel the
+        # page itself arrives on, so a page left open across an
+        # app restart (every settings save restarts the app)
+        # picks up the new boot's token on its next tick instead
+        # of dying with "invalid form token". The server fence
+        # is unchanged: only the current token is ever accepted.
+        base["form_token"] = self.form_token
+        base["settings"] = dict(self._settings)
+        base["settings_form"] = {
+            "enabled": self._on_save is not None,
+            "fields": list(self._settings_fields),
+        }
+        # "What to look for" chooser data (v1.5.3), display-only:
+        # the model files actually in the app's model folder right
+        # now, and a plain-words AI status — the running app's real
+        # mode (self.mode, from main.py's detector) plus the class
+        # names read from the configured model's labelmap. Names
+        # that cannot be read are None ("unavailable" on the page),
+        # never guessed.
+        base["model_files"] = _scan_model_files(self._model_dir)
+        base["model_download_available"] = self._model_downloader is not None
+        _model_path = str(self._settings.get("model_path") or "").strip()
+        _labelmap_path = str(
+            self._settings.get("labelmap_path") or "").strip()
+        base["ai_status"] = {
+            "mode": self.mode,
+            "ai_on": self.mode == "model",
+            "model_path": _model_path,
+            "classes": _model_class_names(_model_path, _labelmap_path),
+            # Model provenance (v1.12.0): the real inference
+            # provider (probed at load — CPU on this box, never
+            # a claimed GPU), whether the model SHA is verified,
+            # and where the class names came from. The worker
+            # hands the provenance in via update(); without it
+            # the fields are None — never guessed.
+            "provider": (
+                (self._model_provenance or {}).get("provider")),
+            "provider_probed": (
+                (self._model_provenance or {}).get(
+                    "provider_probed")),
+            "model_version": (
+                (self._model_provenance or {}).get("model_version")),
+            "sha_verified": (
+                (self._model_provenance or {}).get("sha_verified")),
+            "sha_adopted": (
+                (self._model_provenance or {}).get("sha_adopted")),
+            "model_sha256": (
+                (self._model_provenance or {}).get("model_sha256")),
+            "labelmap_source": (
+                (self._model_provenance or {}).get(
+                    "class_names_source")),
+            "labelmap_version": (
+                (self._model_provenance or {}).get(
+                    "labelmap_version")),
+            "model_error": (
+                (self._model_provenance or {}).get("model_error")),
+        }
+        if self._update_checker is not None:
+            try:
+                update = self._update_checker()
+            except Exception:  # a broken check means no banner
+                update = None
+            if update:
+                base["update"] = update
+        try:
+            base["system"] = self._sampler.collect()
+        except Exception:  # a sampler must never break the status
+            base["system"] = {
+                "cpu_percent": None, "cpu_temp_c": None,
+                "mem_percent": None, "load1": None, "gpu_percent": None,
+            }
+        # Camera status (v1.11.0 RTSP, v1.12.0 choice):
+        # detection_source is the worker's source label when
+        # it has one (RTSP host only, never the full URL; HA
+        # entity id), else the mode-aware fallback from the
+        # settings. camera_status is the worker's plain-words
+        # connection state, with the last frame time,
+        # consecutive failures, and last error alongside it.
+        # The live view is the same source's picture
+        # (live_source below).
+        base["detection_source"] = (
+            self._source_label
+            or PanelState._detection_source_text(self._settings))
+        base["source_mode"] = self._source_mode
+        base["source_label"] = self._source_label
+        base["camera_status"] = self._camera_status
+        base["camera_last_frame_at"] = self._camera_last_frame_at
+        base["frame_failures"] = self._camera_failures
+        base["camera_last_error"] = self._camera_last_error
+        base["hwaccel"] = self._hwaccel
+        base["vaapi_fallback"] = self._vaapi_fallback
+        base["vaapi_render_node"] = self._vaapi_render_node
+        base["vaapi_driver"] = self._vaapi_driver
+        base["stream_codec"] = self._stream_codec
+        base["codec_gate_cpu"] = self._codec_gate_cpu
+        # Audio & handling (v1.11.0): whether listening is
+        # on, the audio track's state, the last loudness
+        # level + spike time, the last possible-handling
+        # event, and the last audio error. Plain data only —
+        # never audio, never the stream URL.
+        base["audio"] = {
+            "enabled": self._audio_enabled,
+            "status": self._audio_status,
+            "last_rms": self._audio_last_rms,
+            "last_spike_at": self._audio_last_spike_at,
+            "last_handling": self._audio_last_handling,
+            "error": self._audio_error,
+        }
+        base["source_history"] = list(self._source_history)
+        base["diagnostics"] = self._diagnostics_last
+        base["inference_reused"] = self._inference_reused
+        base["inference_runs"] = self._inference_runs
+        try:
+            base["quiet_hours_active"] = in_quiet_hours(
+                datetime.now().astimezone(),
+                self._settings.get("quiet_hours_start"),
+                self._settings.get("quiet_hours_end"))
+        except Exception:
+            base["quiet_hours_active"] = False
+        behaviour = self.behaviour_history()
+        base["behaviour"] = behaviour
+        base["feeding"] = {"log": behaviour.get("feeding_log") or [],
+                           "events": behaviour.get("feeding_events") or []}
+        # Live source labelling (v1.12.0, explicit choice):
+        # which source the page should show, and in which
+        # mode. "live" is the EFFECTIVE flag the page's stream
+        # surfaces key off: live means frames are actually
+        # arriving (ok()), and a failed source flips the page
+        # to its stills surfaces, which label themselves
+        # through live_mode/live_source instead of faking a
+        # feed. In RTSP mode the source is always on; in HA
+        # mode it is viewer-gated (HaCameraStream).
+        if live_source is None:
+            base["live"] = False
+            base["live_ok"] = False
+            base["live_source"] = None
+            base["live_mode"] = "none"
+        else:
+            base["live_source"] = getattr(
+                live_source, "source_kind", "rtsp")
+            base["live_ok"] = bool(live_source.ok())
+            base["live"] = bool(live_source.ok())
+            base["live_mode"] = "live" if base["live"] else "snapshots"
+        # Teach-live overlay (v1.6.0): the worker's current best
+        # candidate, or None. "uncertain" is computed against the
+        # same band the uncertain-frame collector uses — the
+        # uncertainty floor and the presence threshold from the
+        # app's meta — so the live ask appears exactly when a
+        # still of this moment would have been saved to ask
+        # about. No candidate is reported as None, never invented.
+        if candidate is not None:
+            low = float(meta.get("uncertainty_low", 0.20))
+            high = float(meta.get("confidence_threshold", 0.45))
+            candidate["uncertain"] = bool(
+                low <= candidate["confidence"] < high)
+        base["live_candidate"] = candidate
+        # Show the detection (v1.7.1): ALL threshold-passing
+        # detections from the same cycle, and the frame time
+        # they (and the unsure candidate above) were computed
+        # from. The page draws a stills-surface box only when
+        # detection_frame_at matches the frame on show, and
+        # captions stream-surface boxes with that time.
+        base["detections"] = detections
+        base["detection_frame_at"] = detection_frame_at
+        base["zones"] = self._resolved_zones()
+        # Zones drawer canvas (v1.6.0): a frozen live frame when
+        # the live view is actually delivering frames, else the
+        # newest snapshot, else nothing — the page says which,
+        # and offers no drawing when there is no picture.
+        if live_source is not None and base["live_ok"]:
+            base["zones_canvas"] = {"source": "live", "snapshot": None}
+        elif all_snaps:
+            base["zones_canvas"] = {
+                "source": "snapshot", "snapshot": all_snaps[0]}
+        else:
+            base["zones_canvas"] = {"source": None, "snapshot": None}
+        return base
+
+    #: Machine camera status -> the report's plain words
+    #: (v1.9.10, rebased v1.11.0). status() carries the
+    #: machine value; the reports and the panel home
+    #: translate through here, so the same state never reads
+    #: two different ways.
+    _CAMERA_STATUS_TEXT = {
+        "discovering": "Connecting to RTSP stream",
+        "connecting": "Connecting to RTSP stream",
+        "connected": "Connected — receiving frames",
+        "unavailable": "RTSP stream unavailable — retrying",
+    }
+
+    #: Same machine values, Home Assistant camera wording
+    #: (v1.12.0, HA mode). update() picks this map when the
+    #: active source mode is home_assistant_camera.
+    _CAMERA_STATUS_TEXT_HA = {
+        "discovering": "Connecting to Home Assistant camera",
+        "connecting": "Connecting to Home Assistant camera",
+        "connected": "Connected — receiving frames",
+        "unavailable": "Home Assistant camera unavailable — retrying",
+    }
+
+
+    @staticmethod
+    def _detection_source_text(settings: dict) -> str:
+        """The detection-source line for reports (v1.12.0).
+
+        Mode-aware: RTSP mode is always the RTSP stream
+        (live stream URL — the host is shown wherever the
+        worker's source_label is available instead); HA mode
+        is the configured camera entity, or "no camera chosen
+        yet" while the owner still has to pick one. The
+        settings argument carries source_mode + camera_entity.
+        """
+        mode = str((settings or {}).get("source_mode")
+                   or "direct_rtsp")
+        if mode == "home_assistant_camera":
+            entity = str((settings or {}).get("camera_entity")
+                         or "").strip()
+            if entity:
+                return f"Home Assistant camera {entity}"
+            return ("Home Assistant camera "
+                    "(no camera chosen yet)")
+        return "RTSP stream (live stream URL)"
+    @staticmethod
+    def _camera_status_lines(st: dict) -> list[str]:
+        """The camera status block, for both reports.
+
+        Detection source (the worker's label when it has one
+        — RTSP host only, HA entity id — else the mode-aware
+        fallback), the worker's plain-words connection status,
+        the last good frame time, consecutive failed frames,
+        and the last failure — so a report handed to Muse shows
+        exactly what the source is doing and why detection
+        is or is not running, with no digging.
+        """
+        _raw = str(st.get("camera_status") or "connecting")
+        _plain = set(PanelState._CAMERA_STATUS_TEXT.values()) | set(
+            PanelState._CAMERA_STATUS_TEXT_HA.values()) | {
+            AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE}
+        if _raw in _plain:
+            status_text = _raw
+        else:
+            # Machine value, or unknown — never invent a status.
+            _map = (
+                PanelState._CAMERA_STATUS_TEXT_HA
+                if str(st.get("source_mode") or "")
+                == "home_assistant_camera"
+                else PanelState._CAMERA_STATUS_TEXT)
+            status_text = _map.get(
+                _raw, _map.get("connecting"))
+        lines = [
+            "Detection source: "
+            + str(st.get("detection_source")
+                  or PanelState._detection_source_text(
+                      st.get("settings") or {})),
+            "Camera status: " + status_text,
+        ]
+        # Video decode (v1.11.0, old hardware): VA-API (GPU)
+        # or CPU, and whether VA-API failed and fell back.
+        hwaccel = str(st.get("hwaccel") or "cpu")
+        decode = ("VA-API (GPU)" if hwaccel == "vaapi" else "CPU")
+        if st.get("vaapi_fallback"):
+            decode += " (VA-API failed, fell back to CPU)"
+        if st.get("codec_gate_cpu"):
+            decode += (" (stream is %s, not H.264 — CPU decode "
+                       "by design)" % (st.get("stream_codec") or "?"))
+        if st.get("vaapi_render_node"):
+            decode += " [%s" % st["vaapi_render_node"]
+            if st.get("vaapi_driver"):
+                decode += " driver=%s" % st["vaapi_driver"]
+            if st.get("stream_codec"):
+                decode += " codec=%s" % st["stream_codec"]
+            decode += "]"
+        lines.append("Video decode: " + decode)
+        # The RTSP connection permanently uses one of the
+        # camera's two stream slots — the owner was told,
+        # and the report says so too. HA mode has no RTSP
+        # connection, so the line stays RTSP-only.
+        if str(st.get("source_mode") or "direct_rtsp") != \
+                "home_assistant_camera":
+            lines.append("Stream slots: this RTSP connection uses one "
+                         "of the camera's two stream slots.")
+        if st.get("camera_last_frame_at"):
+            lines.append("Last frame: "
+                         + str(st["camera_last_frame_at"]))
+        if st.get("frame_failures"):
+            lines.append("Consecutive failed frames: "
+                         + str(st["frame_failures"]))
+        if st.get("camera_last_error"):
+            lines.append("Camera last error: "
+                         + str(st["camera_last_error"]))
+        return lines
+    @staticmethod
+    def _camera_report_line(st: dict, settings: dict) -> str:
+        """One plain line on the camera, for both reports.
+
+        Shared by the full report and the learning report
+        (v1.12.0): the chosen source's plain-words status, so
+        the line never claims anything other than the one
+        source detection uses.
+        """
+        _raw = str(st.get("camera_status") or "connecting")
+        _plain = set(PanelState._CAMERA_STATUS_TEXT.values()) | set(
+            PanelState._CAMERA_STATUS_TEXT_HA.values()) | {
+            AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE}
+        if _raw in _plain:
+            status_text = _raw
+        else:
+            _map = (
+                PanelState._CAMERA_STATUS_TEXT_HA
+                if str(st.get("source_mode") or "")
+                == "home_assistant_camera"
+                else PanelState._CAMERA_STATUS_TEXT)
+            status_text = _map.get(_raw, _map.get("connecting"))
+        return "Camera: " + status_text
+
+    def full_report(self) -> str:
+        """Plain-text whole-app report (v1.9.0).
+
+        One tap in the panel ("Copy full report") produces
+        this: everything an outside eye needs to verify the
+        app is functioning — detector + model fingerprint,
+        camera, presence/activity, zones, counts, all
+        non-secret settings, PC health, MQTT configuration,
+        and the problems the app itself knows about. Built
+        ONLY from what status() already reports, plus the
+        model file's hash from disk, today's activity
+        snapshots, and crash report NAMES: no log text, no
+        frame bytes, and no secret value ever appears —
+        password-kind settings print "set" / "not set" only,
+        the per-boot form token is never included, and a
+        section the panel cannot fill says so instead of
+        guessing. A broken activity callable or an unreadable
+        model file degrades its own section, never the
+        whole report.
+        """
+        st = self.status()
+        settings = st.get("settings") or {}
+        out: list[str] = []
+
+        def line(text: str = "") -> None:
+            out.append(text)
+
+        def section(title: str) -> None:
+            line()
+            line(title)
+            line("-" * len(title))
+
+        def mins(value) -> str:
+            return (f"{float(value):.1f}"
+                    if isinstance(value, (int, float)) else "—")
+
+        line("Bearded Dragon Detector — full report")
+        line("Generated: "
+             + datetime.now().astimezone().isoformat())
+        update = st.get("update") or {}
+        line("Add-on version: " + str(
+            update.get("current")
+            or "unknown (no update check result)"))
+        line("Panel started: " + str(st.get("started_at") or "unknown"))
+
+        section("Detector")
+        ai = st.get("ai_status") or {}
+        line("Mode: " + str(st.get("mode") or "unknown")
+             + (" (AI model on)" if ai.get("ai_on")
+                else " (motion only)"))
+        model_path = str(ai.get("model_path") or "").strip()
+        if model_path:
+            line("Model file: " + model_path)
+            digest = _sha256_file(model_path)
+            line("Model SHA-256 on disk: "
+                 + (digest or "unavailable (cannot read the file)"))
+            line("Pinned model SHA-256: " + EXPECTED_SHA256)
+            if digest:
+                line("Model matches the pinned download: "
+                     + ("yes" if digest == EXPECTED_SHA256
+                        else "no — a different model is configured"))
+        else:
+            line("Model file: none configured (motion only)")
+            line("Pinned model SHA-256: " + EXPECTED_SHA256)
+        classes = ai.get("classes")
+        line("Classes: " + (", ".join(classes) if classes
+                             else "unavailable (labelmap cannot be read)"))
+        # Model provenance (v1.12.0): the real inference
+        # provider (probed with a real inference at load),
+        # whether the model SHA is verified, and where the
+        # class names came from — recorded at load, never
+        # guessed. Model version is the pinned v1 release
+        # only when the file matches it; the training dataset
+        # revision and validation metrics are NOT recorded in
+        # this codebase, so the report says so instead of
+        # inventing them.
+        if ai.get("model_version"):
+            line("Model version: " + str(ai["model_version"]))
+        else:
+            line("Model version: unknown — the file does not "
+                 "match the pinned v1 download")
+        if ai.get("provider"):
+            _label = {
+                "CPUExecutionProvider": "CPU (ONNX Runtime)",
+                "NCNN (CPU)": "CPU (NCNN)",
+            }.get(str(ai["provider"]), str(ai["provider"]))
+            line("Inference provider: " + _label
+                 + (" (probed with a real inference at startup)"
+                    if ai.get("provider_probed") else "")
+                 + " — CPU on this box; go2rtc using the GPU "
+                 "for decode is not inference, and is never "
+                 "reported as GPU")
+        if ai.get("sha_verified") is True:
+            line("Model SHA verified: yes")
+        elif ai.get("sha_verified") is False:
+            line("Model SHA verified: no — no SHA was configured, "
+                 "or it does not match the file on disk")
+        if ai.get("sha_adopted"):
+            # Upgrade migration (v1.12.0): the model still runs
+            # on its adopted hash — not silently motion.
+            line("Model SHA: adopted this run — no SHA was pinned "
+                 "in the config, so the current file's hash is "
+                 "the working reference"
+                 + (f" ({str(ai.get('model_sha256') or '')[:12]}…). "
+                    if ai.get("model_sha256") else ". ")
+                 + "Set model SHA-256 in the add-on options to "
+                 "pin it.")
+        if ai.get("labelmap_source"):
+            line("Class names from: " + str(ai["labelmap_source"]))
+        if ai.get("labelmap_version") is not None:
+            line("Label map version: "
+                 + str(ai["labelmap_version"]))
+        else:
+            line("Label map version: not recorded")
+        line("Training dataset revision: not recorded")
+        line("Validation metrics: not recorded")
+        if ai.get("model_error"):
+            line("Model error: " + str(ai["model_error"]))
+
+        section("Camera")
+        line("Camera: " + str(st.get("camera_entity")
+                               or "none configured"))
+        camera_ok = st.get("camera_ok")
+        line("Camera OK: " + ("yes" if camera_ok is True
+                              else "no" if camera_ok is False
+                              else "unknown"))
+        line("Live view: " + str(st.get("live_source") or "none")
+             + " (" + str(st.get("live_mode") or "unknown") + ")")
+        line("Latest frame: " + str(st.get("frame_at") or "none yet")
+             + (" (stale)" if st.get("stale") else ""))
+        line("Camera failures today: " + str(st.get("failures_today")))
+        if st.get("camera_error"):
+            line("Camera last error: " + str(st.get("camera_error")))
+        _fs = st.get("frame_source")
+        _fe = st.get("frame_entity")
+        line("Frame source: " + (f"{_fs} ({_fe})" if _fs else "none yet"))
+        line(self._camera_report_line(st, settings))
+        for _fl in self._camera_status_lines(st):
+            line(_fl)
+
+        section("Audio & handling")
+        audio = st.get("audio") or {}
+        line("Audio listening: "
+             + ("on" if audio.get("enabled") else "off"))
+        line("Audio status: " + str(audio.get("status") or "off"))
+        line("Privacy: no audio is recorded or stored — the "
+             "detector only measures how loud the room is, "
+             "then discards the samples.")
+        if audio.get("last_rms") is not None:
+            line(f"Last noise level: RMS {audio.get('last_rms'):.2f}")
+        if audio.get("last_spike_at"):
+            line("Last loud noise: " + str(audio["last_spike_at"]))
+        handling = audio.get("last_handling") or {}
+        if handling:
+            direction = handling.get("direction")
+            what = ("taken out" if direction == "taken_out"
+                    else "put in" if direction == "put_in"
+                    else "handled")
+            line("Last possible handling: Spike " + what + " at "
+                 + str(handling.get("at") or "unknown time")
+                 + " — a loud noise plus a presence change, "
+                 "not proof of a handling.")
+        else:
+            line("Last possible handling: none yet.")
+
+        section("Presence")
+        tracked = st.get("classes") or []
+        if not tracked:
+            line("No classes tracked.")
+        for cls in tracked:
+            present = cls.get("present")
+            state = ("seen" if present is True
+                     else "not seen" if present is False else "unknown")
+            conf = cls.get("confidence")
+            text = f"{cls.get('name')}: {state}"
+            if isinstance(conf, (int, float)):
+                text += f" (confidence {conf:.2f})"
+            if cls.get("last_seen"):
+                text += f", last seen {cls.get('last_seen')}"
+            line(text)
+
+        section("Activity today")
+        summaries = None
+        if self._activity_summary is not None:
+            try:
+                summaries = self._activity_summary()
+            except Exception:
+                summaries = None
+        if not summaries:
+            if not settings.get("activity_enabled"):
+                line("Activity tracking is off "
+                     "(activity_enabled is false).")
+            else:
+                line("Activity tracking is on but no activity "
+                     "data is available.")
+        else:
+            for snap in summaries:
+                text = (f"{snap.get('class')} ({snap.get('date')}): "
+                        f"now in {snap.get('current_zone')}; "
+                        f"basking {mins(snap.get('basking_minutes'))} min, "
+                        f"hide {mins(snap.get('hide_minutes'))} min, "
+                        f"feed {mins(snap.get('feed_minutes'))} min, "
+                        f"elsewhere {mins(snap.get('elsewhere_minutes'))} min, "
+                        f"unknown {mins(snap.get('unknown_minutes'))} min; "
+                        f"{snap.get('basking_visits', 0)} basking visits; "
+                        f"first seen {snap.get('first_seen') or '—'}, "
+                        f"last seen {snap.get('last_seen') or '—'}")
+                if snap.get("baseline_basking_minutes") is not None:
+                    text += (f"; 14-day baseline basking "
+                             f"{mins(snap.get('baseline_basking_minutes'))} "
+                             f"min/day over {snap.get('baseline_days')} days")
+                line(text)
+
+        section("Diagnostics")
+        diag = self._diagnostics_last
+        if diag and diag.get("checks"):
+            line("Last run: " + str(diag.get("at") or "unknown")
+                 + " — " + str(diag.get("summary") or ""))
+            for check in diag["checks"]:
+                line(f"- {check.get('label')}: {check.get('status')} — "
+                     f"{check.get('detail')}")
+        else:
+            line("Diagnostics have not been run yet — tap \"Run all "
+                 "checks\" in the panel, or GET /api/diagnostics.")
+        line("Camera status: " + str(st.get("camera_status") or "unknown"))
+        hist = st.get("source_history") or []
+        if hist:
+            line("Frame source changes (every change is logged):")
+            for entry in hist:
+                line(f"  {entry.get('at')}: {entry.get('from')} -> "
+                     f"{entry.get('to')} ({entry.get('reason')})")
+        else:
+            line("No frame source change has been recorded yet.")
+        line(f"Inference runs: {st.get('inference_runs')}, "
+             f"reused on identical frames: {st.get('inference_reused')}")
+
+        section("Behaviour history")
+        behaviour = self.behaviour_history()
+        hourly = behaviour.get("hourly") or []
+        trend = behaviour.get("trend") or []
+        timeline = behaviour.get("timeline") or []
+        if not hourly and not trend and not timeline:
+            line("No behaviour history yet — activity tracking "
+                 "records it once Spike is seen.")
+        else:
+            if hourly:
+                line("Today by hour (minutes basking / hide / feed):")
+                for h in hourly:
+                    line(f"  {int(h.get('hour', 0)):02d}:00 — basking "
+                         f"{h.get('basking_s', 0) / 60:.1f}, hide "
+                         f"{h.get('hide_s', 0) / 60:.1f}, feed "
+                         f"{h.get('feed_s', 0) / 60:.1f}")
+            if trend:
+                line(f"Last {len(trend)} days (minutes basking / hide / "
+                     "feed / active):")
+                for d in trend:
+                    line(f"  {d.get('date')} — basking "
+                         f"{d.get('basking_s', 0) / 60:.1f}, hide "
+                         f"{d.get('hide_s', 0) / 60:.1f}, feed "
+                         f"{d.get('feed_s', 0) / 60:.1f}, active "
+                         f"{d.get('active_s', 0) / 60:.1f}")
+            if timeline:
+                line("Timeline (newest first):")
+                for entry in timeline[:10]:
+                    line(f"  {entry.get('ts')}: {entry.get('type')} "
+                         f"({entry.get('zone') or ''}) "
+                         f"{entry.get('detail') or ''}")
+
+        section("Feeding")
+        feeding_log = behaviour.get("feeding_log") or []
+        feeding_events = behaviour.get("feeding_events") or []
+        if feeding_events:
+            line("Possible feeding events (labelled possible — "
+                 "not proof Spike ate):")
+            for entry in feeding_events[:10]:
+                conf = entry.get("confidence")
+                line(f"  {entry.get('ts')}: possible feeding"
+                     + (f" (confidence {conf:.2f})"
+                        if isinstance(conf, (int, float)) else "")
+                     + f" — verdict: {entry.get('verdict') or 'not answered'}")
+        else:
+            line("No possible feeding events yet.")
+        if feeding_log:
+            line("Feeding log (manual entries):")
+            for entry in feeding_log[:10]:
+                line(f"  {entry.get('ts')}: {entry.get('source')} — "
+                     f"{entry.get('note')}")
+        else:
+            line("No manual feeding entries yet.")
+        line("Camera observations are not a veterinary diagnosis.")
+
+        section("Zones")
+        zones = st.get("zones") or []
+        if not zones:
+            line("No zones drawn.")
+        for zone in zones:
+            text = (f"{zone.get('name')}: {zone.get('shape')} "
+                    f"({len(zone.get('points') or [])} points)")
+            if zone.get("classic"):
+                text += f" [classic: {zone.get('classic')}]"
+            line(text)
+
+        section("Counts")
+        line(f"Snapshots kept: {st.get('snapshot_count')}")
+        line("Frames waiting for an answer: "
+             f"{st.get('uncertain_waiting')}")
+        line(f"Lessons given: {st.get('lessons_total')}")
+        events = st.get("events") or []
+        line(f"Presence events kept: {len(events)}")
+        for event in events[:10]:
+            line(f"  {event.get('at')}: {event.get('kind')} "
+                 f"{event.get('class')}")
+
+        section("Settings (non-secret)")
+        if not settings:
+            line("No settings reported.")
+        for key in sorted(settings):
+            value = settings[key]
+            low = key.lower()
+            if (key in _REPORT_SECRET_KEYS
+                    or "password" in low or "token" in low
+                    or "secret" in low):
+                line(key + ": "
+                     + ("set" if str(value).strip()
+                        not in ("", "not set") else "not set"))
+            elif isinstance(value, (list, dict)):
+                line(f"{key}: {value!r}")
+            else:
+                line(f"{key}: {value}")
+
+        section("PC health")
+        sys = st.get("system") or {}
+
+        def sysline(label: str, value, unit: str = "") -> None:
+            line(f"{label}: "
+                 + (f"{value}{unit}" if value is not None
+                    else "not available"))
+
+        sysline("CPU", sys.get("cpu_percent"), "%")
+        sysline("CPU temperature", sys.get("cpu_temp_c"), " °C")
+        sysline("Memory", sys.get("mem_percent"), "%")
+        sysline("Load (1 min)", sys.get("load1"))
+        sysline("GPU", sys.get("gpu_percent"), "%")
+
+        section("MQTT")
+        line("Broker: "
+             + str(settings.get("mqtt_host")
+                   or "(from Home Assistant Supervisor)")
+             + ":" + str(settings.get("mqtt_port") or ""))
+        line("TLS: " + str(settings.get("mqtt_use_tls")))
+        line("Username: " + str(settings.get("mqtt_username")
+                                 or "(none)"))
+        line("Discovery prefix: "
+             + str(settings.get("discovery_prefix") or ""))
+        line("Live connection state is not tracked by the panel. "
+             "The detector only starts once the broker answers at "
+             "startup; if the broker does not answer, the add-on "
+             "exits with 'MQTT unavailable'.")
+
+        section("Problems")
+        problems = []
+        if st.get("camera_ok") is False:
+            problems.append("Camera is offline (camera_ok is false).")
+        if st.get("camera_ok") is False and st.get("camera_error"):
+            problems.append("Camera last error: "
+                            + str(st.get("camera_error")) + ".")
+        if st.get("stale"):
+            problems.append("Latest frame is stale.")
+        if (st.get("failures_today") or 0) > 0:
+            problems.append("Camera failures today: "
+                            f"{st.get('failures_today')}.")
+        if update:
+            problems.append("Add-on update available: "
+                            f"{update.get('current')} -> "
+                            f"{update.get('latest')}.")
+        names = _crash_report_names(self._crash_log_dir)
+        if names:
+            problems.append("Crash reports on disk: "
+                            + ", ".join(names)
+                            + " (names only — contents stay on the box).")
+        elif names is None:
+            problems.append("Crash report folder is not available "
+                            "to the panel.")
+        if problems:
+            for problem in problems:
+                line("- " + problem)
+        else:
+            line("None noted.")
+        return "\n".join(out) + "\n"
+
+    def learning_report(self) -> str:
+        """Plain-text learning report (v1.9.7).
+
+        The AI's feedback to Muse: a readout and download of
+        (1) whether the AI is actually detecting with its model
+        right now, and (2) how its learning is going — lessons
+        given, frames still waiting, and what it is getting
+        wrong. Kris hands this to Muse, and Muse uses it to help
+        the AI learn (more lessons of a kind, a retrain, a
+        threshold change). So it is built ONLY from what
+        status() already reports plus the feedback store
+        (ask_status + lessons_status) — counts, never invented
+        progress — and it says plainly that lessons are training
+        data for the NEXT model: they never change the running
+        detector, a new model has to be trained from them and
+        installed before the AI gets any better. No secret value
+        ever appears: no settings are printed at all, only the
+        model file path and its hash.
+        """
+        st = self.status()
+        out: list[str] = []
+
+        def line(text: str = "") -> None:
+            out.append(text)
+
+        def section(title: str) -> None:
+            line()
+            line(title)
+            line("-" * len(title))
+
+        line("Bearded Dragon Detector — learning report")
+        line("Generated: "
+             + datetime.now().astimezone().isoformat())
+        update = st.get("update") or {}
+        line("Add-on version: " + str(
+            update.get("current")
+            or "unknown (no update check result)"))
+        line("Panel started: " + str(st.get("started_at") or "unknown"))
+
+        section("Detection")
+        ai = st.get("ai_status") or {}
+        line("Mode: " + str(st.get("mode") or "unknown")
+             + (" (AI model on)" if ai.get("ai_on")
+                else " (motion only)"))
+        model_path = str(ai.get("model_path") or "").strip()
+        if model_path:
+            line("Model file: " + model_path)
+            digest = _sha256_file(model_path)
+            line("Model SHA-256 on disk: "
+                 + (digest or "unavailable (cannot read the file)"))
+            line("Pinned model SHA-256: " + EXPECTED_SHA256)
+            if digest:
+                line("Model matches the pinned download: "
+                     + ("yes" if digest == EXPECTED_SHA256
+                        else "no — a different model is configured"))
+        else:
+            line("Model file: none configured (motion only)")
+            line("No AI model configured — detection is motion "
+                 "only, so nothing here is the AI recognising Spike.")
+        classes = ai.get("classes")
+        line("Classes: " + (", ".join(classes) if classes
+                             else "unavailable (labelmap cannot be read)"))
+        tracked = st.get("classes") or []
+        if not tracked:
+            line("No classes tracked.")
+        for cls in tracked:
+            present = cls.get("present")
+            state = ("seen" if present is True
+                     else "not seen" if present is False else "unknown")
+            conf = cls.get("confidence")
+            text = f"{cls.get('name')}: {state}"
+            if isinstance(conf, (int, float)):
+                text += f" (confidence {conf:.2f})"
+            if cls.get("last_seen"):
+                text += f", last seen {cls.get('last_seen')}"
+            line(text)
+        camera_ok = st.get("camera_ok")
+        line("Camera OK: " + ("yes" if camera_ok is True
+                              else "no" if camera_ok is False
+                              else "unknown"))
+        _fs = st.get("frame_source")
+        _fe = st.get("frame_entity")
+        line("Frame source: " + (f"{_fs} ({_fe})" if _fs else "none yet"))
+        line(self._camera_report_line(st, st.get("settings") or {}))
+        for _fl in self._camera_status_lines(st):
+            line(_fl)
+
+        section("Learning")
+        ask = self.ask_status()
+        lessons, total = self.lessons_status()
+        line(f"Lessons given: {total}")
+        line(f"Yes: {ask.get('yes', 0)}")
+        line(f"No: {ask.get('no', 0)}")
+        line(f"Boxed: {ask.get('boxed', 0)}")
+        line("Frames waiting for your answer: "
+             f"{ask.get('awaiting', 0)}")
+        nxt = ask.get("next")
+        if nxt:
+            line("Newest frame waiting: "
+                 + str(nxt.get("filename") or "")
+                 + (f" at {nxt.get('timestamp')}"
+                    if nxt.get("timestamp") else "")
+                 + (f" (confidence {nxt.get('confidence')})"
+                    if nxt.get("confidence") is not None else ""))
+        if not total:
+            line("No lessons yet — answers you give in the Teach "
+                 "the AI spot will show up here.")
+        else:
+            line("Newest lessons:")
+            for lesson in lessons[:10]:
+                text = ("  " + str(lesson.get("ts") or "unknown time")
+                        + ": " + str(lesson.get("verdict"))
+                        + " — " + str(lesson.get("stored_name")))
+                if lesson.get("source_frame"):
+                    text += (" (from "
+                             + str(lesson.get("source_frame")) + ")")
+                line(text)
+
+        section("What the AI is telling Muse")
+        no_lessons = [l for l in lessons
+                      if l.get("verdict") == "no"]
+        line("Times corrected (said Spike, was wrong): "
+             f"{ask.get('no', 0)}")
+        for lesson in no_lessons[:10]:
+            line("  " + str(lesson.get("ts") or "unknown time")
+                 + ": " + str(lesson.get("stored_name")))
+        line("Frames it is unsure about (waiting for your answer): "
+             f"{ask.get('awaiting', 0)}")
+        if not ask.get("boxed", 0):
+            line("No boxed lessons yet — a drawn box is the "
+                 "strongest training example the AI can get.")
+        line()
+        line("These lessons are training data for the next model. "
+             "They never change the running detector — a new model "
+             "has to be trained from them and installed before the "
+             "AI gets any better. Hand this report to Muse: it is "
+             "the AI's feedback on what it is getting wrong and "
+             "what it still needs to learn.")
+        return "\n".join(out) + "\n"
+
+    def _resolved_zones(self) -> list:
+        """The Zones drawer's zone list (Zones v2, v1.7.0):
+        zones_json parsed when it holds a list, else the
+        classic-seeded list — an existing calibration appears
+        intact. A malformed zones_json must never crash the
+        panel: log it (no value beyond the error's own words)
+        and fall back to the classic seed."""
+        settings = dict(self._settings)
+        raw = settings.get("zones_json")
+        if isinstance(raw, str) and raw.strip() not in ("", "[]"):
+            try:
+                return parse_zones_json(raw)
+            except ConfigError as exc:
+                log.warning(
+                    "zones_json in saved options is malformed (%s) "
+                    "— the Zones section falls back to the classic "
+                    "zone values", exc)
+                return seed_zones_from_classics(settings)
+        if isinstance(raw, str) and raw.strip() == "[]":
+            return []
+        return seed_zones_from_classics(settings)
+
+    def _all_snapshots(self) -> list[str]:
+        """Every snapshot filename, newest first (names sort by time)."""
+        try:
+            names = [
+                name for name in os.listdir(self.snapshot_dir)
+                if _SNAP_NAME.match(name)
+                and os.path.isfile(os.path.join(self.snapshot_dir, name))
+            ]
+        except OSError:
+            return []
+        names.sort(reverse=True)
+        return names
+
+    def snapshots(self, limit: int = 8) -> list[str]:
+        return self._all_snapshots()[:limit]
+
+    def _uncertain_count(self) -> int:
+        if not self.uncertain_dir:
+            return 0
+        return len(glob.glob(os.path.join(self.uncertain_dir, "uncertain_*.jpg")))
+
+    def ask_status(self) -> dict:
+        """The ask spot's data (v1.5.4; teach list v1.9.0):
+        lesson counts plus the unanswered frames, from
+        app/feedback.py.
+
+        {"awaiting", "yes", "no", "boxed", "next", "frames"}
+        where next is {"filename", "timestamp", "confidence"}
+        for the newest unanswered frame, or None when there is
+        nothing to ask, and frames is that same metadata for
+        EVERY unanswered frame, newest first — the teach
+        list's rows. feedback.py reports only metadata
+        the collector actually recorded (timestamp/confidence
+        parsed from the filename, None when unparseable) —
+        nothing is invented here either. A feedback failure
+        must never break the panel's status, so any error
+        degrades to all-zeros with next None and no frames.
+        """
+        try:
+            counts = feedback.summary(self.feedback_root, self.uncertain_dir)
+            frames = feedback.list_unanswered(self.uncertain_dir)
+        except Exception:  # the ask spot is an extra, never a fault
+            return {"awaiting": 0, "yes": 0, "no": 0, "boxed": 0,
+                    "next": None, "frames": []}
+        slim = [
+            {
+                "filename": entry["filename"],
+                "timestamp": entry["timestamp"],
+                "confidence": entry["confidence"],
+            }
+            for entry in frames
+        ]
+        return {
+            "awaiting": counts["awaiting"],
+            "yes": counts["yes"],
+            "no": counts["no"],
+            "boxed": counts.get("boxed", 0),
+            "next": slim[0] if slim else None,
+            "frames": slim,
+        }
+
+    def lessons_status(self) -> tuple[list, int]:
+        """The "Lessons you've given" list's data (v1.9.0):
+        (lessons, total) from feedback.list_lessons — the
+        newest lessons, capped, plus the store's total, each
+        lesson slimmed to exactly what its row shows (when,
+        verdict, filed picture's name, the drawn box when one
+        was filed, and the recorded source). Read-only. Any
+        feedback failure degrades to ([], 0), never a fault."""
+        try:
+            lessons, total = feedback.list_lessons(self.feedback_root)
+        except Exception:  # the lessons list is an extra, never a fault
+            return [], 0
+        slim = [
+            {
+                "ts": entry["ts"],
+                "verdict": entry["verdict"],
+                "stored_name": entry["stored_name"],
+                "box": entry["box"],
+                "source_frame": entry["source_frame"],
+            }
+            for entry in lessons
+        ]
+        return slim, total
+
+    def lesson_bytes(self, verdict: str, name: str) -> bytes | None:
+        """One filed lesson picture by verdict + name; anything
+        else is refused (v1.9.0).
+
+        The same membership discipline as uncertain_bytes: the
+        verdict must be one of the three lesson folders, the
+        name must be a plain basename AND one
+        feedback.list_lessons reports (checked against the
+        uncapped store, so a lesson beyond the display cap is
+        still a real lesson — though the page only links the
+        ones it shows) — no path ever leaves the feedback
+        folder's verdict subfolder.
+        """
+        if verdict not in feedback.VERDICTS \
+                and verdict != feedback.BOXED_VERDICT:
+            return None
+        if not name or ".." in name or "/" in name or "\\" in name:
+            return None
+        try:
+            lessons, _total = feedback.list_lessons(
+                self.feedback_root, limit=None)
+        except Exception:
+            return None
+        known = {entry["stored_name"] for entry in lessons
+                 if entry["verdict"] == verdict}
+        if name not in known:
+            return None
+        try:
+            with open(os.path.join(
+                    self.feedback_root, verdict, name), "rb") as fh:
+                return fh.read()
+        except OSError:
+            return None
+
+    def download_model(self, version: str = "v1") -> tuple[bool, str]:
+        """Run the caller-supplied model downloader, if any.
+
+        The downloader (app/model_download.py) fetches exactly
+        one pinned, fingerprint-verified file — the one for
+        ``version`` ("v1" or "v3", its own release asset);
+        this state only delegates. Without one, the honest
+        answer is that the download is not available here.
+        """
+        if self._model_downloader is None:
+            return False, "Model download is not available on this page."
+        return self._model_downloader.download(version)
+
+    def uncertain_bytes(self, name: str) -> bytes | None:
+        """One uncertain frame by name; anything else is refused.
+
+        The same traversal discipline as snapshot_bytes: the name
+        must be a plain basename AND one feedback.list_unanswered
+        reports for the uncertain dir — no path ever leaves
+        uncertain_dir.
+        """
+        if not name or ".." in name or "/" in name or "\\" in name:
+            return None
+        if not self.uncertain_dir:
+            return None
+        known = {entry["filename"]
+                 for entry in feedback.list_unanswered(self.uncertain_dir)}
+        if name not in known:
+            return None
+        try:
+            with open(os.path.join(self.uncertain_dir, name), "rb") as fh:
+                return fh.read()
+        except OSError:
+            return None
+
+    def snapshot_bytes(self, name: str) -> bytes | None:
+        """One snapshot by name; anything else is refused.
+
+        The name must match the snapshot pattern AND be one the
+        directory scan reports — no path ever leaves snapshot_dir.
+        """
+        if not name or ".." in name or not _SNAP_NAME.match(name):
+            return None
+        if name not in self._all_snapshots():
+            return None
+        try:
+            with open(os.path.join(self.snapshot_dir, name), "rb") as fh:
+                return fh.read()
+        except OSError:
+            return None
+
+
+def _make_handler(state: PanelState):
+    class PanelHandler(BaseHTTPRequestHandler):
+        server_version = "AnimalDetectorPanel/1"
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):  # noqa: N802 (handler API name)
+            path = urlparse(self.path).path
+            if path in ("/", "/index.html"):
+                page = _PAGE_HTML.replace("__PANEL_TOKEN__", state.form_token)
+                self._send(200, page.encode("utf-8"),
+                           "text/html; charset=utf-8")
+            elif path == "/api/status":
+                self._send(200, json.dumps(state.status()).encode("utf-8"),
+                           "application/json")
+            elif path == "/health":
+                # Watchdog probe (audit H1, v1.12.9): Supervisor
+                # hits this against the container IP + port
+                # (see config.yaml watchdog). Deliberately a
+                # bare "ok" — no state, no lock, no auth, no
+                # settings, nothing that could leak or flap.
+                # Liveness only: it means "process and panel
+                # thread alive", NOT "camera healthy" — a camera
+                # outage is a handled state and must never
+                # trigger a watchdog restart.
+                self._send(200, b"ok", "text/plain; charset=utf-8")
+            elif path == "/api/learn/status":
+                # Kaggle login status: Ingress-authenticated read,
+                # username + token_set only — the key never leaves
+                # the server in any response.
+                self._send(200, json.dumps(state.learn_status()).encode("utf-8"),
+                           "application/json")
+            elif path == "/api/report":
+                # Full app report (v1.9.0): a read like
+                # /api/status on the same Ingress-authenticated
+                # channel — plain text, copied by the panel's
+                # "Copy full report" button, never posted anywhere.
+                self._send(200, state.full_report().encode("utf-8"),
+                           "text/plain; charset=utf-8")
+            elif path == "/api/learning-report":
+                # Learning progress report (v1.9.7): the AI's
+                # feedback to Muse — plain text, downloaded by
+                # the panel's "Download learning report" link.
+                # Same Ingress-authenticated channel as
+                # /api/report; never posted anywhere.
+                self._send(200, state.learning_report().encode("utf-8"),
+                           "text/plain; charset=utf-8",
+                           extra_headers={
+                               "Content-Disposition":
+                                   "attachment; filename="
+                                   "\"animal-detector-learning-report.txt\""})
+            elif path == "/api/diagnostics":
+                # v1.10.0: the last diagnostics run (or an empty
+                # "not run yet" result) as JSON.
+                result = state._diagnostics_last or {
+                    "checks": [], "summary": "not run yet", "at": None}
+                self._send(200, json.dumps(result).encode("utf-8"),
+                           "application/json")
+            elif path == "/api/diagnostics-report":
+                # v1.10.0: plain-text diagnostics report download.
+                self._send(200, state.diagnostics_report().encode("utf-8"),
+                           "text/plain; charset=utf-8",
+                           extra_headers={
+                               "Content-Disposition":
+                                   "attachment; filename="
+                                   "\"animal-detector-diagnostics.txt\""})
+            elif path == "/frame.jpg":
+                data = state.frame()
+                if data is None:
+                    self._send(404, b"no frame yet", "text/plain")
+                else:
+                    self._send(200, data, "image/jpeg")
+            elif path == "/live.mjpg":
+                self._stream_live()
+            elif path == "/liveframe.jpg":
+                # One frozen live frame (v1.6.0): the draw-the-
+                # box canvas for the live moment, and the Zones
+                # drawer's canvas. Serving it freezes the frame
+                # in PanelState with a freeze id, sent back as a
+                # header so a later save can prove it is filing
+                # the exact frame that was drawn on. 404 when
+                # there is no live frame — never a faked picture.
+                data, freeze_id = state.freeze_live_frame()
+                if data is None:
+                    self._send(404, b"no live frame yet", "text/plain")
+                else:
+                    self._send(200, data, "image/jpeg",
+                               extra_headers={
+                                   "X-Freeze-Id": str(freeze_id)})
+            elif path == "/art/hero.jpg":
+                # Panel art (v1.9.2): the Spike banner at the
+                # top of the page. The bytes live in
+                # app/hero_art.py as base64 text, so the art
+                # ships with the code — nothing extra to upload,
+                # and it is there on a fresh install.
+                self._send(200, hero_jpeg(), "image/jpeg")
+            elif path.startswith("/snapshots/"):
+                data = state.snapshot_bytes(unquote(path[len("/snapshots/"):]))
+                if data is None:
+                    self._send(404, b"not found", "text/plain")
+                else:
+                    self._send(200, data, "image/jpeg")
+            elif path.startswith("/uncertain/"):
+                data = state.uncertain_bytes(
+                    unquote(path[len("/uncertain/"):]))
+                if data is None:
+                    self._send(404, b"not found", "text/plain")
+                else:
+                    self._send(200, data, "image/jpeg")
+            elif path.startswith("/lessons/"):
+                # One filed lesson's picture (v1.9.0): the
+                # Lessons list's thumbnails. Verdict + name only,
+                # membership-checked in lesson_bytes.
+                rest = unquote(path[len("/lessons/"):])
+                parts = rest.split("/", 1)
+                data = state.lesson_bytes(parts[0], parts[1]) \
+                    if len(parts) == 2 else None
+                if data is None:
+                    self._send(404, b"not found", "text/plain")
+                else:
+                    self._send(200, data, "image/jpeg")
+            else:
+                self._send(404, b"not found", "text/plain")
+
+        def _stream_live(self):
+            """MJPEG stream of the live view's newest frames.
+
+            Polls the attached source for a new sequence number and
+            writes each fresh frame as one multipart part. Runs until
+            the viewer goes away or the panel server stops.
+
+            RTSP mode (v1.12.0): the source is always on (the
+            worker's shared ffmpeg session), so there is no
+            viewer gate — acquire/release are no-ops. In HA
+            mode the source is viewer-gated (HaCameraStream):
+            acquire starts the upstream on the first viewer
+            and release stops it on the last. The
+            request still waits briefly for the first frame or
+            the failure, so a stream that cannot deliver gets
+            an honest error answer, not an empty stream, and a
+            source that fails mid-stream ends the request so
+            the page falls back to its labelled stills instead
+            of staring at a dead feed. The request captures the
+            source it acquired and releases THAT same object
+            in the finally — the panel may swap in a different
+            live source mid-request, and the in-flight request
+            must keep its old source and never release the new
+            one.
+
+            Keepalive (v1.12.5): the reader stalls on every
+            RTSP reconnect — backoff up to 60s plus the
+            connect wait — and this loop used to write
+            nothing at all during the gap, so an idle
+            connection was free to be killed by a proxy
+            (Ingress) or the phone browser, and the page
+            then rebuilt the stream from scratch, over and
+            over. Now a gap longer than _LIVE_KEEPALIVE_S
+            re-sends the last frame, so bytes keep flowing
+            through any gap and the stream stays up; the
+            part is the newest real frame, never an invented
+            one, and the page's own labels already say the
+            feed is stale while it lasts. A send timeout
+            (_LIVE_SEND_TIMEOUT_S) bounds a viewer that
+            stopped draining, so one wedged phone cannot
+            hold its handler thread forever — a timed-out
+            write ends the stream. A source that truly
+            fails (failed()) still ends the stream at once,
+            so the page falls back to stills and says so;
+            nothing here fakes a feed.
+
+            Chunked (v1.12.9): the stream used to be
+            close-delimited (Connection: close, no
+            Content-Length, ends at EOF) — the least
+            standard way to stream over HTTP/1.1, and the
+            only response-visible change since the video
+            streamed steadily in the panel. A close-delimited
+            response is what proxies and browsers expect
+            least: it is the prime suspect for live.mjpg
+            never displaying through Ingress on 1.12.5,
+            while the server provably served it. The stream
+            is now chunked (Transfer-Encoding: chunked):
+            each multipart part goes out as one chunk, and
+            a clean end is the terminating 0-chunk — the
+            standard HTTP/1.1 streaming format, the one
+            proxies and browsers handle best. Keep-alive
+            stays on (the default), so after a clean end
+            the connection is still usable for the next
+            request instead of being thrown away. The
+            terminating chunk is written only on a clean
+            break (source failed, panel stopping) — never
+            when the viewer went away mid-write, where
+            there is nobody left to read it.
+            """
+            source = state.acquire_live_source()
+            if source is None:
+                if not state.has_live():
+                    self._send(404, b"live view not configured",
+                               "text/plain")
+                else:
+                    self._send(503, b"camera stream unavailable",
+                               "text/plain")
+                return
+            try:
+                # Wait briefly for the first frame or the
+                # failure, so a stream that cannot deliver gets
+                # an honest error answer, not an empty stream.
+                # The frame this wait finds is KEPT and written
+                # first below — a source that hands out a fresh
+                # frame per latest() call must not lose it here.
+                first_data, first_seq = None, 0
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    data, seq = source.latest()
+                    if data is not None:
+                        first_data, first_seq = data, seq
+                        break
+                    if source.failed():
+                        self._send(
+                            503, b"camera stream unavailable",
+                            "text/plain")
+                        return
+                    time.sleep(0.05)
+                else:
+                    # No frame in 5s and no failure reported:
+                    # still nothing to stream — say so.
+                    data, seq = source.latest()
+                    if data is None:
+                        self._send(
+                            503, b"camera stream unavailable",
+                            "text/plain")
+                        return
+                    first_data, first_seq = data, seq
+                self.send_response(200)
+                self.send_header(
+                    "Content-Type",
+                    "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                # Chunked stream (v1.12.9): each part goes out
+                # as one chunk, and a clean end is the
+                # terminating 0-chunk. This replaces the
+                # v1.12.5 close-delimited form (Connection:
+                # close, ends at EOF), which was the only
+                # response-visible change since the video
+                # streamed steadily — and the prime suspect
+                # for live.mjpg never displaying through
+                # Ingress. Chunked is the standard HTTP/1.1
+                # streaming format: proxies and browsers
+                # handle it best, and keep-alive stays on, so
+                # the connection survives a clean end for the
+                # next request instead of being thrown away.
+                # The old form's failure mode is gone too: a
+                # break out of the loop below used to leave
+                # the keep-alive connection open with the
+                # picture frozen; now the 0-chunk ends the
+                # response, and the page sees the end at once.
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                # A long-lived write: bound how long a stalled
+                # viewer can wedge this handler thread. The
+                # timeout bites on writes only — this handler
+                # reads nothing after the request line.
+                try:
+                    self.connection.settimeout(_LIVE_SEND_TIMEOUT_S)
+                except OSError:
+                    pass
+
+                def _part(data: bytes) -> None:
+                    part = (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Content-Length: "
+                        + str(len(data)).encode("ascii")
+                        + b"\r\n\r\n" + data + b"\r\n")
+                    self.wfile.write(
+                        ("%x\r\n" % len(part)).encode("ascii")
+                        + part + b"\r\n")
+                    self.wfile.flush()
+
+                try:
+                    last_seq = 0
+                    last_write_at = None
+                    if first_data is not None:
+                        last_seq = first_seq
+                        _part(first_data)
+                        last_write_at = time.monotonic()
+                    while not getattr(
+                            self.server, "_panel_stopping", False):
+                        if source.failed():
+                            break  # the page falls back to stills
+                        data, seq = source.latest()
+                        now = time.monotonic()
+                        if data is not None and seq != last_seq:
+                            last_seq = seq
+                            _part(data)
+                            last_write_at = now
+                        elif (data is not None
+                              and last_write_at is not None
+                              and now - last_write_at >= _LIVE_KEEPALIVE_S):
+                            # No new frame for a while (reconnect
+                            # gap, stall): re-send the last one so
+                            # the connection never sits idle.
+                            _part(data)
+                            last_write_at = now
+                        else:
+                            time.sleep(0.05)
+                except (BrokenPipeError, ConnectionResetError,
+                        ConnectionAbortedError, TimeoutError):
+                    pass  # the viewer closed the page, or
+                    # stopped draining it; nothing to do
+                else:
+                    # Clean break (source failed, panel
+                    # stopping): end the chunked response
+                    # with the terminating 0-chunk, so the
+                    # page sees the end at once and falls
+                    # back to stills — and the connection
+                    # stays usable for the next request.
+                    # (No terminator on the except path:
+                    # the viewer is gone, nobody reads it.)
+                    try:
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError,
+                            ConnectionAbortedError, TimeoutError,
+                            OSError):
+                        pass
+            finally:
+                release = getattr(source, "release", None)
+                if release is not None:
+                    release()
+
+        def _reject(self):
+            self._send(405, b"read-only panel", "text/plain")
+
+        def do_POST(self):  # noqa: N802 (handler API name)
+            # The writes the panel accepts (owner rule
+            # changes, v1.5.2 + v1.5.4 + v1.9.10 + v1.10.0):
+            # the settings form, one verdict on one uncertain
+            # frame, the pinned model download,
+            # v1.10.0 diagnostics run / test connection /
+            # feeding log / feeding confirm (all token-guarded,
+            # all panel-owned data only).
+            # Every other POST — and every other verb below —
+            # keeps the blanket rejection.
+            path = urlparse(self.path).path
+            if path == "/settings":
+                self._save_settings()
+            elif path == "/answer":
+                self._answer()
+            elif path == "/model/download":
+                self._download_model()
+            elif path == "/diagnostics/run":
+                # v1.10.0: Run all checks. Token-guarded like
+                # /settings; no user input beyond the token.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                result = state.run_diagnostics()
+                self._send_json(200, {"ok": True, "diagnostics": result})
+            elif path == "/test-connection":
+                # v1.10.0: Test camera connection. Token-guarded;
+                # no user input beyond the token — it tests the
+                # the configured camera only, adopts nothing.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                result = state.test_connection()
+                self._send_json(200, {"ok": bool(result.get("ok")),
+                                      "detail": result.get("detail", ""),
+                                      "cameras": result.get("cameras", [])})
+            elif path == "/feeding/log":
+                # v1.10.0: one manual feeding-log entry.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.log_feeding(form.get("note", ""))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/feeding/confirm":
+                # v1.10.0: confirm/correct a possible-feeding event.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.confirm_feeding(
+                    form.get("event_id"), form.get("verdict", ""))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/signin":
+                # Kaggle sign-in: token-guarded, saves ONLY this
+                # add-on's own learn options via on_save (the
+                # Settings writer path, deferred restart).
+                # The key value itself is never logged here.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_signin(
+                    form.get("learn_kaggle_username", ""),
+                    form.get("learn_kaggle_api_key", ""))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/test":
+                # Test login: token-guarded, tests exactly what
+                # was typed, saves nothing, trains nothing.
+                # The key value itself is never logged here.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_test(
+                    form.get("learn_kaggle_username", ""),
+                    form.get("learn_kaggle_api_key", ""))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/logout":
+                # Log out: token-guarded, wipes the stored key
+                # via on_save (logout_options), like a Settings
+                # save with deferred restart.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_logout()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/prepare":
+                # Learn cycle: stage a local package from filed
+                # lessons. Token-guarded, no restart, no Kaggle
+                # call, no key (the panel never holds one).
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_prepare()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/approve":
+                # Learn cycle: install a trained candidate.
+                # Refuses cleanly until a candidate exists
+                # (training execution is the next piece).
+                # Saves model_path/model_sha256 via on_save
+                # (deferred restart, like a Settings save).
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_approve()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/reject":
+                # Learn cycle: reject a candidate, install nothing.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_reject()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/rollback":
+                # Learn cycle: restore the previous model via
+                # on_save (deferred restart, like a Settings save).
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_rollback()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/start":
+                # Learn cycle: trigger the worker's background
+                # cycle. Token-guarded; returns at once, the
+                # cycle itself runs in the worker thread.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.learn_start_cycle()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            else:
+                self._reject()
+
+        do_PUT = _reject
+        do_PATCH = _reject
+        do_DELETE = _reject
+        do_HEAD = _reject
+
+        def _read_form(self) -> dict | None:
+            """The POSTed form as {key: first value}, or None after
+            sending a 400 for an empty/oversized body. Blank values
+            are kept: a field submitted empty is a real answer
+            ("" clears a text field; the chooser's "None" option is
+            value ""), and it must not look like an absent field —
+            absence is what the two-form scoping keys off."""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > 65536:
+                self._send_json(
+                    400, {"ok": False, "message": "empty or oversized form"})
+                return None
+            return {
+                key: values[0]
+                for key, values in parse_qs(
+                    self.rfile.read(length).decode(
+                        "utf-8", errors="replace"),
+                    keep_blank_values=True).items()
+                if values
+            }
+
+        def _token_ok(self, form: dict) -> bool:
+            token = form.pop("token", "")
+            if not hmac.compare_digest(token, state.form_token):
+                self._send_json(
+                    403, {"ok": False, "message": "invalid form token"})
+                return False
+            return True
+
+        def _save_settings(self):
+            form = self._read_form()
+            if form is None or not self._token_ok(form):
+                return
+            # Three forms post here (v1.5.4, +zones v1.6.0): the
+            # settings form, the Teach-the-AI chooser's mini-form,
+            # and the Zones drawer's form. Each is parsed scoped
+            # to its own fields, so none can wipe the others'
+            # values — see PanelState.parse_settings_form.
+            marker = form.pop("_form", "")
+            if marker == "teach":
+                submitted, error = state.parse_settings_form(
+                    form, only={"model_path"})
+            elif marker == "zones":
+                # Zones v2 (v1.7.0): the drawer submits ONLY
+                # zones_json; the writer's validate_config
+                # derives the three classic options from it
+                # (bounding rect, [] when removed), so the
+                # tracker-facing values stay in sync and
+                # everything else in the merged options —
+                # model_path included — survives untouched.
+                # A post carrying the classic keys but no
+                # zones_json (the v1.6.0 form's shape) still
+                # parses as the classic keys only, and never
+                # fabricates a zones_json that would wipe the
+                # drawer's list.
+                if "zones_json" in form:
+                    submitted, error = state.parse_settings_form(
+                        form, only={"zones_json"})
+                else:
+                    submitted, error = state.parse_settings_form(
+                        form, only={"basking_zone", "hide_zone",
+                                    "feed_zone"})
+            else:
+                # The settings form renders neither model_path
+                # (the Teach chooser's field) nor the zone keys
+                # or zones_json (the Zones drawer's — no zone
+                # numbers appear in the settings menus at all),
+                # nor panel_enabled (v1.9.4: no "Live view &
+                # panel" menu — the panel is the app itself),
+                # nor the 12 fenced Detection / Zones &
+                # behaviour / AI model options (v1.10.4: their
+                # menus are gone but the detector keeps using
+                # them), so all are skipped when absent rather
+                # than fabricated. live_stream_url IS in the
+                # form now (v1.11.0 — Camera & scanning;
+                # RTSP mode in v1.12.0), so it is parsed, never skipped:
+                # blank means "keep current" (password field).
+                # The bool matters most: an absent
+                # panel_enabled would parse as False and a
+                # plain save would switch the panel off; an
+                # absent activity_enabled would do the same to
+                # activity tracking, and an absent number would
+                # fail the save.
+                submitted, error = state.parse_settings_form(
+                    form, skip_absent={
+                        "model_path", "basking_zone", "hide_zone",
+                        "feed_zone", "zones_json", "panel_enabled",
+                        "motion_threshold", "min_blob_area",
+                        "confidence_threshold",
+                        "moving_motion_threshold",
+                        "basking_settle_seconds",
+                        "hide_timeout_minutes", "activity_enabled",
+                        "activity_gap_seconds", "track_grace_seconds",
+                        "feeding_settle_seconds", "model_sha256",
+                        "labelmap_path",
+                        # Learn on its own keys: saved only via
+                        # the Learn section's own form, never
+                        # via a Settings save that does not
+                        # carry them (see renderSettings fence).
+                        "learn_enabled", "learn_kaggle_username",
+                        "learn_kaggle_api_key",
+                        "learn_trigger_min_new",
+                        "learn_trigger_min_boxed",
+                        "learn_trigger_min_days",
+                        "learn_time_cap_days",
+                        "learn_auto_promote"})
+            if error is not None:
+                self._send_json(400, {"ok": False, "message": error})
+                return
+            ok, message = state.save_settings(submitted)
+            self._send_json(
+                200 if ok else 400, {"ok": ok, "message": message})
+
+        def _download_model(self):
+            """POST /model/download (v1.5.4): the third write.
+
+            Token-guarded exactly like /settings. There is NO
+            user input to validate beyond the token — the
+            downloader's URL, filename, and fingerprint are
+            pinned constants (app/model_download.py). Success
+            returns the refreshed model-file list so the page
+            can show the chooser with the model in it; failure
+            is a 502 carrying the downloader's one honest
+            message (the specific reason stays in the log).
+            """
+            form = self._read_form()
+            if form is None or not self._token_ok(form):
+                return
+            # v1.12.3: which pinned file to fetch — the version
+            # picked in Settings (AI model). Anything else
+            # falls back to v1; the downloader itself rejects
+            # an unknown version honestly (its own message).
+            ok, message = state.download_model(
+                form.get("version", "v1"))
+            if not ok:
+                self._send_json(502, {"ok": False, "message": message})
+                return
+            self._send_json(200, {
+                "ok": True,
+                "message": message,
+                "model_files": _scan_model_files(state._model_dir),
+            })
+
+        def _answer(self):
+            """POST /answer (v1.5.4; three answers + three picture
+            sources since v1.6.0): one verdict on one picture.
+
+            Token-guarded exactly like /settings. The body names
+            the picture — source "uncertain" (the default) with
+            frame = a basename resolving inside the uncertain
+            dir; source "snapshot" with frame = a snapshot
+            basename the gallery lists; source "live" for the
+            live moment (the newest live frame, or the frozen
+            frame when a freeze_id is presented) — plus verdict
+            yes|no|boxed, and for boxed the drawn rectangle as
+            box=x1,y1,x2,y2 frame fractions. app/feedback.py
+            does the filing: uncertain frames are removed once
+            answered (never asked twice), snapshot lessons are
+            copies (the gallery keeps its picture), a "no"
+            gains an empty label file, a boxed lesson lands in
+            boxed/ with its YOLO label. 200 returns the updated
+            lesson counts; a malformed name, verdict or box is
+            a 400; a well-formed name for a picture that is not
+            there is a 404. Nothing here touches detection,
+            presence, or the model — a verdict is a training
+            lesson, full stop.
+            """
+            form = self._read_form()
+            if form is None or not self._token_ok(form):
+                return
+            verdict = str(form.get("verdict", "")).strip().lower()
+            if verdict not in feedback.VERDICTS \
+                    and verdict != feedback.BOXED_VERDICT:
+                self._send_json(
+                    400, {"ok": False,
+                          "message": "verdict must be yes, no or boxed"})
+                return
+            box = None
+            if verdict == feedback.BOXED_VERDICT:
+                try:
+                    box = [float(p) for p in
+                           str(form.get("box", "")).split(",")
+                           if p.strip() != ""]
+                    if len(box) != 4:
+                        raise ValueError("box needs 4 numbers")
+                except ValueError:
+                    self._send_json(
+                        400, {"ok": False, "message": "bad box"})
+                    return
+            source_kind = str(form.get("source", "uncertain")) \
+                .strip().lower()
+            if source_kind not in ("uncertain", "snapshot", "live"):
+                self._send_json(
+                    400, {"ok": False, "message": "bad picture source"})
+                return
+            try:
+                if source_kind == "live":
+                    self._answer_live(form, verdict, box)
+                    return
+                filename = str(form.get("frame", ""))
+                if not filename or filename in (".", "..") \
+                        or filename != os.path.basename(filename):
+                    self._send_json(
+                        400, {"ok": False, "message": "bad frame name"})
+                    return
+                if source_kind == "snapshot":
+                    if filename not in state._all_snapshots():
+                        self._send_json(
+                            404, {"ok": False,
+                                  "message": "frame not found"})
+                        return
+                    root = os.path.abspath(state.snapshot_dir)
+                    frame_path = os.path.join(root, filename)
+                    keep_source = True
+                else:
+                    if not state.uncertain_dir:
+                        self._send_json(
+                            404, {"ok": False,
+                                  "message": "frame not found"})
+                        return
+                    root = os.path.abspath(state.uncertain_dir)
+                    frame_path = os.path.join(root, filename)
+                    keep_source = False
+                if os.path.dirname(os.path.abspath(frame_path)) != root \
+                        or not os.path.isfile(frame_path):
+                    self._send_json(
+                        404, {"ok": False, "message": "frame not found"})
+                    return
+                if verdict == feedback.BOXED_VERDICT:
+                    feedback.record_boxed(
+                        frame_path, box, state.feedback_root,
+                        remove_source=not keep_source)
+                else:
+                    feedback.record_verdict(
+                        frame_path, verdict, state.feedback_root,
+                        remove_source=not keep_source)
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "message": str(exc)})
+                return
+            except FileNotFoundError:
+                self._send_json(
+                    404, {"ok": False, "message": "frame not found"})
+                return
+            except OSError:
+                # feedback.py has already kept the original safe;
+                # the failure is reported, never hidden.
+                self._send_json(
+                    500, {"ok": False,
+                          "message": "could not save that answer"})
+                return
+            self._answer_done()
+
+        def _answer_live(self, form, verdict, box):
+            """The live-moment branch of _answer: the picture is
+            a live frame. A boxed answer carrying a freeze_id
+            files THE frozen frame the owner drew on — a stale
+            freeze id is a 400, never a silent swap for a newer
+            frame; any other live answer files the live view's
+            newest frame. No live frame at all is a 404."""
+            data = None
+            freeze_id = form.get("freeze_id")
+            if verdict == feedback.BOXED_VERDICT and freeze_id:
+                data = state.frozen_live_frame(freeze_id)
+                if data is None:
+                    self._send_json(
+                        400, {"ok": False,
+                              "message": "that frozen frame is gone "
+                                         "— draw the box again"})
+                    return
+            if data is None:
+                data = state.live_frame_bytes()
+            if data is None:
+                self._send_json(
+                    404, {"ok": False, "message": "no live frame yet"})
+                return
+            filename = "live_" + time.strftime(
+                "%Y%m%d-%H%M%S", time.localtime()) + ".jpg"
+            try:
+                if verdict == feedback.BOXED_VERDICT:
+                    feedback.record_boxed_bytes(
+                        data, filename, box, state.feedback_root)
+                else:
+                    feedback.record_verdict_bytes(
+                        data, filename, verdict, state.feedback_root)
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "message": str(exc)})
+                return
+            except OSError:
+                self._send_json(
+                    500, {"ok": False,
+                          "message": "could not save that answer"})
+                return
+            self._answer_done()
+
+        def _answer_done(self):
+            ask = state.ask_status()
+            self._send_json(200, {
+                "ok": True,
+                "message": "Saved.",
+                "awaiting": ask["awaiting"],
+                "yes": ask["yes"],
+                "no": ask["no"],
+                "boxed": ask["boxed"],
+                "ask": ask,
+            })
+
+        def _send_json(self, code, payload: dict):
+            self._send(code, json.dumps(payload).encode("utf-8"),
+                       "application/json")
+
+        def _send(self, code, body: bytes, content_type: str,
+                  extra_headers: dict | None = None):
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for name, value in (extra_headers or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def log_message(self, fmt, *args):  # keep panel hits at debug
+            log.debug("panel: %s", fmt % args)
+
+    return PanelHandler
+
+
+class PanelServer:
+    """The panel HTTP server on a background thread."""
+
+    def __init__(self, state: PanelState, port: int):
+        self._state = state
+        self._port = int(port)
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    @property
+    def port(self) -> int:
+        """The bound port (differs from the request when port=0)."""
+        if self._server is not None:
+            return int(self._server.server_address[1])
+        return self._port
+
+    def start(self) -> None:
+        self._server = ThreadingHTTPServer(
+            ("0.0.0.0", self._port), _make_handler(self._state))
+        # Streaming handlers watch this flag and wind down on stop().
+        self._server._panel_stopping = False
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            name="panel-http", daemon=True)
+        self._thread.start()
+        log.info(
+            "sidebar panel serving on container port %d "
+            "(Ingress only — no host port is published)", self.port)
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server._panel_stopping = True
+            try:
+                self._server.shutdown()
+                self._server.server_close()
+            except Exception:  # shutdown is best-effort
+                pass
+            self._server = None

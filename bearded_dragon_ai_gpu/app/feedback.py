@@ -1,0 +1,622 @@
+"""Owner verdicts on uncertain frames — the "ask spot" lessons.
+
+When the detector is not sure it saw the animal, the worker saves the
+near-miss frame via app/uncertain.py (band [uncertainty_low,
+confidence_threshold), default dir /data/uncertain). This module is
+the other half of that loop: it lists those unanswered frames for the
+sidebar panel, and files the owner's Yes/No answer — "Is this
+Spike?" — together with its picture as a LESSON for the next
+training run, under /share/animal_detector/feedback/ by default:
+
+    feedback/
+        yes/            frames the owner confirmed ARE the animal
+        no/             frames the owner confirmed are NOT — each
+                        with an EMPTY .txt label file beside it, so
+                        the pair is a training-ready negative
+                        example (image + empty label)
+        boxed/          frames the owner marked with a drawn box
+                        (v1.6.0), each with a YOLO .txt label file
+                        beside it holding the box (see
+                        record_boxed: one line, class 0, centre +
+                        size as frame fractions)
+        verdicts.jsonl  one JSON line per answer:
+                        {ts, source_frame, verdict, stored_as};
+                        boxed lines gain "box": [x1, y1, x2, y2]
+                        (normalised frame fractions) and
+                        "label_file"
+
+HARD BOUNDARY: verdicts are TRAINING DATA ONLY. Nothing in this
+module touches detection, presence, or the running model, and it
+never will. An answer filed here changes no live behaviour at all;
+it only becomes useful when a future model is trained on the
+collected lessons. This module imports nothing from the detector,
+the worker, MQTT, or Home Assistant, and it never will.
+
+list_lessons() (v1.9.0) is the read-only other side: it lists the
+lessons already filed (verdicts.jsonl + the filed pictures) for
+the panel's "Lessons you've given" list. It writes nothing and
+there is no undo — removing a lesson is not a thing this module
+does.
+
+Standard library only.
+
+What the collector actually stores (read from app/uncertain.py, not
+assumed): plain JPEG files in one directory, named
+
+    uncertain_<YYYYMMDD>-<HHMMSS>_<confidence>.jpg
+
+with a "_<n>" collision suffix before ".jpg" when two frames land in
+the same second (e.g. uncertain_20261024-113000_0.30_1.jpg). There
+are no sidecar/metadata files. So the only metadata a frame carries
+is what its filename encodes — the capture timestamp and the
+confidence that put it in the uncertain band — plus the file's own
+mtime. list_unanswered() surfaces exactly that, parsing the filename
+where it matches and reporting None where it does not; it never
+invents a field.
+"""
+from __future__ import annotations
+
+import glob
+import json
+import logging
+import os
+import re
+import shutil
+from datetime import datetime
+
+log = logging.getLogger("animal_detector.feedback")
+
+DEFAULT_FEEDBACK_ROOT = "/share/animal_detector/feedback"
+DEFAULT_UNCERTAIN_DIR = "/data/uncertain"
+
+VERDICTS = ("yes", "no")
+#: The third answer (v1.6.0): "he's there — draw the box". Filed
+#: by record_boxed / record_boxed_bytes into boxed/, not yes/.
+BOXED_VERDICT = "boxed"
+#: A drawn box smaller than this (in either dimension, as a frame
+#: fraction) is not a usable training example and is refused.
+MIN_BOX_FRACTION = 0.01
+_INDEX_NAME = "verdicts.jsonl"
+
+# uncertain_20261024-113000_0.30.jpg / uncertain_20261024-113000_0.30_1.jpg
+_FRAME_RE = re.compile(
+    r"^uncertain_(?P<date>\d{8})-(?P<time>\d{6})"
+    r"_(?P<confidence>\d+(?:\.\d+)?)(?:_\d+)?\.jpg$"
+)
+
+
+def _parse_filename(filename: str) -> tuple[str | None, float | None]:
+    """(timestamp_iso, confidence) encoded in a collector filename.
+
+    The collector writes local time as YYYYMMDD-HHMMSS; that is
+    surfaced as an ISO-style "YYYY-MM-DDTHH:MM:SS" string (no
+    timezone is claimed — the filename carries none). Anything that
+    does not match the collector's naming yields (None, None).
+    """
+    match = _FRAME_RE.match(filename)
+    if not match:
+        return None, None
+    date, time_ = match.group("date"), match.group("time")
+    timestamp = (
+        f"{date[0:4]}-{date[4:6]}-{date[6:8]}"
+        f"T{time_[0:2]}:{time_[2:4]}:{time_[4:6]}"
+    )
+    try:
+        confidence = float(match.group("confidence"))
+    except ValueError:
+        confidence = None
+    return timestamp, confidence
+
+
+def list_unanswered(uncertain_dir: str) -> list[dict]:
+    """The saved uncertain frames, newest first.
+
+    Each entry is a dict with exactly the metadata that exists:
+
+        path        full path to the frame file
+        filename    its basename
+        timestamp   capture time parsed from the filename
+                    ("YYYY-MM-DDTHH:MM:SS"), or None if the name
+                    does not match the collector's pattern
+        confidence  the near-miss confidence parsed from the
+                    filename, or None if not present/parseable
+        mtime       the file's modification time (epoch seconds)
+
+    Only regular files matching the collector's uncertain_*.jpg
+    pattern are listed — anything else in the directory (other
+    files, subdirectories) is not an unanswered frame. A missing or
+    unreadable directory yields an empty list, never an error:
+    "nothing to ask about" is a normal state.
+    """
+    if not uncertain_dir:
+        return []
+    entries = []
+    for path in glob.glob(os.path.join(str(uncertain_dir), "uncertain_*.jpg")):
+        if not os.path.isfile(path):
+            continue
+        filename = os.path.basename(path)
+        timestamp, confidence = _parse_filename(filename)
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue  # vanished between glob and stat — not askable
+        entries.append({
+            "path": path,
+            "filename": filename,
+            "timestamp": timestamp,
+            "confidence": confidence,
+            "mtime": mtime,
+        })
+    # Newest first: filename timestamps have only second resolution,
+    # so mtime is the honest order, with the name as a stable
+    # tie-break for frames written in the same instant.
+    entries.sort(key=lambda e: (e["mtime"], e["filename"]), reverse=True)
+    return entries
+
+
+def _collision_safe_path(dest_dir: str, filename: str) -> str:
+    """dest_dir/filename, suffixed _1, _2, ... if it already exists.
+
+    Never overwrites a lesson that is already filed.
+    """
+    candidate = os.path.join(dest_dir, filename)
+    if not os.path.exists(candidate):
+        return candidate
+    stem, ext = os.path.splitext(filename)
+    n = 1
+    while True:
+        candidate = os.path.join(dest_dir, f"{stem}_{n}{ext}")
+        if not os.path.exists(candidate):
+            return candidate
+        n += 1
+
+
+def _collision_safe_lesson_path(dest_dir: str, filename: str) -> str:
+    """Like _collision_safe_path, but the label file beside the
+    image (same stem, .txt) must be free too — a lesson pair is
+    never split across two different suffixes."""
+    candidate = _collision_safe_path(dest_dir, filename)
+    if not os.path.exists(_label_path_for(candidate)):
+        return candidate
+    stem, ext = os.path.splitext(filename)
+    n = 1
+    while True:
+        candidate = os.path.join(dest_dir, f"{stem}_{n}{ext}")
+        if not os.path.exists(candidate) \
+                and not os.path.exists(_label_path_for(candidate)):
+            return candidate
+        n += 1
+
+
+def _label_path_for(image_path: str) -> str:
+    """The YOLO label file that belongs beside a lesson image."""
+    return os.path.splitext(image_path)[0] + ".txt"
+
+
+def _normalize_box(box) -> list:
+    """A drawn rectangle as [x1, y1, x2, y2] frame fractions,
+    normalised: every value clamped to 0..1 and the corners
+    ordered (x1 < x2, y1 < y2), so a drag in any direction files
+    the same box. Raises ValueError for anything that is not
+    four numbers, and for a box smaller than MIN_BOX_FRACTION in
+    either dimension — a speck is not a training example."""
+    try:
+        values = [float(v) for v in box]
+    except (TypeError, ValueError):
+        raise ValueError(f"box must be 4 numbers, got {box!r}")
+    if len(values) != 4:
+        raise ValueError(f"box must be 4 numbers, got {box!r}")
+    x1, y1, x2, y2 = (min(1.0, max(0.0, v)) for v in values)
+    x1, x2 = min(x1, x2), max(x1, x2)
+    y1, y2 = min(y1, y2), max(y1, y2)
+    if x2 - x1 < MIN_BOX_FRACTION or y2 - y1 < MIN_BOX_FRACTION:
+        raise ValueError(
+            "box is too small to be a training example "
+            f"(min {MIN_BOX_FRACTION} of the frame per side)")
+    return [x1, y1, x2, y2]
+
+
+def yolo_label_line(box, class_index: int = 0) -> str:
+    """One YOLO label line for a drawn box: class index, then
+    x_center y_center width height as frame fractions, computed
+    from the normalised box. Class 0 is the labelmap's primary
+    class (the animal)."""
+    x1, y1, x2, y2 = _normalize_box(box)
+    return (
+        f"{int(class_index)} {(x1 + x2) / 2.0:.6f} {(y1 + y2) / 2.0:.6f} "
+        f"{x2 - x1:.6f} {y2 - y1:.6f}")
+
+
+def _append_index(feedback_root: str, record: dict) -> None:
+    index_path = os.path.join(feedback_root, _INDEX_NAME)
+    with open(index_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record) + "\n")
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def record_verdict(frame_path: str, verdict: str,
+                   feedback_root: str = DEFAULT_FEEDBACK_ROOT,
+                   *, remove_source: bool = True) -> str:
+    """File one owner answer and its picture as a training lesson.
+
+    Copies frame_path into feedback_root/<verdict>/ (keeping the
+    collector's timestamped filename, collision-suffixed so an
+    earlier lesson is never overwritten) — for a "no" verdict,
+    an empty .txt label file lands beside the copy (v1.6.0), so
+    the pair is a training-ready negative — then appends one
+    JSON line to feedback_root/verdicts.jsonl:
+
+        {ts, source_frame, verdict, stored_as}
+
+    remove_source=False files the lesson as a copy and leaves
+    the original where it is (the snapshot-ask path: the
+    snapshot gallery keeps its picture).
+
+    ONLY after both the copy and the index line have succeeded is
+    the original removed from the uncertain directory, so a frame
+    is never asked about twice — and a failure never loses it:
+
+    - an unknown verdict raises ValueError before anything moves;
+    - a missing source frame raises FileNotFoundError;
+    - a failed copy raises, leaves the original in place, writes
+      no index line, and removes any partial copy;
+    - a failed index append raises, leaves the original in place,
+      and removes the just-copied file so no unindexed lesson
+      lingers to be duplicated by a retry.
+
+    If the final removal of the original itself fails, the lesson
+    is already safely filed and indexed, so the stored path is
+    still returned (the failure is logged, not hidden) rather than
+    reporting a filed lesson as lost.
+
+    Returns the path the frame was stored as.
+    """
+    verdict = str(verdict).strip().lower()
+    if verdict not in VERDICTS:
+        raise ValueError(
+            f"verdict must be one of {VERDICTS}, got {verdict!r}")
+    source = str(frame_path)
+    if not os.path.isfile(source):
+        raise FileNotFoundError(f"uncertain frame not found: {source}")
+
+    feedback_root = str(feedback_root)
+    dest_dir = os.path.join(feedback_root, verdict)
+    os.makedirs(dest_dir, exist_ok=True)
+    # A "no" lesson is an image + label pair (empty label), so its
+    # stored name must leave the label name free too.
+    if verdict == "no":
+        stored_as = _collision_safe_lesson_path(
+            dest_dir, os.path.basename(source))
+    else:
+        stored_as = _collision_safe_path(dest_dir, os.path.basename(source))
+    written = [stored_as]
+
+    # 1. Copy. A partial copy is not a lesson — clean it up and let
+    #    the error surface with the original untouched.
+    try:
+        shutil.copyfile(source, stored_as)
+    except OSError:
+        _remove_quietly(stored_as)
+        raise
+
+    # 1b. Negative label (v1.6.0): beside a "no" copy, an EMPTY
+    #     .txt — the YOLO convention for "no object in this
+    #     image" — so the filed pair is a training-ready negative
+    #     example with no further work. A failed label write
+    #     rolls the copy back, exactly like a failed copy.
+    if verdict == "no":
+        label_path = _label_path_for(stored_as)
+        written.append(label_path)
+        try:
+            with open(label_path, "wb"):
+                pass
+        except OSError:
+            for path in written:
+                _remove_quietly(path)
+            raise
+
+    # 2. Index. Same rule: on failure, roll the copy back so the
+    #    feedback folder never holds a lesson the index disowns,
+    #    and the original stays put for a retry.
+    record = {
+        "ts": datetime.now().astimezone().isoformat(),
+        "source_frame": source,
+        "verdict": verdict,
+        "stored_as": stored_as,
+    }
+    try:
+        _append_index(feedback_root, record)
+    except OSError:
+        for path in written:
+            _remove_quietly(path)
+        raise
+
+    # 3. Only now — copy + index both safe — remove the original so
+    #    it is never asked twice. Callers filing a picture that
+    #    lives somewhere else (a snapshot the gallery still
+    #    shows) pass remove_source=False: the lesson is a copy,
+    #    and the original stays where it was.
+    if remove_source:
+        try:
+            os.remove(source)
+        except OSError:
+            log.warning(
+                "verdict filed as %s but original %s could not be removed",
+                stored_as, source)
+    log.debug("verdict %s filed: %s -> %s", verdict, source, stored_as)
+    return stored_as
+
+
+def record_boxed(frame_path: str, box,
+                 feedback_root: str = DEFAULT_FEEDBACK_ROOT,
+                 *, remove_source: bool = True,
+                 class_index: int = 0) -> str:
+    """File one "he's there — draw the box" lesson (v1.6.0).
+
+    Copies frame_path into feedback_root/boxed/ and writes the
+    YOLO label file beside it (same stem, .txt) holding one line
+    from yolo_label_line(box) — class 0 (the labelmap's primary
+    class) plus the box as centre/size frame fractions — then
+    appends one verdicts.jsonl line that gains the box:
+
+        {ts, source_frame, verdict: "boxed", stored_as,
+         box: [x1, y1, x2, y2], label_file}
+
+    The box is normalised first (clamped to the frame, corners
+    ordered, minimum size enforced — see _normalize_box); an
+    unusable box raises ValueError before anything moves. The
+    copy/label/index failure rules are record_verdict's: a
+    failure at any step files nothing and keeps the original;
+    the original is removed only after everything is safe, and
+    only when remove_source is true.
+
+    Returns the path the frame was stored as.
+    """
+    normalized = _normalize_box(box)
+    label_line = yolo_label_line(normalized, class_index)
+    source = str(frame_path)
+    if not os.path.isfile(source):
+        raise FileNotFoundError(f"frame not found: {source}")
+
+    feedback_root = str(feedback_root)
+    dest_dir = os.path.join(feedback_root, BOXED_VERDICT)
+    os.makedirs(dest_dir, exist_ok=True)
+    stored_as = _collision_safe_lesson_path(
+        dest_dir, os.path.basename(source))
+    label_path = _label_path_for(stored_as)
+    written = [stored_as, label_path]
+    try:
+        shutil.copyfile(source, stored_as)
+        with open(label_path, "w", encoding="utf-8") as fh:
+            fh.write(label_line + "\n")
+    except OSError:
+        for path in written:
+            _remove_quietly(path)
+        raise
+    record = {
+        "ts": datetime.now().astimezone().isoformat(),
+        "source_frame": source,
+        "verdict": BOXED_VERDICT,
+        "stored_as": stored_as,
+        "box": normalized,
+        "label_file": label_path,
+    }
+    try:
+        _append_index(feedback_root, record)
+    except OSError:
+        for path in written:
+            _remove_quietly(path)
+        raise
+    if remove_source:
+        try:
+            os.remove(source)
+        except OSError:
+            log.warning(
+                "boxed lesson filed as %s but original %s could not "
+                "be removed", stored_as, source)
+    log.debug("boxed lesson filed: %s -> %s", source, stored_as)
+    return stored_as
+
+
+def _record_bytes(data, filename: str, subdir: str,
+                    feedback_root: str, label_text,
+                    box: list | None = None) -> str:
+    """File a lesson whose picture arrives as bytes, not a file.
+
+    This is the live-view path: the panel froze one live frame
+    and the owner answered about that moment. There is no source
+    file to remove — the bytes ARE the picture. ``label_text``
+    is None for no label file, "" for an empty (negative) label,
+    or the YOLO line for a boxed lesson; ``box`` is the already
+    normalised box for the index line, or None. The filename
+    must be a plain basename — it becomes the stored name.
+    Failure rules match the file paths: a failed write or index
+    append files nothing.
+    """
+    filename = str(filename)
+    if not filename or filename != os.path.basename(filename) \
+            or filename in (".", ".."):
+        raise ValueError(f"bad lesson filename: {filename!r}")
+    if not data:
+        raise ValueError("no frame bytes to file")
+    feedback_root = str(feedback_root)
+    dest_dir = os.path.join(feedback_root, subdir)
+    os.makedirs(dest_dir, exist_ok=True)
+    if label_text is None:
+        stored_as = _collision_safe_path(dest_dir, filename)
+    else:
+        stored_as = _collision_safe_lesson_path(dest_dir, filename)
+    label_path = _label_path_for(stored_as)
+    written = [stored_as]
+    try:
+        with open(stored_as, "wb") as fh:
+            fh.write(bytes(data))
+        if label_text is not None:
+            written.append(label_path)
+            with open(label_path, "w", encoding="utf-8") as fh:
+                fh.write(label_text)
+    except OSError:
+        for path in written:
+            _remove_quietly(path)
+        raise
+    record = {
+        "ts": datetime.now().astimezone().isoformat(),
+        "source_frame": filename,
+        "verdict": subdir,
+        "stored_as": stored_as,
+    }
+    if box is not None:
+        record["box"] = box
+        record["label_file"] = label_path
+    try:
+        _append_index(feedback_root, record)
+    except OSError:
+        for path in written:
+            _remove_quietly(path)
+        raise
+    log.debug("lesson filed from bytes: %s -> %s", filename, stored_as)
+    return stored_as
+
+
+def record_verdict_bytes(data, filename: str, verdict: str,
+                         feedback_root: str = DEFAULT_FEEDBACK_ROOT) -> str:
+    """record_verdict for a picture held as bytes (a frozen live
+    frame): files it under yes/ or no/ — a "no" with its empty
+    label file, exactly like a filed uncertain still."""
+    verdict = str(verdict).strip().lower()
+    if verdict not in VERDICTS:
+        raise ValueError(
+            f"verdict must be one of {VERDICTS}, got {verdict!r}")
+    return _record_bytes(
+        data, filename, verdict, feedback_root,
+        label_text="" if verdict == "no" else None)
+
+
+def record_boxed_bytes(data, filename: str, box,
+                       feedback_root: str = DEFAULT_FEEDBACK_ROOT,
+                       *, class_index: int = 0) -> str:
+    """record_boxed for a picture held as bytes (a frozen live
+    frame): files it under boxed/ with its YOLO label file."""
+    normalized = _normalize_box(box)
+    return _record_bytes(
+        data, filename, BOXED_VERDICT, feedback_root,
+        label_text=yolo_label_line(normalized, class_index) + "\n",
+        box=normalized)
+
+
+#: Lessons list cap (v1.9.0): the panel shows the newest this
+#: many lessons and says how many there are in total.
+LESSONS_CAP = 20
+
+
+def list_lessons(feedback_root: str = DEFAULT_FEEDBACK_ROOT,
+                 limit: int = LESSONS_CAP) -> tuple[list[dict], int]:
+    """Lessons already given, newest first (v1.9.0).
+
+    Sourced from the feedback store itself: verdicts.jsonl
+    (one line per answer, in the order answers were filed) plus
+    the filed pictures it points at. Returns (lessons, total)
+    where lessons is capped at ``limit`` newest entries and
+    total is the number of usable lessons in the store, so the
+    panel can say "showing latest N of X" honestly.
+
+    Each lesson is a dict with exactly what the index recorded:
+
+        ts           when the answer was filed (ISO string)
+        verdict      "yes" / "no" / "boxed"
+        stored_name  basename of the filed picture
+        stored_as    the stored path, as recorded
+        box          the drawn box for a boxed lesson, else None
+        source_frame the picture the lesson came from, as
+                     recorded (an uncertain-frame path, a
+                     snapshot path, or a live-frame name) — the
+                     source is marked by that recorded value
+
+    Display only: this function reads and never writes. A line
+    that does not parse, a verdict that is not one of the
+    three, or a lesson whose picture is no longer in its
+    verdict folder is skipped — the list shows filed lessons
+    that actually exist, never an invented one. A missing or
+    unreadable index yields ([], 0), never an error.
+    """
+    feedback_root = str(feedback_root)
+    index_path = os.path.join(feedback_root, _INDEX_NAME)
+    try:
+        with open(index_path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return [], 0
+    lessons: list[dict] = []
+    for line in reversed(lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        verdict = record.get("verdict")
+        if verdict not in VERDICTS and verdict != BOXED_VERDICT:
+            continue
+        stored_as = record.get("stored_as")
+        if not isinstance(stored_as, str) or not stored_as:
+            continue
+        stored_name = os.path.basename(stored_as)
+        if not stored_name:
+            continue
+        # The picture must actually be filed under its verdict
+        # folder — the store, not the index line alone, decides.
+        filed_path = os.path.join(feedback_root, verdict, stored_name)
+        if not os.path.isfile(filed_path):
+            continue
+        box = record.get("box") if verdict == BOXED_VERDICT else None
+        lessons.append({
+            "ts": record.get("ts"),
+            "verdict": verdict,
+            "stored_name": stored_name,
+            "stored_as": stored_as,
+            "box": box,
+            "source_frame": record.get("source_frame"),
+        })
+    total = len(lessons)
+    if limit is not None:
+        lessons = lessons[:max(0, int(limit))]
+    return lessons, total
+
+
+def _count_jpgs(directory: str) -> int:
+    if not directory:
+        return 0
+    return sum(
+        1 for path in glob.glob(os.path.join(str(directory), "*.jpg"))
+        if os.path.isfile(path)
+    )
+
+
+def summary(feedback_root: str = DEFAULT_FEEDBACK_ROOT,
+            uncertain_dir: str = DEFAULT_UNCERTAIN_DIR) -> dict:
+    """Counts for the panel: {awaiting, yes, no, boxed}.
+
+    awaiting is the number of unanswered frames still sitting in
+    uncertain_dir (the collector's pattern, counted exactly as
+    list_unanswered() sees them); yes/no/boxed are the numbers of
+    lessons already filed under feedback_root. Missing directories
+    count as zero — an app that has never been asked anything
+    reports all zeros, never an error.
+    """
+    feedback_root = str(feedback_root)
+    return {
+        "awaiting": len(list_unanswered(uncertain_dir)),
+        "yes": _count_jpgs(os.path.join(feedback_root, "yes")),
+        "no": _count_jpgs(os.path.join(feedback_root, "no")),
+        "boxed": _count_jpgs(os.path.join(feedback_root, BOXED_VERDICT)),
+    }

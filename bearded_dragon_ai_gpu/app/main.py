@@ -1,0 +1,1851 @@
+"""Bearded Dragon Detector add-on worker — headless, outbound-only.
+
+Loop (every ``scan_interval`` seconds):
+  1. Get one JPEG frame from the ONE chosen inference source
+     (v1.12.0, explicit choice — ``source_mode`` in Settings):
+     "direct_rtsp" (the default) reads the shared RTSP source
+     (app/rtsp_source.py): ONE ffmpeg session on the camera's
+     RTSP stream (``live_stream_url``) delivers detection
+     frames, the panel live view, and the audio. "home_assistant_camera"
+     reads the Home Assistant camera chain (app/hastream.py +
+     camera_proxy): one held-open MJPEG stream, then snapshots,
+     with the v1.10.3 Tapo rules. There is NO silent fallback
+     between sources and no silent auto-pick: when the chosen
+     source cannot serve a valid frame, the cycle counts as a
+     camera failure (presence is NOT published from a missing
+     frame, and the panel reports the camera status plainly)
+     and the next cycle retries with bounded backoff (10s ->
+     20s -> 40s ... capped at 60s). A blank live_stream_url in
+     RTSP mode, or no camera chosen yet in HA mode, means no
+     source at all — detection waits and the panel says so.
+  2. Run the FULL frame through the detector (user's ONNX model, or the
+     motion fallback). No motion gate: a motionless animal still counts.
+  3. Publish presence per class via MQTT discovery (binary_sensor +
+     last-seen sensor, retained, Last-Will availability).
+  4. If the model's best candidate was a near-miss, save the frame for
+     relabeling (the retrain loop hook).
+  5. If activity tracking is enabled (``activity_enabled``), feed the
+     best detection's centre to the zone/session tracker
+     (app/activity.py) and publish the activity sensors; the tracker
+     is None otherwise and presence behaviour is unchanged.
+  6. Camera health: consecutive fetch failures are counted — at 3 in
+     a row a camera-offline bout opens (and, if configured, the
+     ``camera_offline`` notification fires once); the first success
+     after a bout sends ``camera_recovered``. A frame that stays
+     byte-identical for ``frozen_frame_seconds`` marks the camera
+     stale: the tracker is then fed as if the camera were down
+     (time counts unknown) and ``camera_stale`` can notify once per
+     bout, while presence keeps publishing from the frozen frame.
+  7. Audio / handling (v1.11.0): the RTSP source's audio track is
+     measured for loudness (RMS, samples discarded — see
+     app/audio_listener.py) and the spikes are correlated with
+     Spike's presence changes (app/handling.py). A spike plus a
+     presence change is a POSSIBLE handling event, logged in the
+     activity timeline and the panel, and notified when the
+     ``handling_possible`` event is enabled. A spike with no
+     presence change is logged as "heard a noise", never as a
+     handling.
+
+This process opens NO listening sockets and accepts NO inbound
+connections — every connection is one it initiates. Service calls to
+Home Assistant stay restricted to `notify` by app/ha_api.py.
+
+A fatal crash is written as a timestamped report to the crash log
+directory (default /share/animal_detector/logs, kept across restarts)
+before the process exits; on the next start the newest report is
+surfaced in the log and, if a notify service is configured with the
+`crash` event enabled, sent as a Home Assistant notification. The
+Supervisor watchdog (config.yaml) restarts the add-on after a crash.
+
+Run as ``python3 -u /app/main.py`` (see run.sh).
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import logging
+import os
+import sys
+import time
+import traceback
+from datetime import datetime
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from activity import ActivityTracker  # noqa: E402
+from camera_resolve import (  # noqa: E402
+    AUTO_REMOVED_MESSAGE,
+    NO_CAMERA_MESSAGE,
+    CameraResolveError,
+    resolve_camera_entity,
+)
+from config import ConfigError, load_config  # noqa: E402
+from detector import cpu_features, make_detector, model_provenance  # noqa: E402
+from diagnostics import AlertDedup, in_quiet_hours, run_checks  # noqa: E402
+from handling import HandlingCorrelator  # noqa: E402
+from tracker import SpikeTracker  # noqa: E402
+import learn  # noqa: E402
+import kaggle_cycle  # noqa: E402
+from ha_api import CameraUnavailable, HAError, HomeAssistantAPI  # noqa: E402
+from hastream import HaCameraStream  # noqa: E402
+from rtsp_source import (RtspSource, probe_stream_codec, rtsp_host)  # noqa: E402
+from model_download import ModelDownloader  # noqa: E402
+from mqtt_pub import MqttError, MqttPublisher, resolve_mqtt_settings  # noqa: E402
+from selfconfig import SelfConfigWriter, UpdateChecker, settings_fields  # noqa: E402
+from uncertain import UncertainFrameCollector  # noqa: E402
+from webui import PanelServer, PanelState  # noqa: E402
+
+log = logging.getLogger("animal_detector")
+
+# Near-live scanning checks the camera every few seconds; presence is
+# republished on CHANGE, plus a heartbeat refresh of the retained state
+# at least this often, so fast scanning never floods MQTT or HA history.
+HEARTBEAT_SECONDS = 60.0
+
+# Startup wait for the MQTT broker: resolution + connect are retried
+# on this cadence for this long before startup gives up (see
+# connect_mqtt_publisher). Module-level so tests can shrink them
+# instead of waiting ten real minutes.
+MQTT_WAIT_SECONDS = 600.0
+MQTT_RETRY_SECONDS = 30.0
+
+# Config keys whose values are credentials. The sidebar panel lists
+# settings for the owner, but these are shown as "set" / "not set"
+# only — the values never reach the panel (panel_settings below).
+PANEL_SECRET_KEYS = ("mqtt_password", "live_stream_url",
+                     "learn_kaggle_api_key")
+
+
+MAX_CRASH_LOGS = 20
+
+
+def write_crash_log(directory: str, exc: BaseException, keep: int = MAX_CRASH_LOGS):
+    """Write a timestamped crash report and prune old ones. Best-effort:
+    returns the report path, or None if the directory is unwritable."""
+    try:
+        os.makedirs(directory, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
+        path = os.path.join(directory, f"crash_{stamp}.log")
+        body = "".join(
+            traceback.format_exception(type(exc), exc, exc.__traceback__)
+        )
+        with open(path, "w") as fh:
+            fh.write(f"Bearded Dragon Detector crash at {stamp}\n\n{body}")
+        files = sorted(
+            (
+                os.path.join(directory, f)
+                for f in os.listdir(directory)
+                if f.startswith("crash_")
+            ),
+            key=os.path.getmtime,
+        )
+        for old in files[: max(0, len(files) - keep)]:
+            os.unlink(old)
+        return path
+    except OSError:
+        return None
+
+
+def unreported_crash_logs(directory: str) -> list[str]:
+    """Crash reports not yet surfaced (reported ones gain a suffix)."""
+    try:
+        return sorted(
+            os.path.join(directory, f)
+            for f in os.listdir(directory)
+            if f.startswith("crash_") and f.endswith(".log")
+        )
+    except OSError:
+        return []
+
+
+def mark_crash_reported(path: str) -> None:
+    try:
+        os.replace(path, path + ".reported")
+    except OSError:
+        pass
+
+
+def report_previous_crashes(config: dict, ha) -> None:
+    """Surface crash reports left by previous runs: always in the log,
+    plus a Home Assistant notification when one is configured for the
+    `crash` event. Reports stay on disk afterwards (renamed .reported).
+    """
+    directory = str(config.get("crash_log_dir", "/share/animal_detector/logs"))
+    pending = unreported_crash_logs(directory)
+    if not pending:
+        return
+    for path in pending:
+        log.warning("previous crash log found: %s", path)
+    service = str(config.get("notify_service", "")).strip()
+    events = config.get("notify_events") or []
+    if service and "crash" in events:
+        newest = pending[-1]
+        try:
+            with open(newest) as fh:
+                detail = fh.read()[-1200:]
+        except OSError:
+            detail = "(could not read the crash log file)"
+        try:
+            ha.notify(
+                service,
+                "Bearded Dragon Detector crashed",
+                f"A previous run crashed. Newest crash log: {newest}\n\n{detail}",
+            )
+        except Exception:
+            log.exception("crash notification failed")
+    for path in pending:
+        mark_crash_reported(path)
+
+
+def _frame_array(jpeg_bytes: bytes, analysis_width: int):
+    """JPEG bytes -> numpy RGB array downscaled to analysis_width."""
+    import numpy as np
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(jpeg_bytes)).convert("RGB")
+    if analysis_width and img.width > analysis_width:
+        h = max(1, round(img.height * analysis_width / img.width))
+        img = img.resize((analysis_width, h))
+    return np.asarray(img)
+
+
+# Worker default for ha_stream (v1.12.0): omitted means "build
+# the shared HA stream for the configured entity" (the
+# production path — main() omits it); an explicitly passed
+# None means "no stream — snapshots only". The two must stay
+# distinct: a caller that wants the snapshot path must be
+# able to say so without the Worker building a real stream
+# whose opener fails and blocks the first cycle as stale.
+_AUTO_HA_STREAM = object()
+
+
+class Worker:
+    """One poll cycle, factored for testability (run_once)."""
+
+    def __init__(self, config: dict, ha, detector, publisher, collector,
+                 tracker=None, panel=None, rtsp_source=None,
+                 ha_stream=_AUTO_HA_STREAM, correlator=None):
+        self.config = config
+        self.ha = ha
+        self.detector = detector
+        self.publisher = publisher
+        self.collector = collector
+        self.tracker = tracker
+        self.panel = panel
+        # Inference source (v1.12.0, explicit choice): exactly
+        # ONE source runs, chosen by source_mode — never both,
+        # never a silent fallback. "direct_rtsp" (the default)
+        # uses the shared RTSP source (one ffmpeg session on
+        # live_stream_url, delivering frames, the panel live
+        # view, and the audio); the HA chain is never built.
+        # "home_assistant_camera" uses the held-open HA MJPEG
+        # stream + camera_proxy snapshots (self.ha_stream);
+        # no RTSP source is ever built or started. Tests inject
+        # a fake source/stream here.
+        self.source_mode = str(config.get(
+            "source_mode", "direct_rtsp") or "direct_rtsp")
+        self.rtsp_source = None
+        self.ha_stream = None
+        if self.source_mode == "home_assistant_auto":
+            # Stale auto config (v1.12.3 removed auto-detect):
+            # WAIT, never silently pick or switch. No source
+            # is built; _fetch_frame raises the plain removal
+            # message and the panel says so (camera_status).
+            pass
+        elif self.source_mode == "home_assistant_camera":
+            if ha_stream is _AUTO_HA_STREAM:
+                # Production path (main() omits ha_stream): build
+                # the shared HA stream for the configured entity.
+                # An explicitly passed None means "no stream —
+                # snapshots only" (tests, and any caller that
+                # wants the snapshot path without a stream).
+                if str(config.get("camera_entity", "")).strip():
+                    # The shared HA stream for detection + the
+                    # panel live view (one session, held while it
+                    # delivers frames). Construction never opens
+                    # anything — the panel/worker acquire it.
+                    opener = getattr(ha, "open_camera_stream", None)
+                    if opener is not None:
+                        self.ha_stream = HaCameraStream(
+                            str(config["camera_entity"]).strip(), opener)
+            elif ha_stream is not None:
+                self.ha_stream = ha_stream
+        else:
+            self.source_mode = "direct_rtsp"
+            if rtsp_source is not None:
+                self.rtsp_source = rtsp_source
+            elif str(config.get("live_stream_url", "")).strip():
+                # VA-API toggle (v1.12.4, use_vaapi, default
+                # OFF): OFF passes vaapi=False — CPU decode
+                # only, the probe is skipped entirely, no
+                # device is ever created. ON passes vaapi=None
+                # — the probe runs once, VA-API first with the
+                # CPU fallback on failure (the old behaviour).
+                self.rtsp_source = RtspSource(
+                    str(config["live_stream_url"]).strip(),
+                    threshold=float(config.get("audio_threshold", 0.08)),
+                    audio_enabled=bool(config.get("audio_enabled", False)),
+                    vaapi=None if config.get("use_vaapi") else False,
+                    codec_probe=probe_stream_codec)
+                self.rtsp_source.start()
+        # Detection's hold on the shared HA stream: True while
+        # detection has acquired it. The panel's live view
+        # holds its own acquires on the same object.
+        self._detection_stream_held = False
+        # Audio / handling (v1.11.0): loudness spikes from the
+        # RTSP source's audio track, correlated with Spike's
+        # presence changes (app/handling.py). Tests inject a
+        # correlator with a zero stable window.
+        self._correlator = correlator if correlator is not None \
+            else HandlingCorrelator()
+        # Last noise / handling state for the panel (plain
+        # data, never audio).
+        self._last_handling: dict | None = None
+        self._last_noise_at: str | None = None
+        # Which path the last good frame actually came from:
+        # "rtsp" or None before the first good frame.
+        # Diagnostics and the panel report this, never a guess.
+        self._last_frame_source: str | None = None
+        # Camera health: whether a frame ever arrived, and
+        # when the last good frame arrived. The panel status
+        # and the full report are built from these — never
+        # from a guess.
+        self._had_frame = False
+        self._last_frame_at: str | None = None
+        self._panel_conf: dict = {}
+        self._activity_published: dict[str, tuple] = {}
+        self.threshold = float(config.get("confidence_threshold", 0.45))
+        self.low = float(config.get("uncertainty_low", 0.20))
+        self.entity = config["camera_entity"]
+        self.classes: list[str] = list(getattr(detector, "class_names", ()) or ())
+        if not self.classes:
+            self.classes = ["motion"] if detector.mode == "motion" else ["class_0"]
+            if detector.mode == "model":
+                log.warning(
+                    "model has no class names (no labelmap file, no ONNX "
+                    "metadata); publishing as class_0 — set labelmap_path"
+                )
+        self._last_seen: dict[str, str] = {}
+        self._published: dict[str, tuple] = {}
+        self._last_publish_at = 0.0
+        self.heartbeat = float(config.get("heartbeat_interval", HEARTBEAT_SECONDS))
+        # Camera-health state: consecutive-failure bout tracking,
+        # frozen-frame (stale image) detection, diagnostic counters.
+        self.offline_threshold = 3
+        self._consec_failures = 0
+        self._offline_bout_open = False
+        self._last_fetch_ok = True
+        self.frozen_seconds = float(
+            config.get("frozen_frame_seconds", 600))
+        self._last_frame_hash: str | None = None
+        self._frame_streak_start: float | None = None
+        self._stale = False
+        self._last_frame_iso: str | None = None
+        self._failures_date: str | None = None
+        self._failures_today = 0
+        # Last camera fetch error, verbatim (v1.9.3): the panel
+        # and the full report show WHY the camera is down
+        # ("camera_proxy ... returned HTTP 500") instead of just
+        # that it is offline. Cleared on the next good frame.
+        self._last_camera_error: str | None = None
+        self._diag_signature: tuple | None = None
+        # Activity CSV export + db backup triggers (tracker only).
+        self._export_started = False
+        self._export_marker: str | None = None
+        self.snapshot_on_event = bool(config.get("snapshot_on_event", True))
+        self.snapshot_dir = str(
+            config.get("snapshot_dir", "/share/animal_detector/snapshots")
+        )
+        self.max_snapshots = int(config.get("max_snapshots", 200))
+
+        # v1.10.0: cross-frame tracker (one track — Spike), alert
+        # dedup, frame-source history, inference reuse, diagnostics.
+        # The tracker is one track for the bearded dragon only;
+        # the zone tracker below stays the source of zone truth.
+        self.spike_tracker = SpikeTracker(config)
+        self._alert_dedup = AlertDedup(cooldown_s=3600.0)
+        self._source_history: list[dict] = []
+        self._last_source: str | None = None
+        self._last_source_reason: str | None = None
+        self._last_inference_hash: str | None = None
+        self._last_inference: list | None = None
+        self._inference_reused: int = 0
+        self._inference_runs: int = 0
+        self._last_detection_at: str | None = None
+    def source_label(self) -> str:
+        """The active source, in the panel's words — which feed
+        detection reads from, and which camera/URL it is.
+
+        RTSP: host only, NEVER the full URL (it holds
+        credentials). HA: the entity id, or "no camera chosen
+        yet" while the owner still has to type one. A stale
+        auto config names the removal, never a camera.
+        """
+        if self.source_mode == "home_assistant_auto":
+            return "Auto-detect was removed — pick the camera yourself"
+        if self.source_mode == "home_assistant_camera":
+            if self.entity:
+                return f"Home Assistant camera {self.entity}"
+            return "Home Assistant camera (no camera chosen yet)"
+        host = rtsp_host(str(self.config.get("live_stream_url", "")))
+        if host:
+            return f"RTSP stream (host {host})"
+        return "RTSP stream (no URL set)"
+
+    def camera_status(self) -> str:
+        """The chosen source's connection status, in the panel's words.
+
+        RTSP: "Connecting to RTSP stream" (no frame yet),
+        "Connected — receiving frames", "RTSP stream unavailable
+        — retrying". HA: the same three states with "Home
+        Assistant camera" in place of the stream. A stale auto
+        config reports the removal message itself. Computed
+        from the health fields (_had_frame, _consec_failures,
+        _last_camera_error), never from a guess.
+        """
+        if self.source_mode == "home_assistant_auto":
+            return AUTO_REMOVED_MESSAGE
+        if self.source_mode == "home_assistant_camera" \
+                and not self.entity:
+            return NO_CAMERA_MESSAGE
+        if self.source_mode == "home_assistant_camera":
+            connecting = "Connecting to Home Assistant camera"
+            unavailable = ("Home Assistant camera unavailable "
+                           "— retrying")
+        else:
+            connecting = "Connecting to RTSP stream"
+            unavailable = "RTSP stream unavailable — retrying"
+        if not self._had_frame and self._consec_failures == 0 \
+                and self._last_camera_error is None:
+            return connecting
+        if self._had_frame and self._consec_failures == 0:
+            return "Connected — receiving frames"
+        return unavailable
+
+    def _panel_state(self) -> dict:
+        """The camera + audio outcome, for panel.update() calls."""
+        audio_status = "off"
+        audio_last_rms = None
+        audio_last_spike_at = None
+        audio_error = None
+        source = self.rtsp_source
+        if source is not None:
+            audio_status = (
+                "listening" if self.config.get("audio_enabled")
+                else "off")
+            if self.config.get("audio_enabled"):
+                audio_status = getattr(
+                    source, "audio_status", "no_audio") or "no_audio"
+            audio_last_rms = getattr(source, "last_rms", None)
+            audio_last_spike_at = getattr(source, "last_spike_at", None)
+            audio_error = getattr(source, "last_error", None)
+        return {
+            "camera_status": self.camera_status(),
+            "last_frame_at": self._last_frame_at,
+            "frame_failures": self._consec_failures,
+            "last_error": self._last_camera_error,
+            # Inference source (v1.12.0): which feed detection
+            # reads from, and which camera/URL it is — the
+            # panel, the full report and the diagnostics all
+            # read these, never a guess.
+            "source_mode": self.source_mode,
+            "source_label": self.source_label(),
+            # Model provenance (v1.12.0): engine, real provider,
+            # SHA + verification, label map, classes.
+            "model_provenance": (
+                getattr(self.detector, "provenance", None)
+                or model_provenance(self.detector, self.config)),
+            "audio_enabled": bool(self.config.get("audio_enabled")),
+            "audio_status": audio_status,
+            "audio_last_rms": audio_last_rms,
+            "audio_last_spike_at": audio_last_spike_at,
+            "audio_last_handling": self._last_handling,
+            "audio_error": audio_error,
+            # Video decode (v1.11.0, old hardware): which
+            # decode the RTSP source is using, and whether
+            # the VA-API attempt failed and fell back to CPU.
+            "hwaccel": (getattr(source, "hwaccel", "cpu")
+                        if source is not None else "cpu"),
+            "vaapi_fallback": (bool(getattr(
+                source, "vaapi_fallback", False))
+                if source is not None else False),
+            "vaapi_render_node": (getattr(source, "render_node", None)
+                        if source is not None else None),
+            "vaapi_driver": (getattr(source, "vaapi_driver", None)
+                        if source is not None else None),
+            "stream_codec": (getattr(source, "stream_codec", None)
+                        if source is not None else None),
+            "codec_gate_cpu": (bool(getattr(source, "codec_gate_cpu", False))
+                        if source is not None else False),
+        }
+
+    def _note_source_change(self, status: str,
+                            reason: str | None = None) -> None:
+        """Record + log every frame-source change, never silently.
+
+        The history tracks the frame source — "stream" /
+        "snapshot" / "no frame" — because that is what the
+        owner needs to see changing. The first state of a run
+        is recorded too (from "none"). This method only dedups
+        and records.
+        """
+        if status == self._last_source:
+            return
+        entry = {
+            "at": datetime.now().astimezone().isoformat(),
+            "from": self._last_source,
+            "to": status,
+            "reason": reason or self._last_source_reason or "status changed",
+        }
+        self._source_history.append(entry)
+        self._source_history = self._source_history[-20:]
+        log.info("camera source changed: %s -> %s (%s)",
+                 entry["from"], status, entry["reason"])
+        self._last_source = status
+
+    def test_camera_connection(self) -> dict:
+        """Test the chosen inference source (panel button).
+
+        RTSP: no new connection is opened — it reports what the
+        shared RTSP source is doing right now. HA: one
+        camera_proxy snapshot for the configured entity — does
+        it answer, and does it return a JPEG? A 404 is reported
+        plainly as "camera not found in Home Assistant". No
+        adoption, no source switch — the worker only reports.
+        Returns {"ok": bool, "detail": str, "cameras": [...]}.
+        """
+        if self.source_mode == "home_assistant_camera":
+            return self._test_ha_camera_connection()
+        source = self.rtsp_source
+        if source is None:
+            return {"ok": False,
+                    "detail": "No live stream URL set — paste the "
+                              "camera's RTSP URL in Settings (Camera "
+                              "& scanning) first.",
+                    "cameras": []}
+        try:
+            source_ok = source.ok()
+        except Exception:
+            source_ok = False
+        if source_ok:
+            return {"ok": True,
+                    "detail": "RTSP stream is delivering frames.",
+                    "cameras": [self.entity]}
+        detail = getattr(source, "last_error", None) or "connecting"
+        return {"ok": False,
+                "detail": "RTSP stream is not delivering frames: "
+                          f"{detail}",
+                "cameras": [self.entity]}
+
+    def _test_ha_camera_connection(self) -> dict:
+        """One snapshot test for the HA camera (see above)."""
+        if not self.entity:
+            return {"ok": False,
+                    "detail": "No camera entity configured — type "
+                              "the camera entity id in Settings "
+                              "(Camera & scanning) first.",
+                    "cameras": []}
+        fetch_snapshot = getattr(self.ha, "fetch_snapshot", None)
+        if fetch_snapshot is None:
+            return {"ok": False,
+                    "detail": "Home Assistant camera fetch is not "
+                              "available in this run.",
+                    "cameras": [self.entity]}
+        try:
+            jpeg = fetch_snapshot(self.entity)
+        except CameraUnavailable as exc:
+            return {"ok": False,
+                    "detail": f"camera not found in Home Assistant: "
+                              f"{self.entity} — {exc}",
+                    "cameras": [self.entity]}
+        except Exception as exc:
+            return {"ok": False,
+                    "detail": f"Home Assistant camera {self.entity} "
+                              f"did not return a frame: {exc}",
+                    "cameras": [self.entity]}
+        if len(jpeg) < 100 or not jpeg.startswith(b"\xff\xd8"):
+            return {"ok": False,
+                    "detail": f"Home Assistant camera {self.entity} "
+                              "did not return a JPEG image.",
+                    "cameras": [self.entity]}
+        return {"ok": True,
+                "detail": f"Home Assistant camera {self.entity} "
+                          "answered and returned a JPEG image.",
+                "cameras": [self.entity]}
+
+    def diagnostics_state(self) -> dict:
+        """Facts the diagnostics checks need, as known right now."""
+        import shutil
+        free_mb = None
+        try:
+            free_mb = shutil.disk_usage("/share").free / (1024 * 1024)
+        except Exception:
+            free_mb = None
+        model_path = str(self.config.get("model_path") or "")
+        model_loaded = getattr(self.detector, "mode", "") == "model"
+        sha_matches = None
+        if model_loaded and model_path:
+            try:
+                import hashlib as _hashlib
+                digest = _hashlib.sha256()
+                with open(model_path, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                from webui import EXPECTED_SHA256
+                sha_matches = digest.hexdigest() == EXPECTED_SHA256
+            except Exception:
+                sha_matches = None
+        return {
+            # Which path the last good frame actually came
+            # from ("rtsp" / "stream" / "snapshot", None before
+            # the first good frame), and the chosen source's
+            # plain-words connection status.
+            "camera_status": self.camera_status(),
+            "frame_source": self._last_frame_source,
+            "frame_at": (self._last_frame_at
+                         or self._last_frame_iso),
+            "stale": self._stale,
+            "camera_ok": self._last_fetch_ok,
+            "camera_error": self._last_camera_error,
+            "model_loaded": model_loaded,
+            "model_path": model_path,
+            "model_sha_matches": sha_matches,
+            "last_detection_at": self._last_detection_at,
+            "mqtt_connected": None,
+            "storage_free_mb": free_mb,
+            "storage_path": "/share",
+            "activity_enabled": bool(self.config.get("activity_enabled")),
+            "activity_db_ok": self.tracker is not None,
+            # Inference source (v1.12.0): what diagnostics
+            # (app/diagnostics.py) names as the active source.
+            "source_mode": self.source_mode,
+            "source_label": self.source_label(),
+            # Model provenance (v1.12.0): engine, real provider,
+            # SHA + verification, label map, classes — recorded
+            # at load by app/detector.py, never guessed.
+            "model_provenance": (
+                getattr(self.detector, "provenance", None)
+                or model_provenance(self.detector, self.config)),
+            # Audio / handling (v1.11.0): what the audio
+            # check (app/diagnostics.py) reads.
+            "audio_enabled": bool(self.config.get("audio_enabled")),
+            "audio_status": (
+                getattr(self.rtsp_source, "audio_status", "off")
+                if self.rtsp_source is not None else "off"),
+            "audio_error": (
+                getattr(self.rtsp_source, "last_error", None)
+                if self.rtsp_source is not None else None),
+            # Video decode (v1.11.0, old hardware): VA-API
+            # (GPU) or CPU, and whether VA-API failed and
+            # fell back to CPU.
+            "hwaccel": (
+                getattr(self.rtsp_source, "hwaccel", "cpu")
+                if self.rtsp_source is not None else "cpu"),
+            "vaapi_fallback": (
+                bool(getattr(self.rtsp_source, "vaapi_fallback",
+                             False))
+                if self.rtsp_source is not None else False),
+            "vaapi_render_node": (
+                getattr(self.rtsp_source, "render_node", None)
+                if self.rtsp_source is not None else None),
+            "vaapi_driver": (
+                getattr(self.rtsp_source, "vaapi_driver", None)
+                if self.rtsp_source is not None else None),
+            "stream_codec": (
+                getattr(self.rtsp_source, "stream_codec", None)
+                if self.rtsp_source is not None else None),
+            "codec_gate_cpu": (
+                bool(getattr(self.rtsp_source, "codec_gate_cpu",
+                             False))
+                if self.rtsp_source is not None else False),
+            # RTSP reconnects (v1.12.0): how many times the
+            # shared source respawned ffmpeg this run.
+            "rtsp_reconnects": (
+                int(getattr(self.rtsp_source, "reconnects", 0))
+                if self.rtsp_source is not None else 0),
+            # CPU SIMD (v1.12.0): Felisha's E7500 has no AVX2,
+            # so the legacy-CPU runtime is what runs inference
+            # there — reported here so the owner can see it.
+            "cpu_avx2": cpu_features()["avx2"],
+        }
+
+    def run_diagnostics(self) -> dict:
+        """Run all checks; returns {checks, summary, at}."""
+        checks = run_checks(self.diagnostics_state())
+        from diagnostics import diagnostics_summary
+        return {"checks": checks,
+                "summary": diagnostics_summary(checks),
+                "at": datetime.now().astimezone().isoformat()}
+
+    def _release_detection_stream(self) -> None:
+        """Release detection's hold on the shared HA stream.
+
+        Frees the Tapo stream slot the moment the stream
+        fails. A no-op when detection holds nothing. The
+        panel's live view holds its own acquires on the same
+        stream object, so releasing detection's hold never
+        stops a viewer. HA mode only.
+        """
+        if not self._detection_stream_held:
+            return
+        self._detection_stream_held = False
+        if self.ha_stream is None:
+            return
+        try:
+            self.ha_stream.release()
+        except Exception:
+            log.debug("releasing detection stream hold failed",
+                      exc_info=True)
+
+    def _fetch_frame_from_ha(self):
+        """One frame from the Home Assistant camera — HA mode only:
+
+        (1) the ONE held-open MJPEG stream (HaCameraStream) —
+        acquired once and held while it delivers frames, so
+        the camera pays one stream slot, not one per cycle; a
+        failed stream releases the hold and falls through; a
+        merely stale stream takes NO snapshot while its
+        session is held (v1.10.3 — snapshotting while
+        streaming is what saturates the camera's 2-stream
+        limit);
+        (2) camera_proxy snapshots — the configured entity
+        ONLY, on any failure (v1.12.3: no auto-detect, no
+        trying other cameras — the owner typed this one).
+        No retry into saturation.
+        Returns (jpeg_bytes, "stream"|"snapshot", entity_id).
+        Raises HAError when every path failed — the message
+        names what was tried, so the panel can say so instead
+        of guessing. A 404 on the configured entity is
+        reported plainly as "camera not found in Home
+        Assistant" (v1.12.0).
+        """
+        if not self.entity:
+            raise HAError(
+                "no camera entity configured — type the camera "
+                "entity id in Settings (Camera & scanning); "
+                "detection is waiting")
+        stream = self.ha_stream
+        if stream is not None:
+            if not self._detection_stream_held:
+                try:
+                    acquired = stream.acquire()
+                except Exception:
+                    acquired = False
+                if acquired:
+                    self._detection_stream_held = True
+            if self._detection_stream_held:
+                try:
+                    frame, _seq = stream.latest()
+                    stream_ok = stream.ok()
+                except Exception:
+                    frame, stream_ok = None, False
+                if frame is not None and stream_ok:
+                    self._last_frame_source = "stream"
+                    return frame, "stream", self.entity
+                # Held but no fresh frame: a failed stream
+                # releases the hold (it cools down and can be
+                # re-acquired later); a merely stale one keeps
+                # its hold and may recover on its own.
+                try:
+                    failed = stream.failed()
+                except Exception:
+                    failed = False
+                if failed:
+                    self._release_detection_stream()
+                else:
+                    # v1.10.3: the stream session is still held
+                    # (stale, not dead). Snapshotting now would
+                    # open a second session on the same Tapo
+                    # sub-stream while the stream session is
+                    # alive — the pattern that saturates the
+                    # camera's 2-stream limit. No snapshot this
+                    # cycle: the stream may recover on its own,
+                    # and the stall detector marks it failed
+                    # soon enough for snapshots to take over.
+                    raise HAError(
+                        "Home Assistant camera stream is stale "
+                        "(no fresh frame) and no snapshot was "
+                        "taken while the stream session is held")
+        # Snapshots — only reached when NO stream session is
+        # held (a held stale stream raised above instead of
+        # snapshotting). The fetch function is looked up, not
+        # assumed: a Home Assistant client without one cannot
+        # serve snapshots, and that is a plain error, never a
+        # crash in the scan cycle.
+        fetch_snapshot = getattr(self.ha, "fetch_snapshot", None)
+        if fetch_snapshot is None:
+            raise HAError(
+                "Home Assistant camera fetch is not available "
+                "in this run — no snapshot path to fall back to")
+        # v1.12.3: only the configured entity is ever tried —
+        # the owner typed this one; no other camera is tried
+        # on any failure (no discovery, no fallback).
+        try:
+            jpeg = fetch_snapshot(self.entity)
+        except CameraUnavailable as exc:
+            raise HAError(
+                "camera not found in Home Assistant: "
+                f"{self.entity} could not serve a frame: {exc}")
+        self._last_frame_source = "snapshot"
+        return jpeg, "snapshot", self.entity
+
+    def _fetch_frame(self):
+        """One frame from the ONE chosen inference source.
+
+        Dispatches on source_mode (v1.12.0) — there is no
+        silent fallback between sources: direct_rtsp reads
+        the shared RTSP source only, home_assistant_camera
+        reads the HA chain only (_fetch_frame_from_ha). A
+        successful fetch records the frame time and marks
+        that a frame has arrived. Raises HAError when the
+        chosen source cannot serve a frame — the cycle then
+        counts as a camera failure and detection publishes
+        nothing, instead of pretending a frame was processed.
+        Returns (jpeg_bytes, "rtsp"|"stream"|"snapshot", entity_id).
+        Single-threaded by construction: run_once is the
+        only caller and the worker loop is sequential, so
+        frame requests can never overlap.
+        """
+        if self.source_mode == "home_assistant_auto":
+            # Stale auto config: wait with the plain message —
+            # never silently pick a camera or switch source.
+            raise HAError(AUTO_REMOVED_MESSAGE)
+        if self.source_mode == "home_assistant_camera":
+            jpeg, source, entity = self._fetch_frame_from_ha()
+            self._had_frame = True
+            self._last_frame_at = datetime.now().astimezone().isoformat()
+            return jpeg, source, entity
+        source = self.rtsp_source
+        if source is None:
+            raise HAError(
+                "no live stream URL set — paste the camera's RTSP "
+                "URL in Settings (Camera & scanning); detection "
+                "is waiting")
+        try:
+            jpeg, _seq = source.latest()
+            source_ok = source.ok()
+        except Exception as exc:
+            raise HAError(
+                f"RTSP stream read failed: {exc}") from exc
+        if jpeg is None or not source_ok:
+            detail = getattr(source, "last_error", None) or (
+                "connecting" if getattr(source, "status", "")
+                == "connecting" else "no fresh frame")
+            raise HAError(
+                f"RTSP stream is not delivering frames ({detail})")
+        self._had_frame = True
+        self._last_frame_at = datetime.now().astimezone().isoformat()
+        self._last_frame_source = "rtsp"
+        return jpeg, "rtsp", self.entity
+
+    def stop_sources(self) -> None:
+        """Stop the active frame source (shutdown): the shared
+        RTSP source in RTSP mode, the shared HA stream in HA
+        mode. The source that never ran is never touched."""
+        source = self.rtsp_source
+        if source is not None:
+            try:
+                source.stop()
+            except Exception:
+                log.debug("stopping RTSP source failed", exc_info=True)
+        stream = self.ha_stream
+        if stream is not None:
+            try:
+                stream.stop()
+            except Exception:
+                log.debug("stopping HA stream failed", exc_info=True)
+
+    def cycle_interval(self) -> float:
+        """Seconds to wait between scan cycles.
+
+        The base scan_interval while the camera answers; while
+        it keeps failing, the wait doubles every 3 consecutive
+        failures (10s -> 20s -> 40s), capped at 60s — bounded
+        exponential backoff, so an RTSP stream that is refusing
+        connections is not hammered every 10 seconds. A good
+        frame resets it (via _consec_failures).
+        """
+        base = int(self.config.get("scan_interval", 10))
+        step = self._consec_failures // 3
+        return float(min(60, base * (2 ** step)))
+
+    def run_once(self) -> dict:
+        """One frame -> detect -> publish cycle. Returns a summary dict."""
+        summary = {
+            "camera_ok": True,
+            "present": {},
+            "uncertain_saved": None,
+            "snapshot_saved": None,
+        }
+        try:
+            jpeg, frame_source, frame_entity = self._fetch_frame()
+        except HAError as exc:
+            # Camera down ≠ animal absent: publish nothing this cycle.
+            # The failure means the RTSP stream could not serve
+            # a frame this cycle (_fetch_frame names what was
+            # tried). No frame means no detection this
+            # every scan while the camera is down, so only a NEW
+            # error (or the first of a bout) is a warning;
+            # repeats are debug.
+            _msg = str(exc)
+            if _msg != self._last_camera_error:
+                log.warning("camera fetch failed: %s", _msg)
+            else:
+                log.debug("camera fetch failed: %s", _msg)
+            summary["camera_ok"] = False
+            self._last_camera_error = _msg
+            self._last_fetch_ok = False
+            self._consec_failures += 1
+            # History tracks the frame source: no frame came
+            # from anywhere this cycle.
+            self._note_source_change("no frame", reason=_msg)
+            self._note_failure_today()
+            if self._consec_failures >= self.offline_threshold and \
+                    not self._offline_bout_open:
+                self._offline_bout_open = True
+                _who = self.entity or self.source_label()
+                _from = ("from the RTSP stream" if self.source_mode
+                         == "direct_rtsp" else "from Home Assistant")
+                _until = ("until the stream answers" if self.source_mode
+                          == "direct_rtsp"
+                          else "until the camera answers")
+                self._notify_camera_event(
+                    "camera_offline",
+                    "Bearded Dragon Detector: camera offline",
+                    f"Camera {_who} could not be fetched "
+                    f"{_from} "
+                    f"{self._consec_failures} times in a row. "
+                    f"Detection is paused {_until} "
+                    f"again — presence has not changed, a failed "
+                    f"camera is not an absent animal.")
+            # Audio still listens while the camera is down: a
+            # spike is noted so it can still correlate with a
+            # presence change once frames return. Presence is
+            # unknown (no frame), so nothing is concluded.
+            self._handle_audio(datetime.now().astimezone(), None)
+            heartbeat_due = (
+                time.monotonic() - self._last_publish_at) >= self.heartbeat
+            if self.tracker is not None:
+                # The tracker counts camera-down time as unknown; it
+                # never opens or closes a session because of it.
+                now_dt = datetime.now().astimezone()
+                for cls in self.classes:
+                    if cls == "bearded_dragon":
+                        self.spike_tracker.update(now_dt, [])
+                    events = self.tracker.observe(
+                        now_dt, cls, None, camera_ok=False)
+                    self._handle_activity_events(events)
+                self._publish_activity(heartbeat_due)
+                self.export_activity()
+            self._publish_diagnostics(heartbeat_due)
+            if self.panel is not None:
+                self.panel.update(
+                    camera_ok=False,
+                    failures_today=self._failures_today,
+                    camera_error=self._last_camera_error,
+                    candidate=None,
+                    detections=[],
+                    source_history=list(self._source_history),
+                    inference_reused=self._inference_reused,
+                    inference_runs=self._inference_runs,
+                    **self._panel_state())
+            return summary
+        # Camera health: a successful fetch closes any offline bout
+        # (one recovery notification), and the frame hash drives
+        # frozen-frame (stale image) detection.
+        if self._offline_bout_open:
+            self._offline_bout_open = False
+            _who = self.entity or self.source_label()
+            self._notify_camera_event(
+                "camera_recovered",
+                "Bearded Dragon Detector: camera recovered",
+                f"Camera {_who} is fetching frames again "
+                f"after {self._consec_failures} failed attempt(s).")
+        self._consec_failures = 0
+        self._last_fetch_ok = True
+        self._last_camera_error = None
+        self._last_frame_iso = datetime.now().astimezone().isoformat()
+        # History tracks the frame source: which path this
+        # frame actually came from.
+        self._note_source_change(
+            frame_source, reason=f"frame from {frame_source}")
+        self._update_frame_streak(jpeg)
+
+        # v1.10.0 CPU saving: a byte-identical frame from an
+        # expensive model detector (ONNX/NCNN — the flag is only
+        # set there) reuses the last inference instead of
+        # re-running the model on the same picture. Time-in-zone
+        # is still credited every cycle below, and the frozen
+        # frame check above is separate: a still animal is NOT
+        # a frozen camera — frozen only fires after
+        # frozen_frame_seconds of identical frames.
+        frame_hash = self._last_frame_hash
+        if (getattr(self.detector, "reuse_on_identical_frame", False)
+                and frame_hash is not None
+                and frame_hash == self._last_inference_hash
+                and self._last_inference is not None):
+            detections = list(self._last_inference)
+            self._inference_reused += 1
+        else:
+            frame = _frame_array(jpeg, int(self.config.get("analysis_width", 640)))
+            detections = self.detector.detect(frame)
+            self._last_inference_hash = frame_hash
+            self._last_inference = list(detections)
+            self._inference_runs += 1
+        # Show the detection (v1.7.1; Teach-live overlay in
+        # v1.6.0): this cycle's detections split for the panel,
+        # measured here, never reconstructed in the panel.
+        # `panel_detections` is EVERY detection at/above the
+        # working threshold — the same detections and the same
+        # threshold the presence loop below publishes from, so
+        # the overlay and the presence tiles always agree.
+        # `candidate` is ONLY the best unsure-band candidate
+        # (at/above the uncertainty floor, below the threshold)
+        # and only when nothing passed: the overlay's dashed
+        # "maybe" state. Below the floor, or nothing reported,
+        # both are empty — nothing is drawn up.
+        def _panel_box(d):
+            return {
+                "label": d.label,
+                "confidence": float(d.confidence),
+                "box": [float(d.x1), float(d.y1),
+                        float(d.x2), float(d.y2)],
+            }
+
+        panel_detections = [
+            _panel_box(d) for d in detections
+            if d.confidence >= self.threshold]
+        candidate = None
+        if not panel_detections and detections:
+            best_det = max(detections, key=lambda d: d.confidence)
+            if self.low <= best_det.confidence < self.threshold:
+                candidate = _panel_box(best_det)
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())
+        heartbeat_due = (time.monotonic() - self._last_publish_at) >= self.heartbeat
+        published_any = False
+        changed: list[str] = []
+        best_overall = 0.0
+        now_dt = datetime.now().astimezone()
+        for cls in self.classes:
+            cls_dets = [d for d in detections if d.label == cls]
+            confs = [d.confidence for d in cls_dets]
+            best = max(confs) if confs else 0.0
+            best_overall = max(best_overall, best)
+            present = best >= self.threshold
+            self._panel_conf[cls] = best if confs else None
+            if present:
+                self._last_seen[cls] = now_iso
+            signature = (present, self._last_seen.get(cls))
+            prev = self._published.get(cls)
+            if prev is not None and prev[0] != present:
+                changed.append(cls)
+            if heartbeat_due or prev != signature:
+                self.publisher.publish_presence(
+                    cls,
+                    present,
+                    confidence=best if confs else None,
+                    last_seen_iso=self._last_seen.get(cls),
+                )
+                self._published[cls] = signature
+                published_any = True
+            summary["present"][cls] = present
+            if present:
+                self._last_detection_at = now_iso
+            if self.tracker is not None:
+                strong = [d for d in cls_dets
+                          if d.confidence >= self.threshold]
+                # v1.10.0 cross-frame tracking (Spike only): the
+                # tracker dedups the same animal across scans, so
+                # a still dragon is one continuing track, not a
+                # new event every cycle. The centre fed to the
+                # zone tracker is the tracked box's centre.
+                track_center = None
+                track_conf = None
+                if cls == "bearded_dragon":
+                    track = self.spike_tracker.update(now_dt, strong)
+                    if track.get("matched") and track.get("center"):
+                        track_center = track["center"]
+                        track_conf = track.get("confidence")
+                center = (
+                    track_center if track_center is not None else (
+                        max(strong, key=lambda d: d.confidence).center
+                        if strong else None)
+                )
+                best_conf = track_conf if track_conf is not None else (
+                    max((d.confidence for d in strong), default=None))
+                # While the frame is stale (frozen image), the
+                # tracker is fed as if the camera were down: the
+                # time counts unknown and no session opens or closes
+                # on a picture that is not changing. Presence above
+                # still uses the frozen frame's detections as before.
+                events = self.tracker.observe(
+                    now_dt, cls, center, camera_ok=not self._stale,
+                    confidence=best_conf)
+                self._handle_activity_events(events)
+        # Audio / handling (v1.11.0): loudness spikes from the
+        # RTSP audio track, correlated with Spike's presence.
+        # The bearded-dragon class is the presence that
+        # matters; with no such class, the first class stands
+        # in; with no classes at all, nothing is concluded.
+        if "bearded_dragon" in summary["present"]:
+            bd_present = summary["present"]["bearded_dragon"]
+        elif summary["present"]:
+            bd_present = next(iter(summary["present"].values()))
+        else:
+            bd_present = None
+        self._handle_audio(now_dt, bd_present)
+        if published_any:
+            self._last_publish_at = time.monotonic()
+        if self.tracker is not None:
+            self._publish_activity(heartbeat_due)
+            self.export_activity()
+        self._publish_diagnostics(heartbeat_due)
+        if changed and self.snapshot_on_event:
+            summary["snapshot_saved"] = self._save_snapshot(jpeg, changed)
+        saved = self.collector.consider(
+            jpeg, best_overall, low=self.low, high=self.threshold
+        )
+        summary["uncertain_saved"] = saved
+        if self.panel is not None:
+            for cls in changed:
+                self.panel.add_event(
+                    "appeared" if summary["present"][cls] else "disappeared",
+                    cls, now_iso,
+                    snapshot=summary.get("snapshot_saved"))
+            self.panel.update(
+                frame=jpeg,
+                frame_at=self._last_frame_iso,
+                present=dict(summary["present"]),
+                confidence=dict(self._panel_conf),
+                last_seen=dict(self._last_seen),
+                camera_ok=True,
+                stale=self._stale,
+                failures_today=self._failures_today,
+                camera_error=None,
+                frame_source=frame_source,
+                frame_entity=frame_entity,
+                candidate=candidate,
+                detections=panel_detections,
+                source_history=list(self._source_history),
+                inference_reused=self._inference_reused,
+                inference_runs=self._inference_runs,
+                **self._panel_state())
+        return summary
+
+    def _save_snapshot(self, jpeg: bytes, changed_classes: list[str]):
+        """Save the event frame as a snapshot photo; prune to the cap.
+
+        Snapshots land in snapshot_dir (default
+        /share/animal_detector/snapshots) named by time and the classes
+        whose presence changed, e.g. 20261024_113052_bearded_dragon.jpg.
+        Pruning is BOTH age and count (v1.12.0 — the review found
+        retention_days_snapshots was displayed but never enforced,
+        so old snapshots piled up past the retention window):
+        files older than retention_days_snapshots are deleted,
+        then the newest max_snapshots are kept. Best-effort: a
+        failed save never breaks the scan cycle.
+        """
+        try:
+            os.makedirs(self.snapshot_dir, exist_ok=True)
+            stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
+            name = f"{stamp}_{'_'.join(changed_classes)}.jpg"
+            path = os.path.join(self.snapshot_dir, name)
+            with open(path, "wb") as fh:
+                fh.write(jpeg)
+            self._prune_snapshots()
+            log.info("snapshot saved: %s", path)
+            return path
+        except OSError as exc:
+            log.warning("snapshot save failed: %s", exc)
+            return None
+
+    def _prune_snapshots(self) -> None:
+        """Delete snapshots older than the retention window, then
+        keep only the newest max_snapshots. Age is by file
+        modification time; a file exactly retention_days old
+        is kept, older than that is deleted. Best-effort."""
+        try:
+            files = [
+                os.path.join(self.snapshot_dir, f)
+                for f in os.listdir(self.snapshot_dir)
+                if f.endswith(".jpg")
+            ]
+        except OSError:
+            return
+        retention_days = int(
+            self.config.get("retention_days_snapshots", 7))
+        if retention_days > 0:
+            cutoff = time.time() - retention_days * 86400
+            for old in files:
+                try:
+                    if os.path.getmtime(old) < cutoff:
+                        os.unlink(old)
+                except OSError:
+                    pass
+            files = [f for f in files if os.path.exists(f)]
+        if self.max_snapshots > 0 and len(files) > self.max_snapshots:
+            files.sort(key=os.path.getmtime)
+            for old in files[: len(files) - self.max_snapshots]:
+                try:
+                    os.unlink(old)
+                except OSError:
+                    pass
+
+    # -- camera health ---------------------------------------------------
+    def _note_failure_today(self) -> None:
+        today = datetime.now().astimezone().date().isoformat()
+        if self._failures_date != today:
+            self._failures_date = today
+            self._failures_today = 0
+        self._failures_today += 1
+
+    def _update_frame_streak(self, jpeg: bytes) -> None:
+        """Frozen-frame detection from raw frame bytes.
+
+        A streak of byte-identical frames reaching
+        ``frozen_frame_seconds`` marks the camera stale; the stale
+        notification fires once, when the bout opens. A different
+        frame ends the bout (and re-arms the notification).
+        """
+        digest = hashlib.sha256(jpeg).hexdigest()
+        now_mono = time.monotonic()
+        if digest != self._last_frame_hash:
+            self._last_frame_hash = digest
+            self._frame_streak_start = now_mono
+            self._stale = False
+            return
+        if self._frame_streak_start is None:
+            self._frame_streak_start = now_mono
+            return
+        if not self._stale and \
+                (now_mono - self._frame_streak_start) >= self.frozen_seconds:
+            self._stale = True
+            log.warning(
+                "camera frame unchanged for %.0fs — treating the "
+                "image as stale", self.frozen_seconds)
+            self._notify_camera_event(
+                "camera_stale",
+                "Bearded Dragon Detector: camera image stale",
+                f"Camera {self.entity} has returned the identical "
+                f"frame for over {int(self.frozen_seconds // 60)} "
+                f"minutes. Activity time in this period counts as "
+                f"unknown; check the camera if this persists.")
+
+    def _notify_camera_event(self, event: str, title: str,
+                             message: str) -> None:
+        """Send a camera-health notification if opted in. Best-effort.
+
+        v1.10.0: quiet hours suppress non-urgent camera
+        notifications (the event is still logged and recorded).
+        Repeat suppression is already once-per-bout in the
+        callers (offline opens one bout, stale fires once when
+        the bout opens), so no extra dedup is applied here —
+        a new bout after a recovery must still notify.
+        """
+        log.info("camera event: %s (%s)", event, self.entity)
+        service = str(self.config.get("notify_service", "")).strip()
+        enabled = self.config.get("notify_events") or []
+        if not service or event not in enabled:
+            return
+        if in_quiet_hours(datetime.now().astimezone(),
+                          self.config.get("quiet_hours_start"),
+                          self.config.get("quiet_hours_end")):
+            log.info("camera event %s suppressed by quiet hours", event)
+            return
+        try:
+            self.ha.notify(service, title, message)
+        except Exception:
+            log.exception("camera event notification failed")
+
+    def _camera_status(self) -> str:
+        if not self._last_fetch_ok:
+            return "offline"
+        if self._stale:
+            return "stale"
+        return "ok"
+
+    def _publish_diagnostics(self, heartbeat_due: bool) -> None:
+        """Publish camera-health diagnostics on change / heartbeat.
+
+        The diagnostic entities exist only when activity tracking is
+        enabled (their discovery configs are part of that block), so
+        publishing is tied to the tracker being present, exactly like
+        _publish_activity.
+        """
+        publish = getattr(self.publisher, "publish_diagnostics", None)
+        if self.tracker is None or publish is None:
+            return
+        signature = (
+            self._camera_status(),
+            self._last_frame_iso,
+            self._failures_today,
+        )
+        if heartbeat_due or signature != self._diag_signature:
+            try:
+                publish(*signature)
+            except Exception:
+                log.exception("diagnostics publish failed")
+                return
+            self._diag_signature = signature
+
+    def export_activity(self) -> None:
+        """CSV export + database backup for the activity tracker.
+
+        Runs once at worker startup (forced from main) and again
+        whenever the tracker has finalized a day (day rollover).
+        Best-effort: failures are warnings, never fatal to scanning.
+        """
+        if self.tracker is None:
+            return
+        marker = getattr(self.tracker, "last_rollover_date", None)
+        due = (not self._export_started) or (
+            marker is not None and marker != self._export_marker)
+        if not due:
+            return
+        try:
+            self.tracker.export_all()
+        except Exception:
+            log.warning("activity CSV export failed", exc_info=True)
+        try:
+            self.tracker.backup_db()
+        except Exception:
+            log.warning("activity database backup failed", exc_info=True)
+        self._export_started = True
+        if marker is not None:
+            self._export_marker = marker
+
+    # -- activity tracking (optional; tracker is None when disabled) ----
+    def _handle_activity_events(self, events) -> None:
+        """Notify on tracker events the user opted into. Best-effort.
+
+        v1.10.0: "feeding_possible" notifies (when opted in via
+        notify_events — it is a known event only when listed)
+        as a POSSIBLE event, never as "Spike ate". Quiet hours
+        suppress it, and the dedup suppresses a repeat of the
+        same event type for the same class inside an hour.
+        """
+        if not events:
+            return
+        service = str(self.config.get("notify_service", "")).strip()
+        enabled = self.config.get("notify_events") or []
+        for event in events:
+            etype = event.get("type")
+            if etype not in ("hiding_long", "activity_unusual",
+                            "feeding_possible"):
+                continue
+            cls = event.get("class", "animal")
+            reason = event.get("reason", "")
+            log.info("activity event: %s %s (%s)", etype, cls, reason)
+            if not service or etype not in enabled:
+                continue
+            if in_quiet_hours(datetime.now().astimezone(),
+                              self.config.get("quiet_hours_start"),
+                              self.config.get("quiet_hours_end")):
+                log.info("activity event %s suppressed by quiet hours",
+                         etype)
+                continue
+            if not self._alert_dedup.should_send(f"activity:{etype}:{cls}"):
+                log.info("activity event %s deduped (repeat in the hour)",
+                         etype)
+                continue
+            if etype == "hiding_long":
+                title = "Bearded Dragon Detector: hiding a long time"
+                message = (
+                    f"{cls}: {reason}. This is from camera zone/time "
+                    f"tracking only — a look at the enclosure is the "
+                    f"way to check."
+                )
+            elif etype == "feeding_possible":
+                title = "Bearded Dragon Detector: possible feeding"
+                message = (
+                    f"{cls}: {reason} This is a possible feeding "
+                    f"event from time in the feed zone — it is not "
+                    f"proof Spike ate. Confirm or correct it in the "
+                    f"panel's Feeding section."
+                )
+            else:
+                title = "Bearded Dragon Detector: unusual activity pattern"
+                message = (
+                    f"{reason}. This is an unusual pattern compared "
+                    f"with the animal's own recent routine and is "
+                    f"worth a look — it is not a health diagnosis."
+                )
+            try:
+                self.ha.notify(service, title, message)
+            except Exception:
+                log.exception("activity event notification failed")
+
+    # -- audio / handling (v1.11.0) --------------------------------------
+    def _handle_audio(self, now_dt, present: bool | None) -> None:
+        """Poll loudness spikes and correlate them with presence.
+
+        `present` is Spike's presence this cycle (True/False),
+        or None when no frame arrived (camera down) — a spike
+        is still noted then, so it can correlate with a
+        presence change once frames return, but nothing is
+        concluded from sound alone. Best-effort: audio
+        problems never break the scan cycle.
+        """
+        source = self.rtsp_source
+        if source is None:
+            return
+        try:
+            spikes = source.poll_audio() or []
+        except Exception:
+            log.debug("audio poll failed", exc_info=True)
+            spikes = []
+        events: list = []
+        for spike in spikes:
+            try:
+                events.extend(self._correlator.note_spike(
+                    spike["at"], spike["rms"]))
+            except Exception:
+                log.debug("spike note failed", exc_info=True)
+        if present is not None:
+            try:
+                events.extend(self._correlator.note_presence(
+                    now_dt, present))
+            except Exception:
+                log.debug("presence note failed", exc_info=True)
+        try:
+            events.extend(self._correlator.sweep(now_dt))
+        except Exception:
+            log.debug("handling sweep failed", exc_info=True)
+        self._handle_handling_events(events)
+
+    def _handle_handling_events(self, events) -> None:
+        """Log + panel + notify on noise/handling events. Best-effort.
+
+        v1.11.0: a loudness spike plus a presence change is a
+        POSSIBLE handling, never a certainty — the detail says
+        so, and so does the notification. A spike with no
+        presence change is "heard a noise", logged only.
+        Handling notifies (when opted in via notify_events)
+        once per event, subject to quiet hours and the
+        hourly dedup.
+        """
+        if not events:
+            return
+        service = str(self.config.get("notify_service", "")).strip()
+        enabled = self.config.get("notify_events") or []
+        for event in events:
+            etype = event.get("type")
+            if etype not in ("handling_possible", "noise_heard"):
+                continue
+            direction = event.get("direction")
+            detail = event.get("detail", "")
+            at = event.get("at")
+            if isinstance(at, datetime):
+                at_dt, at_iso = at, at.isoformat()
+            else:
+                at_dt = datetime.now().astimezone()
+                at_iso = str(at) if at is not None else at_dt.isoformat()
+            log.info("audio event: %s %s", etype, detail)
+            if self.tracker is not None:
+                try:
+                    self.tracker.record_event(
+                        at_dt, "bearded_dragon", etype, detail=detail,
+                        confidence=event.get("rms"))
+                except Exception:
+                    log.exception("handling event record failed")
+            if self.panel is not None:
+                try:
+                    self.panel.add_event(etype, "bearded_dragon", at_iso)
+                except Exception:
+                    log.exception("handling panel event failed")
+            if etype == "handling_possible":
+                self._last_handling = {
+                    "type": etype, "direction": direction,
+                    "at": at_iso, "rms": event.get("rms"),
+                    "detail": detail}
+                if not service or etype not in enabled:
+                    continue
+                if in_quiet_hours(
+                        datetime.now().astimezone(),
+                        self.config.get("quiet_hours_start"),
+                        self.config.get("quiet_hours_end")):
+                    log.info("handling event suppressed by quiet hours")
+                    continue
+                if not self._alert_dedup.should_send(
+                        "handling:bearded_dragon"):
+                    log.info("handling event deduped (repeat in the hour)")
+                    continue
+                if direction == "taken_out":
+                    what = "taken out of the cage"
+                    seen = "disappeared from view"
+                elif direction == "put_in":
+                    what = "put back in the cage"
+                    seen = "appeared in view"
+                else:
+                    what = "handled"
+                    seen = "changed presence"
+                try:
+                    self.ha.notify(
+                        service,
+                        "Bearded Dragon Detector: possible handling",
+                        f"Spike was possibly {what} around {at_iso}. "
+                        f"A loud noise was heard at about the same "
+                        f"time as Spike {seen}. This is not proof "
+                        f"of a handling — any loud noise plus a "
+                        f"presence change can look the same.")
+                except Exception:
+                    log.exception("handling notification failed")
+            elif etype == "noise_heard":
+                self._last_noise_at = at_iso
+
+    def _publish_activity(self, heartbeat_due: bool) -> None:
+        """Publish activity snapshots on change, or on the heartbeat.
+
+        "Change" means zone or basking-visit count changed; the
+        minute counters ride along. This bounds activity traffic to
+        roughly the presence heartbeat rate instead of every scan.
+        """
+        publish = getattr(self.publisher, "publish_activity", None)
+        if self.tracker is None or publish is None:
+            return
+        for cls in self.classes:
+            snapshot = self.tracker.today_snapshot(cls)
+            signature = (snapshot.get("current_zone"),
+                         snapshot.get("basking_visits"))
+            if heartbeat_due or self._activity_published.get(cls) != signature:
+                publish(cls, snapshot)
+                self._activity_published[cls] = signature
+
+    def _learn_trigger_check(self) -> None:
+        """Daily Learn trigger check (v1.12.9): at most one
+        check per day, delegated to learn.daily_trigger_check
+        (enabled + signed in + thresholds). A firing check
+        only records "triggered" in the learn state — nothing
+        trains, uploads, or installs from the worker loop.
+        Any failure here is logged and never breaks detection.
+        """
+        try:
+            learn.daily_trigger_check(
+                self.config,
+                str(self.config.get(
+                    "feedback_root", "/share/animal_detector/feedback")),
+                learn.DEFAULT_STATE_PATH)
+        except Exception:
+            log.exception("learn trigger check failed")
+
+    def start_learn_cycle(self) -> tuple[bool, str]:
+        """Start a retrain cycle in a background thread (the
+        panel only triggers it — the panel never holds the
+        real Kaggle key, so it cannot run the cycle itself).
+        Detection keeps running; the cycle's own thread does
+        the Kaggle work and records its result in learn state.
+        A cycle already running refuses a second start."""
+        state = learn.load_state(learn.DEFAULT_STATE_PATH)
+        if state.get("cycle_running"):
+            return False, "A retrain cycle is already running."
+        import threading
+        thread = threading.Thread(target=self._run_learn_cycle,
+                                  daemon=True)
+        thread.start()
+        return True, ("Retrain cycle started — it trains on "
+                      "Kaggle's GPU and asks for your approval "
+                      "before installing anything. Detection "
+                      "keeps running meanwhile.")
+
+    def _run_learn_cycle(self) -> None:
+        try:
+            kaggle_cycle.run_train_cycle(
+                self.config,
+                str(self.config.get(
+                    "feedback_root", "/share/animal_detector/feedback")),
+                learn.DEFAULT_STATE_PATH)
+        except Exception:
+            log.exception("learn cycle failed")
+
+    def run_forever(self) -> None:
+        interval = int(self.config.get("scan_interval", 10))
+        log.info(
+            "worker running: camera=%s classes=%s interval=%ss",
+            self.entity,
+            self.classes,
+            interval,
+        )
+        while True:
+            started = time.time()
+            try:
+                self.run_once()
+            except Exception:  # keep the worker alive across surprises
+                log.exception("poll cycle failed")
+            self._learn_trigger_check()
+            elapsed = time.time() - started
+            # Back off while the RTSP stream keeps failing (v1.9.5):
+            # the wait grows with consecutive failures instead
+            # of hammering a refusing stream every 10 seconds.
+            wait = max(1.0, self.cycle_interval() - elapsed)
+            time.sleep(wait)
+
+
+def panel_settings(config: dict) -> dict:
+    """The resolved config for the read-only sidebar panel.
+
+    Keys are sorted for a stable display. Credential values
+    (PANEL_SECRET_KEYS) are replaced by "set"/"not set" — the real
+    values never leave this process for the panel, and are never
+    logged here either.
+    """
+    shown = {}
+    for key in sorted(config):
+        value = config[key]
+        if key in PANEL_SECRET_KEYS:
+            shown[key] = "set" if str(value or "").strip() else "not set"
+        elif isinstance(value, (str, int, float, bool, list, dict)) \
+                or value is None:
+            shown[key] = value
+        else:
+            shown[key] = str(value)
+    return shown
+
+
+def connect_mqtt_publisher(config, ha, classes, *,
+                           wait_seconds=MQTT_WAIT_SECONDS,
+                           retry_seconds=MQTT_RETRY_SECONDS,
+                           sleep=time.sleep):
+    """Resolve the MQTT broker and connect, waiting out a slow start.
+
+    After a host reboot the broker add-on can start slower than
+    this one; exiting on the first failure (the old behaviour) left
+    the detector dead until someone restarted it by hand. Broker
+    resolution and the connection are therefore retried every
+    ``retry_seconds`` for up to ``wait_seconds``, logging a waiting
+    line each time; only when the window expires is the last
+    MqttError re-raised, and main() exits with the usual message —
+    a genuinely missing broker still fails, just after a fair wait.
+    Once a broker is found, behaviour is exactly as before.
+    """
+    deadline = time.monotonic() + max(0.0, float(wait_seconds))
+    while True:
+        try:
+            settings = resolve_mqtt_settings(config, ha)
+            publisher = MqttPublisher(
+                settings,
+                config["camera_entity"],
+                classes,
+                discovery_prefix=config.get(
+                    "discovery_prefix", "homeassistant"),
+                activity_enabled=bool(config.get("activity_enabled", False)),
+            )
+            publisher.connect()
+            return publisher
+        except MqttError as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            delay = min(float(retry_seconds), remaining)
+            log.info(
+                "MQTT broker not available yet (%s); waiting and "
+                "retrying in %.0fs", exc, delay)
+            sleep(delay)
+
+
+def main() -> int:
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        print(f"configuration error: {exc}", file=sys.stderr)
+        return 2
+    logging.basicConfig(
+        level=getattr(logging, str(config["log_level"]).upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    ha = HomeAssistantAPI()
+    # Inference source (v1.12.3): the camera is resolved ONLY
+    # in home_assistant_camera mode — and resolving there
+    # means taking the typed entity id exactly as given,
+    # nothing is looked up. In direct_rtsp mode (the
+    # default) no Home Assistant lookup happens at all — the
+    # HA entities are gone on the reviewer's box, so asking
+    # would wrongly fail startup; the RTSP feed is the source
+    # and camera_entity is ignored. A stale
+    # home_assistant_auto config is NOT resolved here at all:
+    # the Worker waits with the plain removal message (never
+    # silently switched), and the panel is how the owner
+    # fixes it. A blank entity in camera mode leaves
+    # detection WAITING with the panel saying why, instead
+    # of exiting.
+    if str(config.get("source_mode", "direct_rtsp")) \
+            == "home_assistant_camera":
+        try:
+            config["camera_entity"] = resolve_camera_entity(config, ha)
+        except CameraResolveError as exc:
+            config["camera_entity"] = ""
+            log.error("camera selection: %s", exc)
+    # AI model menu (v1.12.3): resolve which model file
+    # this run uses BEFORE the detector is built — v3 when it
+    # is downloaded and its fingerprint matches, else v1 with
+    # the reason recorded on the config (the detector's
+    # provenance carries it, and the panel says so).
+    from detector import resolve_model_selection
+    resolve_model_selection(config, "/share/animal_detector")
+    reason = (config.get("_model_fallback_reason") or "").strip()
+    if reason:
+        log.warning("model selection: %s", reason)
+    try:
+        report_previous_crashes(config, ha)
+        detector, mode = make_detector(config)
+        log.info("detector mode: %s", mode)
+        classes = list(getattr(detector, "class_names", ()) or ()) or (
+            ["motion"] if mode.startswith("motion") else ["class_0"]
+        )
+        try:
+            publisher = connect_mqtt_publisher(
+                config, ha, classes,
+                wait_seconds=MQTT_WAIT_SECONDS,
+                retry_seconds=MQTT_RETRY_SECONDS)
+        except MqttError as exc:
+            log.error("MQTT unavailable: %s", exc)
+            return 2
+        collector = UncertainFrameCollector(
+            config.get("uncertain_dir", "/data/uncertain"),
+            max_frames=int(config.get("max_uncertain_frames", 200)),
+        )
+        tracker = None
+        if config.get("activity_enabled"):
+            tracker = ActivityTracker(config)
+            log.info(
+                "activity tracking enabled (db: %s)", tracker.db_path)
+        panel = None
+        if config.get("panel_enabled", True):
+            # The panel's write paths (owner rule changes, v1.5.2
+            # + v1.5.4): its settings form saves THIS app's own
+            # options through the Supervisor and restarts the app
+            # (app/selfconfig.py — the writer validates with the
+            # same checks load_config applies before writing); its
+            # ask spot files Yes/No verdicts on uncertain frames
+            # as training lessons (app/feedback.py) — training
+            # data only, never detection or control; and its
+            # Teach spot can download the one pinned profile-#1
+            # model, fingerprint-verified (app/model_download.py).
+            settings_writer = SelfConfigWriter(config)
+            update_checker = UpdateChecker()
+            panel = PanelState(
+                config["camera_entity"],
+                mode,
+                str(config.get(
+                    "snapshot_dir", "/share/animal_detector/snapshots")),
+                str(config.get("uncertain_dir", "/data/uncertain")),
+                settings=panel_settings(config),
+                settings_fields=settings_fields(),
+                on_save=settings_writer.save,
+                update_checker=update_checker.update_available,
+                # Ask spot (v1.5.4): the folder feedback.py files
+                # verdict lessons into (internal config default,
+                # /share/animal_detector/feedback).
+                feedback_root=str(config.get(
+                    "feedback_root", "/share/animal_detector/feedback")),
+                # One-tap model download (v1.5.4): fetches the
+                # pinned profile-#1 model into the same folder
+                # the chooser scans, SHA-256-verified before it
+                # lands (app/model_download.py). Exactly one
+                # pinned file — no arbitrary URLs.
+                model_downloader=ModelDownloader("/share/animal_detector"),
+                # "What to look for" chooser (v1.5.3): the panel
+                # scans this folder display-only for model files
+                # the owner can pick as model_path. The detector's
+                # real mode string (``mode`` above, from
+                # make_detector) is already the panel's mode, so
+                # the chooser's AI on/off line is the running
+                # app's actual mode, never a guess.
+                model_dir="/share/animal_detector",
+                # Full app report (v1.9.0): crash report names
+                # and today's activity snapshots for the "Copy
+                # full report" button — names only for crashes,
+                # and both are optional: the report says so
+                # when either is absent.
+                crash_log_dir=str(config.get(
+                    "crash_log_dir", "/share/animal_detector/logs")),
+                activity_summary=(
+                    (lambda: [tracker.today_snapshot(c)
+                              for c in classes])
+                    if tracker is not None else None),
+            )
+            panel.set_meta(
+                scan_interval_s=float(config.get("scan_interval", 10.0)),
+                confidence_threshold=float(
+                    config.get("confidence_threshold", 0.45)),
+                uncertainty_low=float(
+                    config.get("uncertainty_low", 0.20)),
+            )
+        # One shared live source for the panel live view AND
+        # detection (v1.11.0 RTSP / v1.12.0 HA): the Worker
+        # builds + starts the chosen source, so the camera
+        # pays one stream slot, not one per consumer. The
+        # panel reads its live view from this same object.
+        # RTSP: the shared ffmpeg session; HA: the shared
+        # MJPEG stream. A missing source means no live view —
+        # the panel says so and detection waits.
+        worker = Worker(config, ha, detector, publisher, collector,
+                        tracker=tracker, panel=panel)
+        # getattr, not direct access: main() is also exercised
+        # with stand-in workers (mqtt-startup tests) that have
+        # no source attributes — a missing source is "no live
+        # view", never a crash at startup.
+        live_source = getattr(worker, "rtsp_source", None)
+        if live_source is None:
+            live_source = getattr(worker, "ha_stream", None)
+        if panel is not None and live_source is not None:
+            panel.attach_live(live_source)
+        # v1.10.0: the panel's diagnostics / test-connection /
+        # history plumbing — the worker owns the facts, the panel
+        # only displays them. Tracker attachment is what makes
+        # the Behaviour history and Feeding sections live.
+        if panel is not None:
+            if tracker is not None:
+                panel.attach_tracker(tracker)
+            panel.set_diagnostics_provider(worker.run_diagnostics)
+            panel.set_test_connection(worker.test_camera_connection)
+            panel.set_learn_cycle_starter(worker.start_learn_cycle)
+        panel_server = None
+        if panel is not None:
+            panel_server = PanelServer(
+                panel, int(config.get("panel_port", 8099)))
+            try:
+                panel_server.start()
+            except OSError as exc:
+                # The panel is only a view; the detector must run
+                # even if the panel cannot start.
+                log.error("sidebar panel could not start: %s", exc)
+                panel_server = None
+        if tracker is not None:
+            worker.export_activity()
+        try:
+            worker.run_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            # The RTSP source belongs to the worker: stop it
+            # here so its ffmpeg session is released on exit.
+            worker.stop_sources()
+            if panel_server is not None:
+                panel_server.stop()
+            publisher.disconnect()
+            if tracker is not None:
+                tracker.close()
+    except Exception as exc:  # fatal: save a crash report, then exit
+        crash_dir = str(
+            config.get("crash_log_dir", "/share/animal_detector/logs")
+        )
+        path = write_crash_log(crash_dir, exc)
+        log.exception("fatal crash - report saved to %s", path)
+        service = str(config.get("notify_service", "")).strip()
+        if service and "crash" in (config.get("notify_events") or []):
+            try:
+                ha.notify(
+                    service,
+                    "Bearded Dragon Detector crashed",
+                    f"The add-on crashed and stopped. Crash log: {path}",
+                )
+                if path:
+                    mark_crash_reported(path)
+            except Exception:
+                pass
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
