@@ -283,6 +283,17 @@ def sync_cumulative_dataset(staging_dir: str, new_package_dir: str,
                     skipped += 1  # never overwrite an existing stem
                     continue
                 shutil.copyfile(os.path.join(src, name), dest)
+    _old_names = _parse_data_yaml_names(
+        os.path.join(merged_dir, "data.yaml"))
+    if _old_names is not None and _old_names != list(learn.CLASSES):
+        raise CycleError(
+            "bootstrap dataset must be migrated from the "
+            "heating_lamp registry to the merged registry "
+            f"(found {_old_names}) before any retrain cycle — "
+            "migrating means stripping class-1 lamp lines, "
+            "re-validating, and creating a new dataset version "
+            "on a copy, never training on the old labels under "
+            "the new class names")
     _validate_tree(merged_dir)
     data_hash = _write_dataset_files(merged_dir, ref)
     counts = {}
@@ -449,9 +460,67 @@ def download_outputs(run_slug: str, runner, username: str, key: str,
     return {"onnx_path": onnx_path, "summary": summary}
 
 
+def _classes_from_label_dir(labels_dir: str) -> list[str]:
+    found: set[str] = set()
+    if not os.path.isdir(labels_dir):
+        return []
+    for name in os.listdir(labels_dir):
+        if not name.endswith(".txt"):
+            continue
+        try:
+            with open(os.path.join(labels_dir, name), encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.split()
+                    if not parts:
+                        continue
+                    try:
+                        cid = int(parts[0])
+                    except ValueError:
+                        continue
+                    if 0 <= cid < len(learn.CLASSES):
+                        found.add(learn.CLASSES[cid])
+        except OSError:
+            continue
+    return [c for c in learn.CLASSES if c in found]
+
+
+def _populated_classes_from_tree(tree_dir: str) -> list[str]:
+    found: set[str] = set()
+    for split in ("train", "valid", "test"):
+        found.update(_classes_from_label_dir(
+            os.path.join(tree_dir, split, "labels")))
+    return [c for c in learn.CLASSES if c in found]
+
+
+def _parse_data_yaml_names(path: str) -> list[str] | None:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    names: dict[int, str] = {}
+    in_names = False
+    for line in text.splitlines():
+        if line.strip() == "names:":
+            in_names = True
+            continue
+        if in_names:
+            stripped = line.strip()
+            if not stripped or ":" not in stripped:
+                continue
+            idx, _, name = stripped.partition(":")
+            try:
+                names[int(idx.strip())] = name.strip()
+            except ValueError:
+                continue
+    if not names:
+        return None
+    return [names[i] for i in sorted(names)]
+
+
 def _gate_candidate(config: dict, candidate_onnx: str, summary: dict,
                     test_images_dir: str, test_labels_dir: str,
-                    evaluator=None) -> dict:
+                    evaluator=None, populated_classes=None) -> dict:
     """Gate: kernel ONNX eval vs running-model ONNX eval on the
     SAME packaged test split, same spec. per_class is always
     built from onnx_eval on both sides — never None, so a
@@ -461,29 +530,52 @@ def _gate_candidate(config: dict, candidate_onnx: str, summary: dict,
     running_path = str(config.get("model_path") or "")
     if not running_path or not os.path.isfile(running_path):
         raise CycleError("running model file not found for gate evaluation")
-    old_eval = evaluate(running_path, test_images_dir, test_labels_dir,
-                        list(learn.CLASSES))
+    if populated_classes is None:
+        populated_classes = _classes_from_label_dir(test_labels_dir)
+        if not populated_classes:
+            # No test-label instances readable (offline fakes):
+            # fall back to the classes the kernel evaluator
+            # actually reported, so a direct gate call without
+            # an explicit populated set still gates what was
+            # evaluated, exactly as before v1.12.34.
+            _reported = (summary.get("onnx_eval") or {}).get("per_class") or {}
+            populated_classes = [c for c in learn.CLASSES
+                                 if c in _reported]
+    try:
+        old_eval = evaluate(running_path, test_images_dir, test_labels_dir,
+                            list(learn.CLASSES))
+    except Exception:
+        old_eval = evaluate(running_path, test_images_dir, test_labels_dir,
+                            ["bearded_dragon", "heating_lamp"])
     new_eval = summary.get("onnx_eval") or {}
     for key in ("confidence_threshold", "imgsz", "test_images"):
         if new_eval.get(key) != old_eval.get(key):
             raise CycleError(
                 f"gate comparability failed: {key} differs between "
                 "kernel and add-on evaluations — refusing to compare")
-    per_class = {
-        "old": {cls: {"precision": old_eval["per_class"][cls]["precision"],
-                      "recall": old_eval["per_class"][cls]["recall"]}
-                for cls in learn.CLASSES},
-        "new": {cls: {"precision": new_eval["per_class"][cls]["precision"],
-                      "recall": new_eval["per_class"][cls]["recall"]}
-                for cls in learn.CLASSES},
-    }
+    old_by_name = old_eval.get("per_class") or {}
+    new_by_name = new_eval.get("per_class") or {}
+    old_pc: dict[str, dict] = {}
+    for cls in populated_classes:
+        if cls in old_by_name:
+            old_pc[cls] = {"precision": old_by_name[cls]["precision"],
+                           "recall": old_by_name[cls]["recall"]}
+        elif cls in learn.CLASSES:
+            old_pc[cls] = {"precision": 0.0, "recall": 0.0}
+    new_pc: dict[str, dict] = {}
+    for cls in populated_classes:
+        if cls in new_by_name:
+            new_pc[cls] = {"precision": new_by_name[cls]["precision"],
+                           "recall": new_by_name[cls]["recall"]}
+    per_class = {"old": old_pc, "new": new_pc}
     return learn.promotion_gate(
         {"test_map50": old_eval["test_map50"],
          "test_map50_95": old_eval["test_map50_95"]},
         {"test_map50": new_eval["test_map50"],
          "test_map50_95": new_eval["test_map50_95"],
          "onnx_sha256": summary.get("onnx_sha256")},
-        per_class, onnx_path=candidate_onnx)
+        per_class, onnx_path=candidate_onnx,
+        populated_classes=list(populated_classes))
 
 
 def _count_package_images(package_dir: str) -> int:
@@ -609,7 +701,9 @@ def run_train_cycle(config: dict, feedback_root: str, state_path: str,
             config, downloaded["onnx_path"], downloaded["summary"],
             os.path.join(synced["merged_dir"], "test", "images"),
             os.path.join(synced["merged_dir"], "test", "labels"),
-            evaluator=evaluator)
+            evaluator=evaluator,
+            populated_classes=_populated_classes_from_tree(
+                synced["merged_dir"]))
         if gate["outcome"] == "REFUSE":
             state["cycle_running"] = False
             state["status"] = "failed"
@@ -625,6 +719,8 @@ def run_train_cycle(config: dict, feedback_root: str, state_path: str,
             "path": downloaded["onnx_path"],
             "sha256": downloaded["summary"].get("onnx_sha256"),
             "run_name": run_slug,
+            "classes": _populated_classes_from_tree(synced["merged_dir"]),
+            "model_version": f"merged-{run_slug}",
         }
         state["gate_report"] = gate
         state["last_cycle"] = {"date": day, "outcome": gate["outcome"],

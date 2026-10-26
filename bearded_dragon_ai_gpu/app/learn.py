@@ -27,8 +27,10 @@ What it does
     - gate: candidate vs running model on the SAME held-out
       set; mAP50 / mAP50-95 no regression > 0.01, per-class
       precision/recall no regression > 0.01, ONNX SHA must
-      match run_summary.json, <= 32 MB. No per-class data ->
-      NEEDS_HUMAN_REVIEW, never PASS.
+      match run_summary.json, <= 32 MB. A populated class
+      with no per-class data is a REFUSE; a class with no
+      data in the merged package at all is skipped by name
+      in the gate report (v1.12.34), never treated as zero.
     - install: candidate via temp file, SHA verified, atomic
       rename to a NEW versioned file under the models dir,
       never overwriting the running file in place. Previous
@@ -77,7 +79,29 @@ from collections import defaultdict
 from contextlib import contextmanager
 from datetime import date, datetime
 
-CLASSES = ["bearded_dragon", "heating_lamp"]
+#: Frozen merged class registry (v1.12.34). Order is the
+#: contract — see feedback.TEACH_CLASSES, which must match
+#: this list exactly (a test asserts it). heating_lamp is
+#: DROPPED here: the merged model is dragon + cage objects,
+#: and a lamp box must never again be trained as class 1
+#: (which is now rock). The running v1/v3 models still output
+#: lamp and are still filtered at detection time.
+CLASSES = ["bearded_dragon", "rock", "stick", "basket",
+           "cinder_block", "dish"]
+OBJECT_CLASSES = CLASSES[1:]
+CLASS_INDEX = {name: i for i, name in enumerate(CLASSES)}
+
+
+def merged_labelmap_content(classes=None) -> str:
+    """Labelmap text for a merged model: one '# version: 1'
+    header plus one '<id> <name>' line per class, in registry
+    order. Written beside an installed merged model so the
+    detector never falls back to the old 2-class labelmap."""
+    names = list(classes) if classes else list(CLASSES)
+    lines = ["# version: 1",
+             "# label map for a merged dragon + cage-object model"]
+    lines += [f"{i} {name}" for i, name in enumerate(names)]
+    return "\n".join(lines) + "\n"
 
 #: Where the panel keeps in-app learn state (status, counts,
 #: metrics, model paths/SHAs — NEVER the Kaggle key).
@@ -434,6 +458,8 @@ def check_trigger(feedback_root: str, watermark_path: str | None,
     if not os.path.isfile(index_path):
         return {"fire": False, "reason": "missing verdicts.jsonl"}
     new, boxed, days = 0, 0, set()
+    boxed_per_class: dict[str, int] = {}
+    new_per_class: dict[str, int] = {}
     with open(index_path, encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
@@ -456,12 +482,31 @@ def check_trigger(feedback_root: str, watermark_path: str | None,
             new += 1
             if verdict == "boxed":
                 boxed += 1
+                if isinstance(rec.get("boxes"), list) and rec["boxes"]:
+                    for b in rec["boxes"]:
+                        if isinstance(b, dict) and b.get("class") in CLASS_INDEX:
+                            nm = str(b["class"])
+                            boxed_per_class[nm] = boxed_per_class.get(nm, 0) + 1
+                            new_per_class[nm] = new_per_class.get(nm, 0) + 1
+                elif isinstance(rec.get("classes"), list) and rec["classes"]:
+                    for nm in rec["classes"]:
+                        if nm in CLASS_INDEX:
+                            boxed_per_class[nm] = boxed_per_class.get(nm, 0) + 1
+                            new_per_class[nm] = new_per_class.get(nm, 0) + 1
+                else:
+                    boxed_per_class["bearded_dragon"] = boxed_per_class.get("bearded_dragon", 0) + 1
+                    new_per_class["bearded_dragon"] = new_per_class.get("bearded_dragon", 0) + 1
             day = _parse_day(str(rec.get("ts") or ""))
             if day:
                 days.add(day)
     result = {"new_lessons": new, "new_boxed": boxed,
               "distinct_days": len(days),
-              "days_since_last_cycle": days_since_last}
+              "days_since_last_cycle": days_since_last,
+              "boxed_per_class": boxed_per_class,
+              "new_per_class": new_per_class,
+              "populated_object_classes": sorted(
+                  [c for c in OBJECT_CLASSES if boxed_per_class.get(c)],
+                  key=lambda c: CLASS_INDEX[c])}
     if (new >= th["min_new"] and boxed >= th["min_boxed"]
             and len(days) >= th["min_days"]):
         return dict(result, fire=True, reason="thresholds met")
@@ -558,7 +603,9 @@ def merge_lessons(feedback_root: str, out_dir: str,
             except ValueError:
                 continue
     report: dict = {"merged": [], "skipped": [], "rebox_queue": [],
-                    "lamp_review_queue": [], "days": [], "dry_run": not apply}
+                    "lamp_review_queue": [], "days": [], "dry_run": not apply,
+                    "per_class_merged": {}, "per_class_by_split": {},
+                    "populated_classes": [], "classes": []}
     pending = []
     for rec in records:
         verdict = str(rec.get("verdict") or "").strip().lower()
@@ -595,8 +642,23 @@ def merge_lessons(feedback_root: str, out_dir: str,
         if day is None:
             report["skipped"].append({"stored_as": stored, "reason": "no day derivable (ts + filename)"})
             continue
+        label_classes: list[str] = []
+        try:
+            with open(label_src, encoding="utf-8") as _lfh:
+                for _ln in _lfh:
+                    _parts = _ln.split()
+                    if _parts:
+                        try:
+                            _cid = int(_parts[0])
+                        except ValueError:
+                            continue
+                        if 0 <= _cid < len(CLASSES):
+                            label_classes.append(CLASSES[_cid])
+        except OSError:
+            label_classes = []
         pending.append({"record": rec, "image": img, "label": label_src,
-                        "stem": stem, "day": day, "verdict": verdict})
+                        "stem": stem, "day": day, "verdict": verdict,
+                        "classes": label_classes})
     days = sorted({p["day"] for p in pending})
     report["days"] = days
     by_day: dict[str, list[dict]] = defaultdict(list)
@@ -622,6 +684,10 @@ def merge_lessons(feedback_root: str, out_dir: str,
             n += len(by_day[d])
     report["split_days"] = {"train": sorted(set(days) - test_days - valid_days),
                             "valid": sorted(valid_days), "test": sorted(test_days)}
+    # Populated classes are computed from the merged entries
+    # below (apply and dry-run both); this placeholder is
+    # filled at the end of merge_lessons, after the entries
+    # exist, so a dry run and a real run report the same set.
     if apply:
         for split in ("train", "valid", "test"):
             os.makedirs(os.path.join(out_dir, split, "images"), exist_ok=True)
@@ -643,9 +709,17 @@ def merge_lessons(feedback_root: str, out_dir: str,
                 for ln in label_lines:
                     fh.write(ln + "\n")
             entry = {"stem": p["stem"], "split": split, "day": p["day"],
-                     "verdict": p["verdict"], "lamp_unknown": True}
+                     "verdict": p["verdict"],
+                     "classes": sorted(set(p["classes"]),
+                                       key=lambda c: CLASS_INDEX[c]),
+                     "lamp_unknown": not any(c in OBJECT_CLASSES for c in p["classes"])}
             report["merged"].append(entry)
-            report["lamp_review_queue"].append(entry)
+            if entry["lamp_unknown"]:
+                report["lamp_review_queue"].append(entry)
+            for _c in p["classes"]:
+                report["per_class_merged"][_c] = report["per_class_merged"].get(_c, 0) + 1
+                _sp = report["per_class_by_split"].setdefault(split, {})
+                _sp[_c] = _sp.get(_c, 0) + 1
             if watermark_path:
                 already.add(p["record"].get("stored_as") or "")
                 already.add(os.path.basename(p["record"].get("stored_as") or ""))
@@ -657,14 +731,31 @@ def merge_lessons(feedback_root: str, out_dir: str,
             os.makedirs(os.path.dirname(os.path.abspath(watermark_path)), exist_ok=True)
             with open(watermark_path, "w", encoding="utf-8") as fh:
                 json.dump({"merged_stored_as": sorted(already)}, fh, indent=2)
+        report["populated_classes"] = sorted(
+            {c for e in report["merged"] for c in e.get("classes", [])},
+            key=lambda c: CLASS_INDEX[c])
+        report["classes"] = report["populated_classes"]
+        return report
     else:
         for p in pending:
-            entry = {"stem": p["stem"],
-                     "split": ("test" if p["day"] in test_days else
-                               "valid" if p["day"] in valid_days else "train"),
-                     "day": p["day"], "verdict": p["verdict"], "lamp_unknown": True}
+            _split = ("test" if p["day"] in test_days else
+                      "valid" if p["day"] in valid_days else "train")
+            entry = {"stem": p["stem"], "split": _split,
+                     "day": p["day"], "verdict": p["verdict"],
+                     "classes": sorted(set(p["classes"]),
+                                       key=lambda c: CLASS_INDEX[c]),
+                     "lamp_unknown": not any(c in OBJECT_CLASSES for c in p["classes"])}
             report["merged"].append(entry)
-            report["lamp_review_queue"].append(entry)
+            if entry["lamp_unknown"]:
+                report["lamp_review_queue"].append(entry)
+            for _c in p["classes"]:
+                report["per_class_merged"][_c] = report["per_class_merged"].get(_c, 0) + 1
+                _sp = report["per_class_by_split"].setdefault(_split, {})
+                _sp[_c] = _sp.get(_c, 0) + 1
+    report["populated_classes"] = sorted(
+        {c for e in report["merged"] for c in e.get("classes", [])},
+        key=lambda c: CLASS_INDEX[c])
+    report["classes"] = report["populated_classes"]
     return report
 
 
@@ -679,7 +770,23 @@ def _sha256(path: str) -> str:
 
 def promotion_gate(old_summary: dict, new_summary: dict,
                    per_class: dict | None, onnx_path: str | None = None,
-                   tolerance: float = 0.01) -> dict:
+                   tolerance: float = 0.01,
+                   populated_classes: list[str] | None = None) -> dict:
+    """Gate, per populated class set (v1.12.34).
+
+    When populated_classes is given, ONLY those classes are
+    gated; classes in CLASSES but not in the set are skipped
+    explicitly and named in checks['skipped_classes'], never
+    treated as zero and never silently passed. A populated
+    class with a missing metric is a REFUSE, not a skip.
+    When populated_classes is None (older callers / tests),
+    the gate checks exactly the classes the evaluator
+    reported, so a missing class in that report still refuses
+    rather than being invented."""
+    _populated = None
+    if populated_classes is not None:
+        _populated = [c for c in populated_classes if c in CLASSES]
+        _skipped = [c for c in CLASSES if c not in _populated]
     checks: dict = {}
     reasons: list[str] = []
     for key in ("test_map50", "test_map50_95"):
@@ -693,7 +800,17 @@ def promotion_gate(old_summary: dict, new_summary: dict,
     if per_class is None:
         checks["per_class"] = "missing -- human review required"
     else:
-        for cls in CLASSES:
+        if _populated is not None:
+            checks["populated_classes"] = list(_populated)
+            checks["skipped_classes"] = list(_skipped)
+            _gate_classes = _populated
+        else:
+            _gate_classes = sorted(
+                set((per_class.get("new") or {}).keys())
+                | set((per_class.get("old") or {}).keys()))
+            checks["populated_classes"] = list(_gate_classes)
+            checks["skipped_classes"] = []
+        for cls in _gate_classes:
             for metric in ("precision", "recall"):
                 try:
                     delta = (float(per_class["new"][cls][metric])
@@ -736,7 +853,8 @@ def promotion_gate(old_summary: dict, new_summary: dict,
 
 # ------------------------------------------------------- install / rollback
 def install_candidate(candidate_path: str, expected_sha: str,
-                      models_dir: str, run_name: str) -> dict:
+                      models_dir: str, run_name: str,
+                      classes: list[str] | None = None) -> dict:
     """Verify + install a candidate as a NEW versioned file.
 
     Returns the options update the caller must apply via
@@ -753,6 +871,11 @@ def install_candidate(candidate_path: str, expected_sha: str,
     if actual != expected_sha:
         raise ValueError("candidate ONNX SHA-256 does not match run_summary.json")
     os.makedirs(models_dir, exist_ok=True)
+    if classes is not None:
+        if not classes or any(c not in CLASSES for c in classes):
+            raise ValueError(
+                "install candidate needs a non-empty class set "
+                "from the frozen registry")
     dest = os.path.join(models_dir, f"retrained-{run_name}.onnx")
     if os.path.exists(dest):
         raise ValueError(f"install destination already exists: {dest}")
@@ -765,8 +888,20 @@ def install_candidate(candidate_path: str, expected_sha: str,
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
-    return {"model_path": dest, "model_sha256": expected_sha,
-            "installed_path": dest}
+    result = {"model_path": dest, "model_sha256": expected_sha,
+              "installed_path": dest}
+    if classes is not None:
+        # A merged model must never fall back to the old 2-class
+        # labelmap (that would fail at load, or worse, shift
+        # names). Write its own labelmap beside it, in registry
+        # order, and record it in the result.
+        labelmap_path = os.path.splitext(dest)[0] + ".txt"
+        with open(labelmap_path, "w", encoding="utf-8") as fh:
+            fh.write(merged_labelmap_content(classes))
+        result["labelmap_path"] = labelmap_path
+        result["classes"] = list(classes)
+        result["model_version"] = f"merged-{run_name}"
+    return result
 
 
 def rollback_options(state: dict) -> dict | None:

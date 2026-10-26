@@ -79,10 +79,19 @@ class LampCardTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_model_still_has_heating_lamp(self):
+        # v1.12.34: the MERGED registry in learn.py drops
+        # heating_lamp (dragon + cage objects); the RUNNING
+        # model labelmap in model_download.py still lists it,
+        # because the running v1/v3 model still outputs lamp.
         with open(os.path.join(APP, "learn.py"), encoding="utf-8") as fh:
             learn = fh.read()
-        self.assertIn('"heating_lamp"', learn)
+        self.assertNotIn('"heating_lamp"',
+                         learn.split("CLASSES =")[1].split("]")[0])
         self.assertIn('"bearded_dragon"', learn)
+        with open(os.path.join(APP, "model_download.py"),
+                  encoding="utf-8") as fh:
+            download = fh.read()
+        self.assertIn("1 heating_lamp", download)
 
     def test_no_tracked_classes_setting_added(self):
         with open(

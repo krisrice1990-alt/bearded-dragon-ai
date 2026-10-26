@@ -1804,6 +1804,7 @@ class TestPanelAskSpot(PanelStateCase):
         ask = self.state.status()["ask"]
         self.assertEqual(
             ask, {"awaiting": 0, "yes": 0, "no": 0, "boxed": 0,
+                  "boxed_per_class": {}, "object_lessons": 0,
                   "next": None, "frames": []})
 
     def test_page_contains_ask_card_and_empty_states(self):

@@ -3270,7 +3270,7 @@ function wrapFrac(wrap, ev){
 // refresh must not yank a picture mid-answer, so while the
 // same question is up only the counts line is refreshed.
 function renderAsk(s){
-  if (drawState) return;  // never rebuild under a drawing owner
+  if (drawState || (typeof objectDrawState !== "undefined" && objectDrawState)) return;  // never rebuild under a drawing owner
   const ask = s.ask || {awaiting: 0, yes: 0, no: 0, boxed: 0, next: null};
   const ai = s.ai_status || {};
   const countsText = "Waiting to ask: " + ask.awaiting +
@@ -3332,6 +3332,8 @@ function renderAsk(s){
       '<button type="button" class="askbtn no" id="askno">No</button>' +
       '<button type="button" class="askbtn draw" id="askdraw">' +
       'He\'s there — draw the box</button>' +
+      '<button type="button" class="askbtn" id="askobject">' +
+      'Teach an object on this picture</button>' +
       '</div><div id="askmsg"></div>' +
       '<div class="askcounts">' + esc(countsText) + '</div>';
   } else if (!ai.ai_on){
@@ -3360,6 +3362,9 @@ function renderAsk(s){
       no.addEventListener("click", () => answerAsk(target, "no"));
     if (draw && target)
       draw.addEventListener("click", () => startDraw(target));
+    const objBtn = $("askobject");
+    if (objBtn && target)
+      objBtn.addEventListener("click", () => startObjectDraw(target));
   } else {
     const box = $("askspot").querySelector(".askcounts");
     if (box) box.textContent = countsText;
@@ -3382,7 +3387,7 @@ function renderAsk(s){
 // no page reload.
 let teachListKey = "";
 function renderTeachList(s){
-  if (drawState) return;  // never rebuild under a drawing owner
+  if (drawState || (typeof objectDrawState !== "undefined" && objectDrawState)) return;  // never rebuild under a drawing owner
   const ask = s.ask || {frames: [], awaiting: 0};
   const frames = ask.frames || [];
   const ai = s.ai_status || {};
@@ -3474,7 +3479,9 @@ function renderLessons(s){
       encodeURIComponent(l.stored_name) +
       '" alt="A lesson you gave">' +
       '<div><div class="lverdict">' +
-      esc(words[l.verdict] || l.verdict) + '</div>' +
+      esc(words[l.verdict] || l.verdict) +
+      (l.classes && l.classes.length
+        ? ' — ' + l.classes.map(c => esc(c)).join(", ") : '') + '</div>' +
       '<div class="lwhen">' + (l.ts ? esc(fmtTime(l.ts)) : "") +
       '</div></div></div>').join("");
   }
@@ -3523,6 +3530,11 @@ function renderLearning(s){
     + ' (yes ' + (ask.yes || 0) + ', no ' + (ask.no || 0)
     + ', boxed ' + (ask.boxed || 0) + ') — frames waiting for your '
     + 'answer: ' + (ask.awaiting || 0) + '.</div>';
+if (ask.boxed_per_class && Object.keys(ask.boxed_per_class).length){
+    html += '<div class="sub">Boxed per class: ' +
+      Object.entries(ask.boxed_per_class).map(e =>
+        esc(e[0]) + ' ' + e[1]).join(", ") + '.</div>';
+  }
   const learnEl = $("learning");
   if (learnEl) learnEl.innerHTML = html;
 }
@@ -3643,6 +3655,223 @@ async function answerAsk(target, verdict, box, freezeId){
   } catch (e) {
     // No raw exception text (v1.5.5): if the app was mid-
     // restart the answer may still have landed — say so.
+    if (msg){ msg.className = "err";
+      msg.textContent = "Could not save that answer — if the " +
+        "app just restarted, check the counts before tapping again."; }
+  }
+}
+// Teach a cage object (v1.12.34): owner-initiated ONLY —
+// never auto-generated, because nothing detects objects yet.
+// Same Teach workflow as Spike (picture, draw box, file a
+// lesson, same Learn cycle) but with a class picker and
+// MULTI-box filing: one frozen frame, one box per taught
+// thing visible in it, each with its frozen class id. The
+// title is never "Is this Spike?" and there are NO Yes/No
+// buttons here — a "No" for one object cannot be expressed
+// in a YOLO label file (empty means nothing is in the
+// picture at all), so object asks offer boxes only. The
+// confirmation checkbox is mandatory, not a hint: saving
+// without drawing every taught object visible would teach
+// the unlabelled ones as background.
+const TEACH_CLASSES = ["bearded_dragon", "rock", "stick",
+  "basket", "cinder_block", "dish"];
+const TEACH_OBJECT_CLASSES = TEACH_CLASSES.slice(1);
+let objectDrawState = null;
+function objectClassFromName(name){
+  const n = (name || "").toLowerCase();
+  if (n.includes("cinder") || n.includes("block")) return "cinder_block";
+  if (n.includes("basket")) return "basket";
+  if (n.includes("dish")) return "dish";
+  if (n.includes("stick") || n.includes("branch")) return "stick";
+  if (n.includes("rock")) return "rock";
+  return null;
+}
+function objectBoxesValid(){
+  const st = objectDrawState;
+  if (!st || !st.boxes.length) return false;
+  if (st.boxes.some(b => !b.class)) return false;
+  if (st.boxes.some(b => TEACH_OBJECT_CLASSES.includes(b.class))
+      && !st.confirm) return false;
+  return true;
+}
+async function startObjectDraw(target, startingBox, startingName){
+  objectDrawState = {target: target, boxes: [], freezeId: null,
+    currentClass: null, confirm: false, preview: null};
+  if (startingBox && startingBox.length === 4){
+    objectDrawState.boxes.push({class: objectClassFromName(startingName),
+      box: normRect(startingBox)});
+  }
+  let src;
+  if (target.kind === "live"){
+    try {
+      const r = await fetch("liveframe.jpg", {cache: "no-store"});
+      if (!r.ok) throw new Error("no live frame");
+      objectDrawState.freezeId = r.headers.get("X-Freeze-Id");
+      src = URL.createObjectURL(await r.blob());
+    } catch (e) {
+      objectDrawState = null;
+      const msg = $("askmsg");
+      if (msg){ msg.className = "err";
+        msg.textContent = "Could not freeze the live view — try again."; }
+      return;
+    }
+  } else if (target.kind === "snapshot"){
+    src = "snapshots/" + encodeURIComponent(target.filename);
+  } else {
+    src = "uncertain/" + encodeURIComponent(target.filename);
+  }
+  askKey = "objectdraw:" + target.kind + ":" + target.filename;
+  const paintBoxes = () => {
+    const st = objectDrawState;
+    if (!st) return;
+    const layer = $("objboxlayer");
+    if (layer) layer.innerHTML = st.boxes.map(b => {
+      const r = normRect(b.box);
+      return '<div class="drawrect" style="display:block;left:' +
+        (r[0] * 100) + '%;top:' + (r[1] * 100) + '%;width:' +
+        ((r[2] - r[0]) * 100) + '%;height:' + ((r[3] - r[1]) * 100) +
+        '%"></div>';
+    }).join("");
+    const list = $("objboxlist");
+    if (list) list.innerHTML = st.boxes.length ? st.boxes.map((b, i) =>
+      '<div class="sub">' + esc(b.class || "no class yet") +
+      ' — box ' + (i + 1) +
+      ' <button type="button" class="zoneremove" data-objremove="' + i +
+      '">Remove</button></div>').join("") : "No boxes yet.";
+    document.querySelectorAll("[data-objremove]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const idx = parseInt(btn.getAttribute("data-objremove"), 10);
+        const removed = objectDrawState.boxes[idx];
+        objectDrawState.boxes.splice(idx, 1);
+        if (objectDrawState.preview === removed)
+          objectDrawState.preview = null;
+        paintBoxes(); refreshObjSave();
+      });
+    });
+    refreshObjSave();
+  };
+  const refreshObjSave = () => {
+    const save = $("objsave");
+    if (save) save.disabled = !objectBoxesValid();
+  };
+  $("askspot").innerHTML =
+    '<div class="asktitle">Teach a cage object</div>' +
+    '<div class="sub">This is NOT Spike\'s ask — there is no Yes or No ' +
+    'here, only boxes. Pick a class, then drag a rectangle around ' +
+    'that thing. Draw Spike too if he is in the picture (recommended, ' +
+    'not required) — but draw every taught object you can see, or ' +
+    'tick the confirmation below, or the save stays off: an ' +
+    'unlabelled visible object would be taught as background.</div>' +
+    '<div class="drawwrap" id="objdrawwrap">' +
+    '<img id="drawimg" src="' + src + '" alt="Draw on this picture">' +
+    '<div id="objboxlayer"></div></div>' +
+    '<div class="askbtns" id="objclasses">' +
+    TEACH_CLASSES.map(c =>
+      '<button type="button" class="askbtn" data-objclass="' + c + '">' +
+      esc(c === "bearded_dragon" ? "Spike" : c) + '</button>').join("") +
+    '</div>' +
+    '<div class="sub" id="objclasshint">Pick a class first, then drag ' +
+    'a rectangle around that thing.</div>' +
+    '<div id="objboxlist"></div>' +
+    '<label class="sub"><input type="checkbox" id="objconfirm"> ' +
+    'I have drawn every taught object I can see in this picture, ' +
+    'or none of the others are visible.</label>' +
+    '<div class="askbtns">' +
+    '<button type="button" class="askbtn" id="objsave" disabled>' +
+    'Save these boxes</button>' +
+    '<button type="button" class="askbtn no" id="objcancel">' +
+    'Cancel</button></div><div id="askmsg"></div>';
+  const wrap = $("objdrawwrap");
+  document.querySelectorAll("[data-objclass]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const cls = btn.getAttribute("data-objclass");
+      const st = objectDrawState;
+      const unclassed = st.boxes.find(b => !b.class);
+      if (unclassed) unclassed.class = cls;
+      else st.currentClass = cls;
+      const hint = $("objclasshint");
+      if (hint) hint.textContent = "Class: " + cls +
+        " — drag a rectangle around that thing, or pick another class.";
+      paintBoxes();
+    });
+  });
+  $("objconfirm").addEventListener("change", ev => {
+    objectDrawState.confirm = ev.target.checked;
+    refreshObjSave();
+  });
+  let dragStart = null;
+  wrap.addEventListener("pointerdown", ev => {
+    ev.preventDefault();
+    try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
+    if (!objectDrawState.currentClass &&
+        !objectDrawState.boxes.some(b => !b.class)){
+      const hint = $("objclasshint");
+      if (hint) hint.textContent = "Pick a class first, then drag.";
+      return;
+    }
+    dragStart = wrapFrac(wrap, ev);
+  });
+  wrap.addEventListener("pointermove", ev => {
+    if (!dragStart) return;
+    const p = wrapFrac(wrap, ev);
+    const st = objectDrawState;
+    const cls = st.currentClass ||
+      (st.boxes.find(b => !b.class) || {}).class || null;
+    if (!st.preview){
+      st.preview = {class: cls, box: [dragStart[0], dragStart[1], p[0], p[1]]};
+      st.boxes.push(st.preview);
+    } else {
+      st.preview.box = [dragStart[0], dragStart[1], p[0], p[1]];
+      if (cls) st.preview.class = cls;
+    }
+    paintBoxes();
+  });
+  wrap.addEventListener("pointerup", () => {
+    const st = objectDrawState;
+    if (st && st.preview){
+      const nb = normRect(st.preview.box);
+      if ((nb[2] - nb[0]) < 0.01 || (nb[3] - nb[1]) < 0.01){
+        st.boxes.splice(st.boxes.indexOf(st.preview), 1);
+      } else {
+        st.preview.box = nb;
+      }
+      st.preview = null;
+      paintBoxes();
+    }
+    dragStart = null;
+  });
+  $("objsave").addEventListener("click", () => {
+    if (objectDrawState) answerAskObject(objectDrawState.target,
+      objectDrawState.boxes, objectDrawState.freezeId);
+  });
+  $("objcancel").addEventListener("click", () => {
+    objectDrawState = null; askKey = ""; tick();
+  });
+  paintBoxes();
+}
+async function answerAskObject(target, boxes, freezeId){
+  const msg = $("askmsg");
+  if (msg){ msg.className = ""; msg.textContent = "Saving…"; }
+  const params = {token: FORM_TOKEN, verdict: "boxed",
+                  source: target.kind, frame: target.filename,
+                  boxes: JSON.stringify(boxes.map(b => ({class: b.class,
+                    box: normRect(b.box).map(v => +v.toFixed(4))}))),
+                  confirm_all_visible: "1"};
+  const first = boxes[0];
+  if (first) params.box = normRect(first.box).map(v => v.toFixed(4)).join(",");
+  if (freezeId) params.freeze_id = freezeId;
+  try {
+    const r = await fetch("answer", {method: "POST",
+      body: new URLSearchParams(params)});
+    const out = await r.json();
+    if (out.ok){
+      objectDrawState = null; focusedAsk = null; askKey = "";
+      tick();
+    } else if (msg){
+      msg.className = "err";
+      msg.textContent = out.message || "Could not save that answer.";
+    }
+  } catch (e) {
     if (msg){ msg.className = "err";
       msg.textContent = "Could not save that answer — if the " +
         "app just restarted, check the counts before tapping again."; }
@@ -4100,6 +4329,10 @@ function cageListHtml(objs){
       ? '<div class="meta">No picture was showing when it was '
         + 'saved — re-baseline it below.</div>' : "") +
     '<div class="zonecontrols">' +
+    '<button type="button" class="zonemodebtn" data-cage-teach="' +
+    esc(o.id) + '" data-cage-box="' + esc(JSON.stringify(o.box || [])) +
+    '" data-cage-name="' + esc(o.name || "") +
+    '">Teach this object</button>' +
     '<button type="button" class="zonemodebtn" data-cage-rebaseline="' +
     esc(o.id) + '">This is where it is now</button>' +
     '<button type="button" class="zoneremove" data-cage-remove="' +
@@ -4118,6 +4351,17 @@ function cageSuggestionsHtml(suggs){
     : '<div class="sub">No object suggestions yet — tap Check objects.</div>');
 }
 function bindCageListButtons(){
+  document.querySelectorAll("[data-cage-teach]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      let box = null;
+      try { box = JSON.parse(btn.getAttribute("data-cage-box") || "null"); }
+      catch (e) { box = null; }
+      startObjectDraw({kind: "live", filename: "live"},
+        box, btn.getAttribute("data-cage-name") || "");
+      const spot = $("askspot");
+      if (spot) spot.scrollIntoView({block: "nearest"});
+    });
+  });
   document.querySelectorAll("[data-cage-rebaseline]").forEach(btn => {
     btn.addEventListener("click", async () => {
       const msg = $("cageobjectsmsg");
@@ -5483,14 +5727,22 @@ class PanelState:
                 "rebox_queue": len(report["rebox_queue"]),
                 "days": report["days"],
                 "split_days": report["split_days"],
+                "per_class_merged": report.get("per_class_merged", {}),
+                "per_class_by_split": report.get("per_class_by_split", {}),
+                "populated_classes": report.get("populated_classes", []),
                 "out_dir": package_dir,
             }
             learn.save_state(self._learn_state_path, state)
+        _pc = ", ".join(
+            f"{c} {n}" for c, n in
+            sorted(report.get("per_class_merged", {}).items(),
+                   key=lambda kv: learn.CLASS_INDEX.get(kv[0], 99)))
         return True, (
             f"Package ready: {len(report['merged'])} lessons over "
             f"{len(report['days'])} days "
             f"({len(report['rebox_queue'])} waiting to be re-boxed). "
-            "Tap Start retrain to train on Kaggle's GPU (learning must be "
+            + (f"Per class: {_pc}. " if _pc else "")
+            + "Tap Start retrain to train on Kaggle's GPU (learning must be "
             "on first). Nothing has been uploaded or trained yet.")
 
     def learn_approve(self) -> tuple[bool, str]:
@@ -5500,12 +5752,38 @@ class PanelState:
                 and cand.get("run_name")):
             return False, ("No trained candidate yet — start a "
                            "retrain cycle first; nothing installed.")
+        # Promotion safety (v1.12.34): a candidate is only
+        # approvable with a class set, and that set must
+        # match the gate report's populated set when one is
+        # recorded. A stale candidate from an earlier cycle —
+        # or a candidate staged before class sets existed —
+        # is refused, never silently installed, or object
+        # work could be discarded by approving a dragon-only
+        # candidate after an object cycle (and vice versa).
+        cand_classes = cand.get("classes")
+        if (not isinstance(cand_classes, list) or not cand_classes
+                or any(c not in learn.CLASSES for c in cand_classes)):
+            return False, ("This candidate has no class set recorded "
+                           "— re-run the retrain cycle so the gate "
+                           "records which classes it covers; "
+                           "nothing installed.")
+        gate = state.get("gate_report") or {}
+        gate_checks = gate.get("checks") or {}
+        gate_populated = gate_checks.get("populated_classes")
+        if (isinstance(gate_populated, list) and gate_populated
+                and sorted(gate_populated) != sorted(cand_classes)):
+            return False, (
+                "Candidate class set does not match the gate "
+                f"report (candidate {sorted(cand_classes)}, gate "
+                f"{sorted(gate_populated)}) — re-run the cycle; "
+                "nothing installed.")
         if self._on_save is None:
             return False, "Approve cannot save from this page."
         try:
             installed = learn.install_candidate(
                 cand["path"], cand["sha256"],
-                self._model_dir, cand["run_name"])
+                self._model_dir, cand["run_name"],
+                classes=list(cand_classes))
         except (ValueError, OSError) as exc:
             return False, f"Install refused: {exc}"
         ok, message = self._on_save({
@@ -5520,15 +5798,25 @@ class PanelState:
                 "model_path": str(self._settings.get("model_path") or ""),
                 "model_sha256": str(
                     self._settings.get("model_sha256") or ""),
+                "classes": list(
+                    (state.get("promoted_model") or {}).get("classes") or []),
             }
             self._settings["model_path"] = installed["model_path"]
             self._settings["model_sha256"] = installed["model_sha256"]
             state["previous_model"] = prev_model
+            state["promoted_model"] = {
+                "model_path": installed["model_path"],
+                "model_sha256": installed["model_sha256"],
+                "classes": list(cand_classes),
+                "model_version": installed.get(
+                    "model_version") or cand.get("model_version") or "",
+            }
             state["status"] = "promoted"
             state["candidate"] = None
             learn.save_state(self._learn_state_path, state)
-        return True, ("New model promoted. The app is restarting "
-                      "to apply it, like a Settings save.")
+        return True, (
+            f"New model promoted ({', '.join(cand_classes)}). "
+            "The app is restarting to apply it, like a Settings save.")
 
     def learn_reject(self) -> tuple[bool, str]:
         state = learn.load_state(self._learn_state_path)
@@ -5561,9 +5849,12 @@ class PanelState:
             state["previous_model"] = current
             state["status"] = "rolled_back"
             learn.save_state(self._learn_state_path, state)
-        return True, ("Rolled back to the previous model. The app "
-                      "is restarting to apply it, like a Settings "
-                      "save.")
+        _prev_classes = prev.get("classes") or []
+        _named = (f"Rolled back to the previous model "
+                  f"({', '.join(_prev_classes)}). " if _prev_classes
+                  else "Rolled back to the previous model. ")
+        return True, (_named + "The app is restarting to apply it, "
+                      "like a Settings save.")
 
     def learn_start_cycle(self) -> tuple[bool, str]:
         """Trigger a retrain cycle via the worker's starter.
@@ -7382,6 +7673,18 @@ class PanelState:
         line(f"Yes: {ask.get('yes', 0)}")
         line(f"No: {ask.get('no', 0)}")
         line(f"Boxed: {ask.get('boxed', 0)}")
+        _bpc = ask.get("boxed_per_class") or {}
+        if _bpc:
+            line("Boxed per class: " + ", ".join(
+                f"{c} {n}" for c, n in sorted(
+                    _bpc.items(), key=lambda kv: learn.CLASS_INDEX.get(kv[0], 99))))
+        _learn_state = learn.load_state(self._learn_state_path)
+        _cand = _learn_state.get("candidate") or {}
+        if _cand.get("classes"):
+            line("Candidate classes: " + ", ".join(_cand["classes"]))
+        _prom = _learn_state.get("promoted_model") or {}
+        if _prom.get("classes"):
+            line("Promoted model classes: " + ", ".join(_prom["classes"]))
         line("Frames waiting for your answer: "
              f"{ask.get('awaiting', 0)}")
         nxt = ask.get("next")
@@ -7657,6 +7960,7 @@ class PanelState:
             frames = feedback.list_unanswered(self.uncertain_dir)
         except Exception:  # the ask spot is an extra, never a fault
             return {"awaiting": 0, "yes": 0, "no": 0, "boxed": 0,
+                    "boxed_per_class": {}, "object_lessons": 0,
                     "next": None, "frames": []}
         slim = [
             {
@@ -7671,6 +7975,8 @@ class PanelState:
             "yes": counts["yes"],
             "no": counts["no"],
             "boxed": counts.get("boxed", 0),
+            "boxed_per_class": counts.get("boxed_per_class", {}),
+            "object_lessons": counts.get("object_lessons", 0),
             "next": slim[0] if slim else None,
             "frames": slim,
         }
@@ -7693,6 +7999,8 @@ class PanelState:
                 "verdict": entry["verdict"],
                 "stored_name": entry["stored_name"],
                 "box": entry["box"],
+                "boxes": entry.get("boxes", []),
+                "classes": entry.get("classes", []),
                 "source_frame": entry["source_frame"],
             }
             for entry in lessons
@@ -8575,6 +8883,7 @@ def _make_handler(state: PanelState):
                           "message": "verdict must be yes, no or boxed"})
                 return
             box = None
+            boxes = None
             if verdict == feedback.BOXED_VERDICT:
                 try:
                     box = [float(p) for p in
@@ -8583,9 +8892,62 @@ def _make_handler(state: PanelState):
                     if len(box) != 4:
                         raise ValueError("box needs 4 numbers")
                 except ValueError:
-                    self._send_json(
-                        400, {"ok": False, "message": "bad box"})
-                    return
+                    # A multi-box save carries its boxes in
+                    # "boxes"; the single "box" field is then
+                    # optional and a missing one is not a fault.
+                    if not str(form.get("boxes", "") or "").strip():
+                        self._send_json(
+                            400, {"ok": False, "message": "bad box"})
+                        return
+                    box = None
+                # Multi-box object lesson (v1.12.34): boxes is a
+                # JSON list of {"class": name-or-id, "box":
+                # [x1,y1,x2,y2]}. A single-box dragon answer
+                # sends no boxes and keeps the old path.
+                raw_boxes = str(form.get("boxes", "") or "").strip()
+                if raw_boxes:
+                    try:
+                        parsed_boxes = json.loads(raw_boxes)
+                    except (ValueError, TypeError):
+                        self._send_json(
+                            400, {"ok": False,
+                                  "message": "bad boxes"})
+                        return
+                    if not isinstance(parsed_boxes, list) \
+                            or not parsed_boxes:
+                        self._send_json(
+                            400, {"ok": False,
+                                  "message": "bad boxes"})
+                        return
+                    boxes = parsed_boxes
+                    # Incomplete-label guard (mandatory, not a
+                    # hint): an object lesson must either draw
+                    # every taught object the owner can see or
+                    # carry the owner's confirmation that none
+                    # of the others are visible. An unlabelled
+                    # visible object would be trained as
+                    # background, so the save is refused until
+                    # the owner confirms.
+                    _has_object = False
+                    for _b in boxes:
+                        if not isinstance(_b, dict):
+                            continue
+                        _c = _b.get("class")
+                        if isinstance(_c, str) and _c != "bearded_dragon":
+                            _has_object = True
+                        elif isinstance(_c, int) and _c > 0:
+                            _has_object = True
+                    if _has_object and str(
+                            form.get("confirm_all_visible", "")).strip().lower() \
+                            not in ("1", "true", "yes"):
+                        self._send_json(
+                            400, {"ok": False,
+                                  "message": "Draw every taught object you "
+                                  "can see in this picture, or confirm "
+                                  "none of the others are visible, before "
+                                  "saving — an unlabelled visible object "
+                                  "would be taught as background."})
+                        return
             source_kind = str(form.get("source", "uncertain")) \
                 .strip().lower()
             if source_kind not in ("uncertain", "snapshot", "live"):
@@ -8626,9 +8988,14 @@ def _make_handler(state: PanelState):
                         404, {"ok": False, "message": "frame not found"})
                     return
                 if verdict == feedback.BOXED_VERDICT:
-                    feedback.record_boxed(
-                        frame_path, box, state.feedback_root,
-                        remove_source=not keep_source)
+                    if boxes is not None:
+                        feedback.record_multi_boxed(
+                            frame_path, boxes, state.feedback_root,
+                            remove_source=not keep_source)
+                    else:
+                        feedback.record_boxed(
+                            frame_path, box, state.feedback_root,
+                            remove_source=not keep_source)
                 else:
                     feedback.record_verdict(
                         frame_path, verdict, state.feedback_root,
@@ -8658,6 +9025,46 @@ def _make_handler(state: PanelState):
             newest frame. No live frame at all is a 404."""
             data = None
             freeze_id = form.get("freeze_id")
+            # Object lessons must file the frozen frame the
+            # owner drew on, never the frame at tap time: a
+            # cage object may have moved since the ask frame.
+            # (Dragon live answers keep the old tap-time
+            # behaviour for backward compatibility.)
+            _live_boxes = None
+            if verdict == feedback.BOXED_VERDICT:
+                _raw = str(form.get("boxes", "") or "").strip()
+                if _raw:
+                    try:
+                        _live_boxes = json.loads(_raw)
+                    except (ValueError, TypeError):
+                        _live_boxes = None
+                    _live_has_object = False
+                    if isinstance(_live_boxes, list):
+                        for _b in _live_boxes:
+                            if not isinstance(_b, dict):
+                                continue
+                            _c = _b.get("class")
+                            if (isinstance(_c, str)
+                                    and _c != "bearded_dragon") or \
+                                    (isinstance(_c, int) and _c > 0):
+                                _live_has_object = True
+                    if _live_has_object and not freeze_id:
+                        self._send_json(
+                            400, {"ok": False,
+                                  "message": "Object lessons need the "
+                                  "frozen frame you drew on — draw the "
+                                  "boxes again on the live picture."})
+                        return
+                    if _live_has_object and str(
+                            form.get("confirm_all_visible", "")).strip().lower() \
+                            not in ("1", "true", "yes"):
+                        self._send_json(
+                            400, {"ok": False,
+                                  "message": "Draw every taught object you "
+                                  "can see in this picture, or confirm "
+                                  "none of the others are visible, before "
+                                  "saving."})
+                        return
             if verdict == feedback.BOXED_VERDICT and freeze_id:
                 data = state.frozen_live_frame(freeze_id)
                 if data is None:
@@ -8676,8 +9083,13 @@ def _make_handler(state: PanelState):
                 "%Y%m%d-%H%M%S", time.localtime()) + ".jpg"
             try:
                 if verdict == feedback.BOXED_VERDICT:
-                    feedback.record_boxed_bytes(
-                        data, filename, box, state.feedback_root)
+                    if _live_boxes is not None:
+                        feedback.record_multi_boxed_bytes(
+                            data, filename, _live_boxes,
+                            state.feedback_root)
+                    else:
+                        feedback.record_boxed_bytes(
+                            data, filename, box, state.feedback_root)
                 else:
                     feedback.record_verdict_bytes(
                         data, filename, verdict, state.feedback_root)
@@ -8700,6 +9112,8 @@ def _make_handler(state: PanelState):
                 "yes": ask["yes"],
                 "no": ask["no"],
                 "boxed": ask["boxed"],
+                "boxed_per_class": ask.get("boxed_per_class", {}),
+                "object_lessons": ask.get("object_lessons", 0),
                 "ask": ask,
             })
 

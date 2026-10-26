@@ -65,10 +65,15 @@ class DragonOnlyTests(unittest.TestCase):
         self.assertIn('n != "heating_lamp"', src)
 
     def test_model_files_still_two_class_on_disk(self):
-        # Honest, not hidden: the ONNX labelmap must still list
-        # both classes, or the detector load fails on count.
+        # Honest, not hidden: the RUNNING v1/v3 ONNX labelmap
+        # must still list both classes, or the detector load
+        # fails on count. The MERGED registry in learn.py is
+        # different by design since v1.12.34 (dragon + cage
+        # objects, lamp dropped) — it must NOT still list
+        # heating_lamp, or a lamp box would be trained as
+        # rock (merged class 1).
         learn = _src("learn.py")
-        self.assertIn('"heating_lamp"', learn)
+        self.assertNotIn('"heating_lamp"', learn.split("CLASSES =")[1].split("]")[0])
         download = _src("model_download.py")
         self.assertIn("1 heating_lamp", download)
 

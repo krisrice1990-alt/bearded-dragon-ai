@@ -525,12 +525,14 @@ class TestSummary(FeedbackCase):
         other = self.frame("uncertain_20261024-113300_0.33.jpg")
         record_verdict(other, "no", self.root)
         out = summary(self.root, self.uncertain)
-        self.assertEqual(out, {"awaiting": 2, "yes": 1, "no": 1, "boxed": 0})
+        self.assertEqual(out, {"awaiting": 2, "yes": 1, "no": 1, "boxed": 0,
+                            "boxed_per_class": {}, "object_lessons": 0})
 
     def test_missing_dirs_count_as_zero(self):
         out = summary(os.path.join(self._tmp.name, "no-feedback"),
                       os.path.join(self._tmp.name, "no-uncertain"))
-        self.assertEqual(out, {"awaiting": 0, "yes": 0, "no": 0, "boxed": 0})
+        self.assertEqual(out, {"awaiting": 0, "yes": 0, "no": 0, "boxed": 0,
+                            "boxed_per_class": {}, "object_lessons": 0})
 
     def test_counts_boxed_lessons(self):
         from feedback import record_boxed

@@ -1,3 +1,82 @@
+## 1.12.35 — Teach cage objects, same way as Spike
+
+Teach for cage objects mirrors Teach for Spike — picture, draw a
+box, pick a class, file a lesson, same Learn package/train/gate/
+approve/reject/rollback — but with a class picker and multi-box
+filing, because one cage picture usually shows several taught
+things at once.
+
+Frozen class registry, in this order, never changed after the
+first object label: 0 bearded_dragon, 1 rock, 2 stick, 3 basket,
+4 cinder_block, 5 dish. heating_lamp is DROPPED from the merged
+registry (the merged model is dragon + cage objects); the running
+v1/v3 models still output lamp and are still filtered at
+detection time, and are kept as rollback — nothing is deleted.
+
+Owner-initiated only: from a cage-object card ("Teach this
+object", saved box as the starting rectangle) or from any Teach
+picture ("Teach an object on this picture"). The object ask
+title is "Teach a cage object", never "Is this Spike?", and it
+has NO Yes/No buttons — a "No" for one object cannot be
+expressed in a YOLO label file. Object asks never auto-generate
+from uncertainty: nothing detects objects yet.
+
+Multi-box filing: one frozen frame, N label lines, class ids in
+both the label file and the verdict line, per-class counts in
+Teach/Learn reports. Old dragon-only lines read as class 0
+(migration, not re-labelling). One frame = one multi-box lesson
+(no duplicate stem filing as dragon then stick). On Save the
+owner must draw every taught object they can see or confirm
+none of the others are visible — this check is mandatory, not
+a hint, because an unlabelled visible object would be taught
+as background. A dragon box on an object lesson is recommended,
+not required, when Spike is visible.
+
+Existing Learn cycle, not a second one: per-class merge/trigger/
+gate. The gate covers only the named populated-class set;
+unpopulated classes are explicitly skipped and named in the
+report, never treated as zero. Gate comparison is by class
+name, not index (running v1/v3 outputs lamp at index 1, the
+merged registry puts rock at index 1). The cumulative Kaggle
+bootstrap dataset is guarded: a cycle refuses before any
+upload if its data.yaml still lists the old heating_lamp
+registry — it must be migrated (lamp lines stripped, new
+dataset version on a copy) first, never silently re-read as
+rock. Promotion stores the candidate class set with path/SHA/
+run name and approve requires it to match the gate report;
+a stale or class-less candidate is refused. An installed
+merged model gets its own version/filename/SHA pin and its
+own labelmap written beside it, so it never falls back to
+the old 2-class labelmap at load.
+
+Panel-only for objects in this version: no MQTT object
+entities, consistent with cage objects panel-only. Dragon
+detection, AI toggles, the dragon-only filter for the running
+model, the live hero, and the Diagnostics & downloads hub are
+untouched except where the registry/labelmap change requires.
+
+NOT done in this version: no merged model is trained or
+promoted yet — that needs owner-labelled pictures (gateable
+minimum per object: at least 50 boxed, at least 10 days, at
+least 10 in test; recommended for Stick first: 100-150, 15-20
+days, with light/occlusion/moved-placement variation). Do NOT
+read this version as objects being detected: detection still
+comes only from the running model until a merged model is
+trained, gated, approved, and installed.
+
+Tests: new test_teach_objects.py in both builds (16 tests,
+shipped JS extracted from _PAGE_HTML): frozen registry order,
+merged labelmap, multi-box class ids, object-class
+requirement, unknown-class rejection, old dragon-line
+migration as class 0, per-class counts, populated-set gate,
+gate-by-name (lamp never counted as rock), bootstrap guard,
+merged-labelmap install, unknown-class install rejection,
+object ask title, object ask has no Yes/No, class picker +
+cage entry. Two pre-existing tests updated for the new
+honest split (feedback summary gains boxed_per_class /
+object_lessons; dragon-only test now asserts learn.py
+registry drops lamp while model_download still pins lamp
+for the running models).
 ## 1.12.34 — Diagnostics & downloads: ONE section, plus the four missing tools
 
 Owner correction on 1.12.32: the hub was still several cards/sections
@@ -54,7 +133,6 @@ second test model, no Teach actions, no zones drawing, no model
 download in the hub. Old per-report endpoints stay server-side for
 compatibility; only their BUTTONS were removed. Teach locations
 remain pointers to the hub.
-
 ## 1.12.33 — Cage objects: picture no longer flashes in/out
 
 Owner video 2026-10-26 ~03:33 NDT: Zones -> Cage objects, with a saved

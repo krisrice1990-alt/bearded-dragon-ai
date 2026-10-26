@@ -216,6 +216,20 @@ def _normalize_box(box) -> list:
     return [x1, y1, x2, y2]
 
 
+#: Frozen Teach class registry (v1.12.34, merged model). Order is
+#: the contract: reordering after any label exists silently
+#: re-labels every old box. 0 stays bearded_dragon so old
+#: dragon-only labels (one line, class 0) still merge unchanged.
+#: heating_lamp is DROPPED from this registry (owner: lamp stuff
+#: out, this is the bearded dragon's app); the running v1/v3
+#: models still output lamp and are still filtered at detection
+#: time, but no new lesson is ever filed or trained as lamp.
+TEACH_CLASSES = ["bearded_dragon", "rock", "stick", "basket",
+                 "cinder_block", "dish"]
+TEACH_OBJECT_CLASSES = TEACH_CLASSES[1:]
+TEACH_CLASS_INDEX = {name: i for i, name in enumerate(TEACH_CLASSES)}
+
+
 def yolo_label_line(box, class_index: int = 0) -> str:
     """One YOLO label line for a drawn box: class index, then
     x_center y_center width height as frame fractions, computed
@@ -512,6 +526,144 @@ def record_boxed_bytes(data, filename: str, box,
         box=normalized)
 
 
+def _normalise_object_boxes(boxes):
+    """Validate a multi-box lesson: a list of (class_id, box)
+    tuples or {class_id|class, box} dicts. Returns a list of
+    (class_id, normalised_box) in the order given. At least one
+    box and at least one cage-object class (id > 0) are required;
+    a dragon-only multi-box is just the old single-box path and
+    must not be filed as an object lesson."""
+    if not isinstance(boxes, (list, tuple)) or not boxes:
+        raise ValueError("object lesson needs at least one box")
+    out = []
+    for item in boxes:
+        if isinstance(item, dict):
+            cid = item.get("class_id")
+            if cid is None and item.get("class") is not None:
+                name = str(item["class"]).strip()
+                if name not in TEACH_CLASS_INDEX:
+                    raise ValueError(f"unknown object class: {name!r}")
+                cid = TEACH_CLASS_INDEX[name]
+            box = item.get("box")
+        else:
+            cid, box = item
+        try:
+            cid = int(cid)
+        except (TypeError, ValueError):
+            raise ValueError("object box needs a class id")
+        if not 0 <= cid < len(TEACH_CLASSES):
+            raise ValueError(f"class id out of range: {cid}")
+        out.append((cid, _normalize_box(box)))
+    if not any(cid > 0 for cid, _b in out):
+        raise ValueError(
+            "object lesson must include at least one cage object")
+    return out
+
+
+def _multi_box_record_fields(boxes_norm):
+    return {
+        "boxes": [{"class_id": cid, "class": TEACH_CLASSES[cid],
+                   "box": box} for cid, box in boxes_norm],
+        "classes": [TEACH_CLASSES[cid] for cid, _b in boxes_norm],
+        "object_lesson": True,
+    }
+
+
+def record_multi_boxed(frame_path: str, boxes,
+                       feedback_root: str = DEFAULT_FEEDBACK_ROOT,
+                       *, remove_source: bool = True) -> str:
+    """File one multi-box lesson (v1.12.34, Teach objects).
+
+    One frozen frame, N label lines, one verdict line. The
+    label file holds one YOLO line per box, each with its own
+    class id from TEACH_CLASSES; the verdict line records the
+    same class ids, so per-class counts never need to re-open
+    the label file. Copy/label/index failure rules are
+    record_boxed's: a failure files nothing and keeps the
+    original."""
+    boxes_norm = _normalise_object_boxes(boxes)
+    label_text = "".join(
+        yolo_label_line(box, cid) + "\n" for cid, box in boxes_norm)
+    source = str(frame_path)
+    if not os.path.isfile(source):
+        raise FileNotFoundError(f"frame not found: {source}")
+    feedback_root = str(feedback_root)
+    dest_dir = os.path.join(feedback_root, BOXED_VERDICT)
+    os.makedirs(dest_dir, exist_ok=True)
+    stored_as = _collision_safe_lesson_path(
+        dest_dir, os.path.basename(source))
+    label_path = _label_path_for(stored_as)
+    written = [stored_as, label_path]
+    try:
+        shutil.copyfile(source, stored_as)
+        with open(label_path, "w", encoding="utf-8") as fh:
+            fh.write(label_text)
+    except OSError:
+        for path in written:
+            _remove_quietly(path)
+        raise
+    record = {
+        "ts": datetime.now().astimezone().isoformat(),
+        "source_frame": source,
+        "verdict": BOXED_VERDICT,
+        "stored_as": stored_as,
+        "box": boxes_norm[0][1],
+        "label_file": label_path,
+    }
+    record.update(_multi_box_record_fields(boxes_norm))
+    try:
+        _append_index(feedback_root, record)
+    except OSError:
+        for path in written:
+            _remove_quietly(path)
+        raise
+    if remove_source:
+        try:
+            os.remove(source)
+        except OSError:
+            log.warning(
+                "boxed lesson filed as %s but original %s could not "
+                "be removed", stored_as, source)
+    return stored_as
+
+
+def record_multi_boxed_bytes(data, filename: str, boxes,
+                             feedback_root: str = DEFAULT_FEEDBACK_ROOT) -> str:
+    """record_multi_boxed for a picture held as bytes (a frozen
+    live frame). The verdict line records the class ids, and the
+    first box is kept as ``box`` for backward-compatible
+    readers; the full list is in ``boxes``."""
+    boxes_norm = _normalise_object_boxes(boxes)
+    label_text = "".join(
+        yolo_label_line(box, cid) + "\n" for cid, box in boxes_norm)
+    stored_as = _record_bytes(
+        data, filename, BOXED_VERDICT, feedback_root,
+        label_text=label_text, box=boxes_norm[0][1])
+    # _record_bytes wrote the index line without the class ids;
+    # append the class fields by rewriting that line in place.
+    # The index is append-only in normal use, so this rewrite is
+    # confined to the line this call just wrote, identified by
+    # its stored_as.
+    index_path = os.path.join(str(feedback_root), _INDEX_NAME)
+    try:
+        with open(index_path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        for i in range(len(lines) - 1, -1, -1):
+            try:
+                rec = json.loads(lines[i])
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("stored_as") == stored_as:
+                rec.update(_multi_box_record_fields(boxes_norm))
+                lines[i] = json.dumps(rec)
+                break
+        with open(index_path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + ("\n" if lines else ""))
+    except OSError:
+        pass
+    return stored_as
+
+
 #: Lessons list cap (v1.9.0): the panel shows the newest this
 #: many lessons and says how many there are in total.
 LESSONS_CAP = 20
@@ -580,12 +732,32 @@ def list_lessons(feedback_root: str = DEFAULT_FEEDBACK_ROOT,
         if not os.path.isfile(filed_path):
             continue
         box = record.get("box") if verdict == BOXED_VERDICT else None
+        if verdict == BOXED_VERDICT:
+            if isinstance(record.get("boxes"), list) and record["boxes"]:
+                boxes_out = record["boxes"]
+                classes_out = [str(b.get("class")) for b in boxes_out
+                               if isinstance(b, dict) and b.get("class")]
+            elif isinstance(record.get("classes"), list) and record["classes"]:
+                classes_out = [str(c) for c in record["classes"]]
+                boxes_out = ([{"class_id": 0, "class": "bearded_dragon",
+                               "box": box}] if box else [])
+            else:
+                # Old dragon-only verdict line: no class field.
+                # Migration, not re-labelling: class 0.
+                classes_out = ["bearded_dragon"]
+                boxes_out = ([{"class_id": 0, "class": "bearded_dragon",
+                               "box": box}] if box else [])
+        else:
+            boxes_out = []
+            classes_out = []
         lessons.append({
             "ts": record.get("ts"),
             "verdict": verdict,
             "stored_name": stored_name,
             "stored_as": stored_as,
             "box": box,
+            "boxes": boxes_out,
+            "classes": classes_out,
             "source_frame": record.get("source_frame"),
         })
     total = len(lessons)
@@ -615,9 +787,39 @@ def summary(feedback_root: str = DEFAULT_FEEDBACK_ROOT,
     reports all zeros, never an error.
     """
     feedback_root = str(feedback_root)
+    boxed_per_class: dict[str, int] = {}
+    object_lessons = 0
+    boxed_dir = os.path.join(feedback_root, BOXED_VERDICT)
+    try:
+        label_files = glob.glob(os.path.join(boxed_dir, "*.txt"))
+    except OSError:
+        label_files = []
+    for label_path in label_files:
+        try:
+            with open(label_path, encoding="utf-8") as fh:
+                lines = [ln.strip() for ln in fh if ln.strip()]
+        except OSError:
+            continue
+        has_object = False
+        for line in lines:
+            parts = line.split()
+            try:
+                cid = int(parts[0])
+            except (ValueError, IndexError):
+                continue
+            if not 0 <= cid < len(TEACH_CLASSES):
+                continue
+            name = TEACH_CLASSES[cid]
+            boxed_per_class[name] = boxed_per_class.get(name, 0) + 1
+            if cid > 0:
+                has_object = True
+        if has_object:
+            object_lessons += 1
     return {
         "awaiting": len(list_unanswered(uncertain_dir)),
         "yes": _count_jpgs(os.path.join(feedback_root, "yes")),
         "no": _count_jpgs(os.path.join(feedback_root, "no")),
         "boxed": _count_jpgs(os.path.join(feedback_root, BOXED_VERDICT)),
+        "boxed_per_class": boxed_per_class,
+        "object_lessons": object_lessons,
     }
