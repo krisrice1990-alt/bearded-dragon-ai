@@ -31,7 +31,16 @@ Loop (every ``scan_interval`` seconds):
   6. Camera health: consecutive fetch failures are counted — at 3 in
      a row a camera-offline bout opens (and, if configured, the
      ``camera_offline`` notification fires once); the first success
-     after a bout sends ``camera_recovered``. A frame that stays
+     after a bout sends ``camera_recovered``. HTTP-JPEG only
+     (v1.12.23): a transient go2rtc failure (one or two failed
+     polls after a good frame) does NOT flip the source to
+     "no frame" and does NOT flip the panel/diagnostics status
+     to unavailable — the source stays http_jpeg, the last good
+     frame stays the displayed frame, and presence stays as last
+     published, until 3 consecutive failures (the same
+     offline_threshold as the bout, ~6s at the default 2s
+     http_jpeg_scan_interval). RTSP / Home Assistant behaviour
+     is unchanged: their first failure still flips as before. A frame that stays
      byte-identical for ``frozen_frame_seconds`` marks the camera
      stale: the tracker is then fed as if the camera were down
      (time counts unknown) and ``camera_stale`` can notify once per
@@ -480,6 +489,10 @@ class Worker:
             return connecting
         if self._had_frame and self._consec_failures == 0:
             return "Connected — receiving frames"
+        if self._http_jpeg_transient_failure():
+            # Transient go2rtc gap (1-2 failed polls after a good
+            # frame): not yet declared unavailable — see run_once.
+            return "Connected — receiving frames"
         return unavailable
 
     def _panel_state(self) -> dict:
@@ -565,6 +578,29 @@ class Worker:
             "codec_gate_cpu": (bool(getattr(source, "codec_gate_cpu", False))
                         if source is not None else False),
         }
+
+    def _http_jpeg_transient_failure(self) -> bool:
+        """True for a transient HTTP-JPEG gap (v1.12.23).
+
+        http_jpeg mode only, after at least one good frame, and
+        fewer than offline_threshold (3) consecutive failures.
+        During such a gap the source is NOT flipped to
+        "no frame", the panel/diagnostics status stays
+        "Connected — receiving frames", and _last_fetch_ok stays
+        True, so diagnostics do not flip to "offline" either.
+        Presence is already untouched by a failed cycle (a
+        failed fetch publishes nothing — see run_once), so a
+        transient gap can never publish a false absence. Once
+        _consec_failures reaches offline_threshold the gap is
+        declared: source flips to "no frame", status to
+        unavailable, _last_fetch_ok to False, exactly as before.
+        Before the first good frame (_had_frame False) there is
+        no last frame to keep, so a failure is never transient.
+        RTSP / Home Assistant modes never return True here.
+        """
+        return (self.source_mode == "http_jpeg"
+                and self._had_frame
+                and 0 < self._consec_failures < self.offline_threshold)
 
     def _note_source_change(self, status: str,
                             reason: str | None = None) -> None:
@@ -1085,11 +1121,28 @@ class Worker:
                 log.debug("camera fetch failed: %s", _msg)
             summary["camera_ok"] = False
             self._last_camera_error = _msg
-            self._last_fetch_ok = False
             self._consec_failures += 1
-            # History tracks the frame source: no frame came
-            # from anywhere this cycle.
-            self._note_source_change("no frame", reason=_msg)
+            # HTTP-JPEG transient tolerance (v1.12.23): 1-2
+            # failed polls after a good frame (e.g. a single
+            # go2rtc HTTP 500) do NOT flip the source to
+            # "no frame" and do NOT flip _last_fetch_ok /
+            # panel camera_ok to False — the last good frame
+            # stays displayed and presence stays as last
+            # published. Only at offline_threshold (3)
+            # consecutive failures is the gap declared.
+            # Other sources keep the old behaviour: first
+            # failure flips immediately.
+            _transient = self._http_jpeg_transient_failure()
+            if _transient:
+                log.debug(
+                    "HTTP-JPEG transient failure %d/3 — source "
+                    "stays http_jpeg, not flipped to no frame: %s",
+                    self._consec_failures, _msg)
+            else:
+                self._last_fetch_ok = False
+                # History tracks the frame source: no frame came
+                # from anywhere this cycle.
+                self._note_source_change("no frame", reason=_msg)
             self._note_failure_today()
             if self._consec_failures >= self.offline_threshold and \
                     not self._offline_bout_open:
@@ -1133,7 +1186,7 @@ class Worker:
             self._publish_diagnostics(heartbeat_due)
             if self.panel is not None:
                 self.panel.update(
-                    camera_ok=False,
+                    camera_ok=(True if _transient else False),
                     failures_today=self._failures_today,
                     camera_error=self._last_camera_error,
                     candidate=None,
