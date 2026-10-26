@@ -4944,8 +4944,7 @@ async function cageRebaselineAll(){
       () => new URLSearchParams({token: FORM_TOKEN}));
     const out = res.out;
     if (msg){ msg.className = out.ok ? "ok" : "err";
-      msg.textContent = (out.message || (out.ok ? "Done." : "Failed.")) +
-        (out.ok ? " Boxes did not move — drag a box first if it is now in the wrong place, then re-baseline that object alone." : ""); }
+      msg.textContent = (out.message || (out.ok ? "Done." : "Failed.")); }
     if (out.ok){ cageKey = ""; tick(); }
   } catch (e) {
     if (msg){ msg.className = "err";
@@ -6609,7 +6608,7 @@ class PanelState:
             # dragged, or the AI auto-found a new box above)
             # may be called a new place. A box that stayed
             # put is re-remembered AT ITS SAME PLACE, and it
-            # will still alert if it really moves later.
+            # the AI has learned this place, and will still show it as moved if it really moves later.
             old_box = None
             _cur = [o for o in self._cage_objects
                     if str(o.get("id", "")) == str(obj_id)]
@@ -6639,13 +6638,12 @@ class PanelState:
             if box is not None and old_box is not None \
                     and [float(v) for v in box] != [float(v) for v in old_box]:
                 return True, (f"“{obj['name']}” moved to the box you "
-                    "drew and re-baselined there — it will stop "
-                    "alerting on the new place.")
+                    "drew — learned where it is now.")
             return True, (f"“{obj['name']}” re-remembered at its same "
                 "place — box did not move"
                 + ("; light changed since it was baselined, so the "
                    "baseline was retaken for this light" if _mode_changed else "")
-                + ". It will still alert if it really moves later.")
+                + ". The AI has learned this place, and will still show it as moved if it really moves later.")
 
     def cage_rebaseline_all(self) -> tuple[bool, str]:
         """Re-baseline EVERY cage object from the latest frame.
@@ -6675,6 +6673,7 @@ class PanelState:
                            if d.get("box")]
             objects = list(self._cage_objects)
             done, moved, uncertain, light_changed, same_place, skipped = [], [], [], [], [], []
+            could_not_tell = []
             for obj in list(objects):
                 obj_id = str(obj.get("id", ""))
                 new_box, reason = self._object_move_auto_find_locked(
@@ -6695,38 +6694,43 @@ class PanelState:
                         "old_object": old_obj}
                     moved.append(obj.get("name", ""))
                     continue
-                # False-move guard: a mean-colour flip is not
-                # proof of a move. If the template search says
-                # the object is still at its SAME box, it did
-                # NOT move — re-baseline it there (light/frame
-                # change) and say so, never "new place".
-                # If light changed, the AI cannot tell at all:
-                # preserve the true baseline, do not
-                # re-remember it as moved.
-                if obj.get("status") in ("moved", "not_seen"):
-                    if reason == "same box":
-                        try:
-                            objects, _o = cage_objects.rebaseline(
-                                objects, obj_id, frame, None)
-                            self._cage_pending.pop(obj_id, None)
+                # False-move guard AND missed-move guard
+                # (2026-10-26 19:05: the AI said "boxes did not
+                # move" for an object that HAD moved). The
+                # template search is the real check here, not
+                # the mean-colour status: an object that stayed
+                # "in place" by mean colour may still have
+                # moved (old spot now looks similar), so an
+                # in-place object is NOT re-baselined on an
+                # uncertain search — that would learn the
+                # WRONG place as its baseline. Only a
+                # template-confirmed same box may be
+                # re-remembered as unmoved. Every other
+                # failure (no template, light changed,
+                # not confident, occluded, search skipped
+                # by a camera proposal) preserves the true
+                # baseline and says plainly that the AI
+                # could not tell — never "boxes did not
+                # move", never a drag-first instruction.
+                if reason == "same box":
+                    try:
+                        objects, _o = cage_objects.rebaseline(
+                            objects, obj_id, frame, None)
+                        self._cage_pending.pop(obj_id, None)
+                        if obj.get("status") in ("moved", "not_seen"):
                             same_place.append(obj.get("name", ""))
-                        except (KeyError, ValueError):
-                            skipped.append(obj.get("name", ""))
-                        continue
-                    if reason == "light changed":
-                        light_changed.append(obj.get("name", ""))
-                        continue
-                    if reason != "camera proposal on show":
-                        uncertain.append(obj.get("name", ""))
-                        continue
-                try:
-                    objects, _o = cage_objects.rebaseline(
-                        objects, obj_id, frame, None)
-                    self._cage_pending.pop(obj_id, None)
-                    done.append(obj.get("name", ""))
-                except (KeyError, ValueError):
-                    skipped.append(obj.get("name", ""))
-            if not done and not moved and not same_place and not light_changed and not uncertain:
+                        else:
+                            done.append(obj.get("name", ""))
+                    except (KeyError, ValueError):
+                        skipped.append(obj.get("name", ""))
+                    continue
+                if reason == "light changed":
+                    light_changed.append(obj.get("name", ""))
+                    continue
+                could_not_tell.append(
+                    (obj.get("name", ""), reason))
+                continue
+            if not done and not moved and not same_place and not light_changed and not uncertain and not could_not_tell:
                 return False, ("No object could be re-baselined from "
                                "this picture — try again on the next frame.")
             self._cage_objects = objects
@@ -6742,15 +6746,23 @@ class PanelState:
                          "Tap Undo AI move if a new box is wrong.")
         if done:
             parts.append(f"Re-remembered {len(done)} object(s) from the "
-                         "latest frame — boxes did not move.")
+                         "latest frame — the AI found each one at its "
+                         "same box, so boxes did not move.")
         if same_place:
             parts.append(f"Still in the same place (not moved) — "
                          f"baseline retaken: {', '.join(same_place)}. "
-                         "They will still alert if they really move later.")
+                         "The AI has learned these places, and will still show them as moved if they really move later.")
         if light_changed:
             parts.append(f"Light changed for: {', '.join(light_changed)} "
                          "— cannot tell if they moved, baseline "
                          "preserved, not re-remembered as moved.")
+        if could_not_tell:
+            parts.append("Could not tell for: "
+                         + ", ".join(f"{n} ({r})" for n, r in could_not_tell)
+                         + " — baseline preserved, not re-remembered "
+                         "as unmoved. The AI did not find these "
+                         "confidently, so it did not claim they "
+                         "stayed put.")
         if uncertain:
             parts.append(f"Could not find confidently, left at old "
                          f"box (not re-baselined there): "
@@ -10530,8 +10542,8 @@ def _make_handler(state: PanelState):
                                 {"ok": ok, "message": message})
             elif path == "/api/cage-objects/rebaseline":
                 # Cage objects: "this is where it is now" — take
-                # a fresh baseline for one object, stop alerting
-                # on its new place. Token-guarded.
+                # a fresh baseline for one object, learning
+                # its new place. Token-guarded.
                 form = self._read_form()
                 if form is None or not self._token_ok(form):
                     return

@@ -1,3 +1,13 @@
+## 1.12.45 — Zones: no alerts for cage objects, AI learns where stuff is
+
+Zones/Cage scope only, owner directive 2026-10-26 ~19:04 NDT: "We don't want alerts. Don't need alerts. I just want the AI to learn where stuff is so it can identify the stuff and then identify Spike so it learns."
+
+1. Alert wording removed from cage-object / Zones messages, both builds: the old moved message ("moved to the box you drew and re-baselined there — it will stop alerting on the new place") is now "moved to the box you drew — learned where it is now"; same-place and re-baseline-all messages now say the AI has learned the place and will still show the object as moved if it really moves later, never "will still alert". Docstrings/comments updated the same way.
+2. No alert behaviour to switch off: cage objects never had an MQTT/HA alert entity and never sent a notification on moved/re-baseline — statuses (In place / Moved / Not seen) are learning state only, unchanged. No alert suppression toggle and no alert setting was built, per the directive — the language is simply gone, learning stays.
+3. Out of scope, untouched: diagnostics alert-dedup for activity/Spike presence (main scope, not cage objects), detection, Learn/Kaggle, live hero, MQTT, Teach, hub, audio, CPU logger.
+
+Pushed separately as v1.12.45 on owner directive 2026-10-26 ~19:15 NDT ("Push whatever's ready then"), overriding the Step A / Step B hold: only the ready work in this tree is pushed. CPU panel tile and Spike check-now (Step A, main scope) are NOT in this push and are not claimed here.
+
 ## 1.12.44 — Zones: Update picture actually changes + persists + AI reference, object-move auto on Re-baseline, no false new place
 
 Zones scope only, built sequentially on one tree on v1.12.43 (CPU logger, main) and pushed on owner directive 2026-10-26 ~18:23 NDT ("After it's green together push it. Don't ask me").

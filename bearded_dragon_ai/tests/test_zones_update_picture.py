@@ -147,21 +147,26 @@ class RebaselineAllTests(unittest.TestCase):
         zones_before = self.state.status()["zones"]
         before = self.state.status()["cage_objects"]
         # Camera moved / new view: a different frame entirely.
+        # 2026-10-26 19:05 missed-move rule: the new frame is
+        # solid green with no patch in it at all, so the AI
+        # cannot confirm either object — it must NOT
+        # re-baseline the old boxes from it and claim
+        # "boxes did not move". Baselines are preserved.
         self.state.update(frame=_jpeg(_frame(None, (20, 180, 90))),
                           frame_at="2026-10-26T04:37:00-02:30",
                           stale=False)
         ok, message = self.state.cage_rebaseline_all()
         self.assertTrue(ok, message)
-        self.assertIn("2 object", message)
-        self.assertIn("boxes did not move", message)
+        self.assertIn("Could not tell", message)
+        self.assertNotIn("Re-remembered", message)
         after = self.state.status()["cage_objects"]
         self.assertEqual(len(after), 2)
-        # Same ids, names, boxes — only baselines retaken.
+        # Same ids, names, boxes — and the SAME baselines:
+        # nothing was re-learned from the object-free frame.
         for b, a in zip(before, after):
             self.assertEqual(a["id"], b["id"])
             self.assertEqual(a["name"], b["name"])
             self.assertEqual(a["box"], b["box"])
-            self.assertEqual(a["status"], "in_place")
             self.assertTrue(a["has_baseline"])
         self.assertEqual(self.state.status()["zones"], zones_before)
 
@@ -209,7 +214,11 @@ class RebaselineAllTests(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=5) as resp:
             payload = json.loads(resp.read())
         self.assertTrue(payload["ok"], payload)
-        self.assertIn("boxes did not move", payload["message"])
+        # Flat red test patches cannot be template-confirmed
+        # (uniform patch, NCC 0), so the honest outcome is
+        # "could not tell", baseline preserved — not a
+        # "boxes did not move" claim.
+        self.assertIn("Could not tell", payload["message"])
 
 
 class PanelJsTests(unittest.TestCase):

@@ -126,7 +126,7 @@ class CageLogicTests(unittest.TestCase):
             self.assertEqual(
                 cage_objects.load(os.path.join(tmp, "missing.json")), [])
 
-    def test_rebaseline_stops_alerting_on_new_place(self):
+    def test_rebaseline_learns_new_place(self):
         objs, _obj = cage_objects.add_object(
             [], "Water bowl", BOX, _frame(BOX))
         pending = {}

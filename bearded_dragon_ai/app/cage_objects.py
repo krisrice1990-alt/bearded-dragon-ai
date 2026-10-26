@@ -344,8 +344,8 @@ def rebaseline(objects: list, obj_id: str, frame,
     deliberate move. When ``box`` is given (the owner dragged a
     new rectangle around where the object is now), the object's
     box moves to it and the baseline is taken from the new box —
-    that is the normal deliberate-move flow, and the new place
-    stops alerting. When ``box`` is None the baseline is retaken
+    that is the normal deliberate-move flow, and the AI learns
+    the new place as where the object is now. When ``box`` is None the baseline is retaken
     from the existing box (useful after a light change, not
     after a move: the old box would then baseline whatever is
     there now). Raises KeyError (unknown id) or ValueError
