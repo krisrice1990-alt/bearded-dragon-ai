@@ -253,7 +253,8 @@ class CagePanelTests(unittest.TestCase):
             src = fh.read()
         self.assertIn('id="cageobjects"', src)
         self.assertIn("renderCageObjects(s)", src)
-        self.assertIn("/api/cage-objects/save", src)
+        self.assertIn('"api/cage-objects/save"', src)
+        self.assertNotIn('fetch("/api/cage-objects/save"', src)
         self.assertIn("does not recognise", src)
         # Zones drawer and zones storage untouched by this feature.
         self.assertIn('id="zones"', src)

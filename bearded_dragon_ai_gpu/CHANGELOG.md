@@ -1,3 +1,52 @@
+## 1.12.31 — Zones: cage save actually recovers (Ingress absolute-path fix)
+
+Owner screenshot 2026-10-26 02:43 NDT: Zones -> Cage objects, drew "Rock",
+tapped Save object, panel showed only "Save failed — check the panel and
+try again." That message was only the catch(e) path in saveCageObject:
+fetch threw or r.json() threw, hiding the real reason and hiding a save
+that had succeeded server-side.
+
+Root cause: cage/object-suggest POSTs were the ONLY absolute "/api/..."
+fetches in the panel. Every other panel fetch is relative ("api/status",
+"settings", "answer"). Under HA Ingress the panel lives at
+/api/hassio_ingress/<token>/, so an absolute "/api/..." resolves to HA
+core, not the add-on — the reply is not the add-on's JSON, r.json()
+throws, and the generic catch fires. A stale token alone cannot be the
+generic catch (server answers 403 with JSON "invalid form token"), and
+a missing frame cannot be it either (server answers 400 JSON
+"No picture yet").
+
+Fix, both builds:
+- All four cage/object-suggest POSTs are now relative paths
+  (api/cage-objects/save, /rebaseline, /remove, api/object-suggest/check).
+- New cagePost() helper: JSON-safe parsing, real HTTP status on a
+  non-JSON reply, one token-stale retry after refreshing FORM_TOKEN
+  from api/status.
+- New recoverCageSave() — the better way, same pattern settings and
+  Zones saves already use in recoverSave(): on a lost reply, poll
+  api/status (up to 24 s only while the panel itself is unreachable),
+  refresh the token, check whether the object landed in
+  status.cage_objects, report "Saved — ... is in the list now" if it
+  did, retry once with the fresh token if the panel answers and it
+  did not, then report the real reason fast (network vs non-JSON
+  HTTP status vs server message). A saved-but-lost object is no
+  longer hidden, and the rectangle is kept on failure so the owner
+  does not have to re-draw it.
+- Same JSON-safe handling for rebaseline/remove/object-suggest, and
+  a Zones-pending name-clash hint (a Zones mark named Rock pending at
+  the same time as a cage object named Rock is separate — save zones
+  or Cancel it there, so you do not end up with two Rocks).
+- The top black box in the screenshot is not app code: Zones and Cage
+  drawers are separate panelboxes stacked vertically and do not
+  overlap in the DOM.
+
+Unchanged: cage baseline logic, dragon detection, AI toggles,
+dragon-only, MQTT, object suggester behaviour.
+
+Tests: new test_cage_save_fix.py in both builds (5 tests), plus full
+suites on the exact push tree.
+
+
 ## 1.12.30 — Zones: on-demand object suggester (YOLOX-Nano, bowl only)
 
 Separate Object AI update, as the owner directed (not in 1.12.29).

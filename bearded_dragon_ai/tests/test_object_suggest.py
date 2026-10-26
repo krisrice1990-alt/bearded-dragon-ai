@@ -239,7 +239,8 @@ class PanelSuggestTests(unittest.TestCase):
                 encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn('id="objectcheck"', src)
-        self.assertIn("/api/object-suggest/check", src)
+        self.assertIn('"api/object-suggest/check"', src)
+        self.assertNotIn('fetch("/api/object-suggest/check"', src)
         self.assertIn("Suggestion only", src)
         self.assertIn("object_suggestions", src)
         # update() must not call the suggester: the only call site

@@ -4048,7 +4048,15 @@ function renderCageObjects(s){
     esc(o.id) + '">Remove</button></div></div>').join("")
     : '<div class="sub">No cage objects yet — drag a rectangle '
     + 'around something in the cage below, name it, and save it.</div>';
+  const zonesPendingName = (typeof zonesPending !== "undefined" && zonesPending)
+    ? zonesPending.name : "";
   host.innerHTML =
+    (zonesPendingName
+      ? '<div class="hint">Note: you also have a Zones mark pending named "'
+        + esc(zonesPendingName) + '" above — that is separate from cage '
+        + 'objects. Save zones or Cancel it there, so you do not end up '
+        + 'with two "' + esc(zonesPendingName) + '"s.</div>'
+      : "") +
     '<div class="hint">Cage objects remember where things are, so '
     + 'the app can tell you when one moved. This only works because '
     + 'the camera stays in one fixed place. The AI does not recognise '
@@ -4091,9 +4099,11 @@ function renderCageObjects(s){
     const msg = $("objectsuggestmsg");
     if (msg){ msg.className = ""; msg.textContent = "Checking…"; }
     try {
-      const r = await fetch("/api/object-suggest/check", {method: "POST",
+      const r = await fetch("api/object-suggest/check", {method: "POST",
         body: new URLSearchParams({token: FORM_TOKEN})});
-      const out = await r.json();
+      const out = await r.text().then(x => { try { return JSON.parse(x); }
+        catch (e) { return {ok: false,
+          message: "Check failed: server did not return JSON (HTTP " + r.status + ")."}; } });
       if (msg){ msg.className = out.ok ? "ok" : "err";
         msg.textContent = out.message || ""; }
       if (out.ok){ cageKey = ""; tick(); }
@@ -4122,11 +4132,13 @@ function renderCageObjects(s){
             + "first, then tap this button again."; }
         return;
       }
-      const r = await fetch("/api/cage-objects/rebaseline", {method: "POST",
+      const r = await fetch("api/cage-objects/rebaseline", {method: "POST",
         body: new URLSearchParams({token: FORM_TOKEN,
           id: btn.getAttribute("data-cage-rebaseline"),
           box: JSON.stringify(cageDraft)})});
-      const out = await r.json();
+      const out = await r.text().then(x => { try { return JSON.parse(x); }
+        catch (e) { return {ok: false,
+          message: "Server did not return JSON (HTTP " + r.status + ")."}; } });
       if (msg){ msg.className = out.ok ? "ok" : "err";
         msg.textContent = out.message || ""; }
       if (out.ok){ cageDraft = null; const b = $("cagebox");
@@ -4136,10 +4148,12 @@ function renderCageObjects(s){
   document.querySelectorAll("[data-cage-remove]").forEach(btn => {
     btn.addEventListener("click", async () => {
       const msg = $("cageobjectsmsg");
-      const r = await fetch("/api/cage-objects/remove", {method: "POST",
+      const r = await fetch("api/cage-objects/remove", {method: "POST",
         body: new URLSearchParams({token: FORM_TOKEN,
           id: btn.getAttribute("data-cage-remove")})});
-      const out = await r.json();
+      const out = await r.text().then(x => { try { return JSON.parse(x); }
+        catch (e) { return {ok: false,
+          message: "Server did not return JSON (HTTP " + r.status + ")."}; } });
       if (msg){ msg.className = out.ok ? "ok" : "err";
         msg.textContent = out.message || ""; }
       if (out.ok){ cageKey = ""; tick(); }
@@ -4185,6 +4199,130 @@ function renderCageObjects(s){
     });
   }
 }
+// Cage POST helper (v1.12.31 fix): relative paths only (see Ingress note
+// above), JSON-safe parsing, and one token-stale retry. A non-JSON reply
+// or a dropped connection used to land in a generic catch that hid the
+// real reason and hid a save that had actually succeeded server-side.
+async function cagePost(path, makeParams){
+  let r;
+  try {
+    r = await fetch(path, {method: "POST", body: makeParams()});
+  } catch (e) {
+    const err = new Error("network"); err.kind = "network"; throw err;
+  }
+  const text = await r.text();
+  let out;
+  try { out = JSON.parse(text); }
+  catch (e) {
+    const err = new Error("nonjson"); err.kind = "nonjson";
+    err.status = r.status; throw err;
+  }
+  const tokenBad = r.status === 403
+    || (out && out.message && String(out.message).indexOf("invalid form token") >= 0);
+  if (tokenBad) {
+    // Token stale after a restart/update: refresh it from status once,
+    // then retry once with the new token (same pattern as recoverSave).
+    try {
+      const sr = await fetch("api/status", {cache: "no-store"});
+      if (sr.ok){ const s = await sr.json();
+        if (s.form_token) FORM_TOKEN = s.form_token; }
+    } catch (e) { /* fall through to the token error below */ }
+    try {
+      r = await fetch(path, {method: "POST", body: makeParams()});
+      const text2 = await r.text();
+      out = JSON.parse(text2);
+      return {status: r.status, out: out};
+    } catch (e) {
+      return {status: r.status, out: out};
+    }
+  }
+  return {status: r.status, out: out};
+}
+async function refreshCageList(){
+  // tick() swallows errors, so a saved object could stay hidden.
+  // This returns the status (or null) so the caller can check it.
+  try {
+    const r = await fetch("api/status", {cache: "no-store"});
+    if (!r.ok) return null;
+    const s = await r.json(); render(s); return s;
+  } catch (e) { return null; }
+}
+// Better way (v1.12.31 refinement): same recover pattern settings and Zones
+// saves already use in recoverSave() — poll api/status, refresh the
+// token, and check whether the object landed, instead of stopping at
+// the first lost reply. Polling runs up to 24 s only while the panel
+// itself is unreachable (restart / Ingress down, like recoverSave);
+// once the panel answers and the object is not there, retry once
+// with the refreshed token and then report the real reason fast.
+async function recoverCageSave(name, msg, origErr){
+  if (msg){ msg.className = "";
+    msg.textContent = "Save reply was lost — checking if it landed…"; }
+  let retried = false;
+  for (let i = 0; i < 24; i++){
+    if (i > 0) await sleepMs(1000);
+    let s;
+    try {
+      const r = await fetch("api/status", {cache: "no-store"});
+      if (!r.ok) continue;
+      s = await r.json();
+      if (s.form_token) FORM_TOKEN = s.form_token;
+    } catch (e) { continue; }  // panel unreachable: keep polling
+    const found = Array.isArray(s.cage_objects)
+      && s.cage_objects.some(o => String(o.name).toLowerCase() === name.trim().toLowerCase());
+    if (found){
+      render(s); cageDraft = null; cageNameDraft = ""; cageKey = "";
+      if (msg){ msg.className = "ok";
+        msg.textContent = "Saved — \"" + name.trim() + "\" is in the list now "
+          + "(the first reply was lost, so it looked failed)."; }
+      return true;
+    }
+    if (!retried){
+      retried = true;
+      try {
+        const res = await cagePost("api/cage-objects/save", () =>
+          new URLSearchParams({token: FORM_TOKEN, name: name,
+            box: JSON.stringify(cageDraft)}));
+        if (res.out.ok){
+          cageDraft = null; cageNameDraft = ""; cageKey = ""; await refreshCageList();
+          if (msg){ msg.className = "ok";
+            msg.textContent = res.out.message || "Saved."; }
+          return true;
+        }
+        if (msg){ msg.className = "err";
+          msg.textContent = res.out.message || "Save failed."; }
+        return false;
+      } catch (e2) {
+        if (msg){ msg.className = "err";
+          if (e2 && e2.kind === "network")
+            msg.textContent = "Save failed: panel connection dropped "
+              + "(Ingress reset / network). Reload the page, check the list, "
+              + "then try again — the rectangle is still drawn.";
+          else if (e2 && e2.kind === "nonjson")
+            msg.textContent = "Save failed: server did not return JSON "
+              + "(HTTP " + (e2.status || "?") + " — panel connection, not a "
+              + "saved object). Reload the page, check the list, then try again.";
+          else
+            msg.textContent = "Save failed — check the panel and try again."; }
+        return false;
+      }
+    }
+    // Panel answered, object not there, retry already done: polling
+    // further cannot help; fall through to the original reason below.
+    break;
+  }
+  if (msg){ msg.className = "err";
+    if (origErr && origErr.kind === "network")
+      msg.textContent = "Save failed: panel connection dropped "
+        + "(Ingress reset / network). Reload the page, check the list, "
+        + "then try again — the rectangle is still drawn.";
+    else if (origErr && origErr.kind === "nonjson")
+      msg.textContent = "Save failed: server did not return JSON "
+        + "(HTTP " + (origErr.status || "?") + " — panel connection, not a "
+        + "saved object). Reload the page, check the list, then try again.";
+    else
+      msg.textContent = "Save failed — check the panel and try again."; }
+  return false;
+}
 async function saveCageObject(){
   const msg = $("cageobjectsmsg");
   if (!cageDraft){
@@ -4200,16 +4338,19 @@ async function saveCageObject(){
   }
   if (msg){ msg.className = ""; msg.textContent = "Saving…"; }
   try {
-    const r = await fetch("/api/cage-objects/save", {method: "POST",
-      body: new URLSearchParams({token: FORM_TOKEN, name: name,
-        box: JSON.stringify(cageDraft)})});
-    const out = await r.json();
+    const res = await cagePost("api/cage-objects/save", () =>
+      new URLSearchParams({token: FORM_TOKEN, name: name,
+        box: JSON.stringify(cageDraft)}));
+    const out = res.out;
     if (msg){ msg.className = out.ok ? "ok" : "err";
       msg.textContent = out.message || (out.ok ? "Saved." : "Save failed."); }
-    if (out.ok){ cageDraft = null; cageNameDraft = ""; cageKey = ""; tick(); }
+    if (out.ok){ cageDraft = null; cageNameDraft = ""; cageKey = ""; await refreshCageList(); }
   } catch (e) {
-    if (msg){ msg.className = "err";
-      msg.textContent = "Save failed — check the panel and try again."; }
+    // Better way: recover, like recoverSave() for settings and Zones —
+    // poll status, refresh token, check the list, retry once.
+    await recoverCageSave(name, msg, e);
+    // cageDraft is deliberately kept on failure: the rectangle
+    // stays drawn so the owner does not have to re-draw it to retry.
   }
 }
 async function saveZones(){
