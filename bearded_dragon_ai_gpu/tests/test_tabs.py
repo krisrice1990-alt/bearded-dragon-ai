@@ -63,6 +63,8 @@ TABS = ["live", "presence", "teach", "zones", "settings"]
 # (they have no tab of their own): the hero, camera status,
 # Audio & handling, System, Diagnostics. Snapshots was
 # removed from Live in v1.12.19 — it lives in Teach only.
+# Learning progress moved to the Diagnostics & downloads hub
+# on Live (v1.12.32): Teach keeps pointers only.
 # Presence
 # holds the presence cards PLUS the sections that already
 # had a matching tab (v1.12.3, owner's "main page ain't so
@@ -73,10 +75,10 @@ TABS = ["live", "presence", "teach", "zones", "settings"]
 # test_settings_not_on_the_front_page) — its pane is built on
 # demand, and the node test proves it.
 PANE_CONTENT = {
-    "live": ["hero", "audio", "system", "diagnostics"],
+    "live": ["hero", "audio", "system", "diagnostics", "learning"],
     "presence": ["cards", "today", "events", "behaviour", "feeding"],
     "teach": ["teachlive", "askspot", "teachlist", "lessons",
-              "teach", "teachsnaps", "learning"],
+              "teach", "teachsnaps"],
     "zones": ["zones"],
 }
 

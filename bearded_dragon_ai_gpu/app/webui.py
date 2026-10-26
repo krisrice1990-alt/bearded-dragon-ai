@@ -312,6 +312,7 @@ from config import (ConfigError, parse_zones_json,
                     seed_zones_from_classics, sync_classic_zones)
 from diagnostics import in_quiet_hours
 from hero_art import hero_jpeg
+from http_jpeg_source import redact_url_credentials
 from model_download import EXPECTED_SHA256
 from selfconfig import CLEAR_PASSWORD
 from sysstats import SysStats
@@ -352,6 +353,35 @@ _LIVE_SEND_TIMEOUT_S = 30.0
 #: (password / token / secret) gets the same treatment.
 _REPORT_SECRET_KEYS = ("mqtt_password", "live_stream_url",
                        "learn_kaggle_api_key")
+
+#: Diagnostics bundle size guard (v1.12.32 hub): a bundle is tens
+#: of KB of text. Anything over this is a sign a log, model or
+#: snapshot leaked in, and the bundle is refused, not truncated.
+_DIAGNOSTICS_BUNDLE_MAX_BYTES = 512 * 1024
+
+
+def _redact_bundle_text(text: str, secret_values) -> str:
+    """Final redaction pass over an assembled bundle.
+
+    Defence in depth only — source reports must already redact
+    themselves (their individual Copy buttons bypass this pass).
+    Exact secret values are replaced, URL userinfo is replaced,
+    and any form_token field line is dropped entirely.
+    Ordinary credential-free URLs pass through unchanged.
+    """
+    out = str(text)
+    for value in secret_values:
+        if isinstance(value, str) and len(value) >= 4:
+            out = out.replace(value, "***")
+    out = re.sub(r"(https?://)[^:/\s@]+(?::[^@\s]*)?@",
+                 r"\1***@", out)
+    kept = []
+    for line in out.splitlines():
+        if re.search(r"form_token\s*[:=]", line, re.IGNORECASE):
+            continue
+        kept.append(line)
+    out = "\n".join(kept)
+    return out + "\n" if text.endswith("\n") else out
 
 
 def _sha256_file(path: str) -> str | None:
@@ -922,15 +952,27 @@ _PAGE_HTML = r"""
     <p class="sub">The detector only measures how loud the room is — no audio is recorded or stored. A loud noise plus Spike appearing or disappearing is logged as a possible handling, never a certainty: sound alone cannot prove what made the noise.</p>
   </div>
 
-  <h2>System</h2>
-  <div class="tiles" id="system"></div>
-  <div class="reportrow"><button id="copyreport" type="button" class="savebtn outline">Copy full report</button><span class="sub" id="reportmsg"></span></div>
-
-  <h2>Diagnostics</h2>
-  <div class="panelbox">
+  <h2>Diagnostics &amp; downloads</h2>
+  <div class="panelbox" id="hub">
+    <p class="sub">All the debugging tools in one place — reports, checks and downloads. The model download stays in Settings / Teach, linked below, so “download” here never means changing the model.</p>
+    <div class="tiles" id="system"></div>
+    <div class="reportrow"><button id="copyreport" type="button" class="savebtn outline">Copy full report</button><span class="sub" id="reportmsg"></span></div>
     <div id="diagnostics"><span class="sub">Not run yet.</span></div>
     <div class="reportrow"><button id="rundiag" type="button" class="savebtn">Run all checks</button><button id="testconn" type="button" class="savebtn">Test camera connection</button><span class="sub" id="diagmsg"></span></div>
     <div class="reportrow"><a id="diagreport" class="savebtn outline" href="api/diagnostics-report" download="animal-detector-diagnostics.txt">Download diagnostics report</a><span class="sub">Plain-words checks: camera, frames, model, detection, MQTT, storage.</span></div>
+    <div class="reportrow"><a id="bundle-download" class="savebtn" href="api/diagnostics-bundle">Download everything</a><button type="button" id="bundle-copy" class="savebtn outline">Copy everything</button><span class="sub" id="bundlemsg"></span></div>
+    <p class="sub" id="hub-diag-state">Diagnostics: not run yet.</p>
+    <h3>Learning progress</h3>
+    <div id="learning"><span class="sub">…</span></div>
+    <div class="reportrow"><a id="learningreport" class="savebtn outline" href="api/learning-report" download="animal-detector-learning-report.txt">Download learning report</a><span class="sub">Hand this to Muse — it is the AI's feedback on what it is getting wrong and what it still needs to learn.</span></div>
+    <h3>Learn</h3>
+    <div class="reportrow"><button type="button" id="learn-copy-report" class="savebtn outline">Copy Learn report</button><span class="sub" id="learnreportmsg"></span></div>
+    <h3>Model</h3>
+    <div id="hub-model"><span class="sub">…</span></div>
+    <p class="sub">Change or download a model in Settings \u2192 AI model, or Teach — the hub never downloads a model itself.</p>
+    <h3>Logs</h3>
+    <p class="sub">Add-on logs are in Home Assistant \u2192 Settings \u2192 Add-ons \u2192 Bearded Dragon Detector \u2192 Log tab. Copy the lines around the time of the problem, not the whole log.</p>
+    <div id="hub-crash"><span class="sub">No crash reports on disk.</span></div>
   </div>
 
   </section>
@@ -975,8 +1017,8 @@ _PAGE_HTML = r"""
 
   <h2>Learning progress</h2>
   <div class="panelbox">
-    <div id="learning"><span class="sub">…</span></div>
-    <div class="reportrow"><a id="learningreport" class="savebtn outline" href="api/learning-report" download="animal-detector-learning-report.txt">Download learning report</a><span class="sub">Hand this to Muse — it is the AI's feedback on what it is getting wrong and what it still needs to learn.</span></div>
+    <p class="sub">Diagnostics &amp; downloads are now in one place — the hub on Live has the learning report, with all the other reports.</p>
+    <div class="reportrow"><button type="button" class="savebtn outline" data-tab="live">Open Diagnostics &amp; downloads</button></div>
   </div>
 
   <h2 id="sec-learn">Sign in to Kaggle</h2>
@@ -1021,7 +1063,7 @@ _PAGE_HTML = r"""
       <button type="button" id="learn-rollback" class="savebtn outline">Roll back model</button>
     </div>
     <p class="sub">Prepare package stages a local training package from the lessons you have taught — it uploads nothing. Approve installs a trained candidate (it refuses until training from the panel exists). Roll back restores the previous model.</p>
-    <div class="reportrow"><button type="button" id="learn-copy-report" class="savebtn outline">Copy Learn report</button><span class="sub" id="learnreportmsg"></span></div>
+    <div class="reportrow"><button type="button" class="savebtn outline" data-tab="live">Open Diagnostics &amp; downloads</button><span class="sub">The Learn report copy button is in the hub on Live.</span></div>
     <p class="sub" id="learnmsg"></p>
   </div>
   </section>
@@ -2100,6 +2142,7 @@ function render(s){
   renderLessons(s);
   renderLearning(s);
   renderDiagnostics(s);
+  renderHub(s);
   renderBehaviour(s);
   renderActivityToggle(s);
   renderAiToggles(s);
@@ -2207,6 +2250,54 @@ function renderFeeding(s){
   el.innerHTML = html;
   el.querySelectorAll("[data-feed-yes]").forEach(b => b.addEventListener("click", () => confirmFeeding(b.getAttribute("data-feed-yes"), "yes")));
   el.querySelectorAll("[data-feed-no]").forEach(b => b.addEventListener("click", () => confirmFeeding(b.getAttribute("data-feed-no"), "no")));
+}
+function renderHub(s){
+  const dl = $("bundle-download");
+  if (dl) dl.href = "api/diagnostics-bundle?token=" + encodeURIComponent(FORM_TOKEN);
+  const stateEl = $("hub-diag-state");
+  if (stateEl){
+    const d = s.diagnostics;
+    if (!d || !d.at) stateEl.textContent = "Diagnostics: not run yet — tap Run all checks first, so the bundle is current.";
+    else stateEl.textContent = "Diagnostics last run: " + d.at + " — " + (d.summary || "");
+  }
+  const modelEl = $("hub-model");
+  if (modelEl){
+    const ai = s.ai_status || {};
+    const st = s.settings || {};
+    const picked = st.model_version === "v3" ? "v3" : "v1";
+    const running = ai.model_path ? String(ai.model_path).split("/").pop() : "none (motion only)";
+    const files = Array.isArray(s.model_files) ? s.model_files : [];
+    const pickedName = picked === "v3" ? "bearded_dragon_v3.onnx" : "bearded_dragon.onnx";
+    const havePicked = files.some(mf => mf.name === pickedName);
+    modelEl.innerHTML = '<div>Running model: <b>' + esc(running) + '</b></div>' +
+      '<div class="sub">Picked in Settings (AI model): ' + esc(picked) +
+      (!havePicked ? ' — picked but not downloaded yet, so the running model above is what is actually running.' : '') + '</div>';
+  }
+  const crashEl = $("hub-crash");
+  if (crashEl){
+    const list = Array.isArray(s.crash_reports) ? s.crash_reports : [];
+    crashEl.innerHTML = list.length
+      ? '<div class="sub">Crash reports on disk (names only):</div>' + list.map(c => '<div>' + esc(c.name) + ' — ' + esc(String(c.size)) + ' bytes, ' + esc(c.modified || "") + '</div>').join("")
+      : '<span class="sub">No crash reports on disk.</span>';
+  }
+}
+async function copyBundle(){
+  const msg = $("bundlemsg");
+  try {
+    const r = await fetch("api/diagnostics-bundle?token=" + encodeURIComponent(FORM_TOKEN), {cache: "no-store"});
+    if (!r.ok) throw new Error("bundle unavailable");
+    const text = await r.text();
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text; document.body.appendChild(ta);
+      ta.select(); document.execCommand("copy"); ta.remove();
+    }
+    if (msg) msg.textContent = "Copied everything — paste it to your AI.";
+  } catch (e) {
+    if (msg) msg.textContent = "Could not copy the bundle.";
+  }
 }
 async function postForm(path, fields){
   const body = new URLSearchParams(fields);
@@ -4395,6 +4486,10 @@ async function tick(){
 tick();
 const copyBtn = $("copyreport");
 if (copyBtn) copyBtn.addEventListener("click", copyReport);
+const bundleCopyBtn = $("bundle-copy");
+if (bundleCopyBtn) bundleCopyBtn.addEventListener("click", copyBundle);
+const bundleDl = $("bundle-download");
+if (bundleDl) bundleDl.href = "api/diagnostics-bundle?token=" + encodeURIComponent(FORM_TOKEN);
 // Tabs (v1.12.2): the bar's buttons switch sections —
 // plain show/hide, no navigation, no page reload.
 document.querySelectorAll("[data-tab]").forEach(function(btn){
@@ -5659,6 +5754,147 @@ class PanelState:
         return "\n".join(out) + "\n"
 
 
+    def crash_report_list(self) -> list:
+        """Crash/diagnostic files by name, size and time only.
+
+        Never file contents — a crash file's contents are not
+        proven secret-free, so the hub lists existence only.
+        """
+        if not self._crash_log_dir:
+            return []
+        try:
+            names = sorted(os.listdir(self._crash_log_dir))
+        except OSError:
+            return []
+        out = []
+        for name in names:
+            if not (name.startswith("crash_")
+                    and (name.endswith(".log")
+                         or name.endswith(".reported"))):
+                continue
+            try:
+                info = os.stat(os.path.join(self._crash_log_dir, name))
+                modified = datetime.fromtimestamp(
+                    info.st_mtime).astimezone().isoformat()
+                size = int(info.st_size)
+            except OSError:
+                continue
+            out.append({"name": name, "size": size,
+                        "modified": modified})
+        return out
+
+    def _diagnostics_bundle_info(self):
+        """(diagnostics_at, stale) for the last diagnostics run.
+
+        A run older than one hour, or no run at all, is stale.
+        A run the bundle itself just refreshed is current.
+        """
+        diag = self._diagnostics_last
+        at = diag.get("at") if isinstance(diag, dict) else None
+        if not at:
+            return None, True
+        try:
+            when = datetime.fromisoformat(
+                str(at).replace("Z", "+00:00"))
+        except ValueError:
+            return str(at), True
+        if when.tzinfo is None:
+            when = when.replace(
+                tzinfo=datetime.now().astimezone().tzinfo)
+        age = (datetime.now().astimezone() - when).total_seconds()
+        return str(at), bool(age > 3600 or age < 0)
+
+    def diagnostics_bundle(self):
+        """One plain-text bundle from the existing generators.
+
+        Fixed order: Full report, Diagnostics, Learning progress,
+        Learn. Each section is produced by exactly the function
+        its individual Copy/Download button uses — there is no
+        second renderer. A failed section is marked, never
+        silently omitted. Returns (text, meta) where meta carries
+        partial / failed_sections / diagnostics_at /
+        diagnostics_stale / too_large / size_bytes.
+        """
+        prior_at, _prior_stale = self._diagnostics_bundle_info()
+        sections = [
+            ("Full report", self.full_report),
+            ("Diagnostics", self.diagnostics_report),
+            ("Learning progress", self.learning_report),
+            ("Learn", self.learn_report),
+        ]
+        parts = []
+        failed = []
+        for title, fn in sections:
+            try:
+                body = fn()
+            except Exception as exc:  # one bad section, not no bundle
+                failed.append(title)
+                parts.append(
+                    f"===== {title} =====\n\n"
+                    f"could not generate — {exc}\n")
+                continue
+            parts.append(f"===== {title} =====\n\n{body.rstrip()}\n")
+        diag_at, stale = self._diagnostics_bundle_info()
+        if diag_at is None:
+            diag_at, stale = prior_at, True
+        try:
+            update = (self._update_checker()
+                      if self._update_checker is not None else None)
+        except Exception:
+            update = None
+        version = (update.get("current")
+                   if isinstance(update, dict) and update.get("current")
+                   else "unknown (no update check result)")
+        model_path = str(self._settings.get("model_path") or "").strip()
+        model_name = (os.path.basename(model_path) if model_path
+                      else "none (motion only)")
+        if stale:
+            diag_line = ("Diagnostics: stale — last run at "
+                         + (diag_at or "never")
+                         + " — re-run before sending")
+        else:
+            diag_line = ("Diagnostics: current — last run at "
+                         + str(diag_at))
+        header_lines = [
+            "Bearded Dragon Detector — diagnostics bundle",
+            "Generated: " + datetime.now().astimezone().isoformat(),
+            "Add-on version: " + str(version),
+            "Running model: " + model_name,
+            diag_line,
+            ("Bundle: partial — could not generate: "
+             + ", ".join(failed)) if failed else "Bundle: complete",
+        ]
+        header = "\n".join(header_lines) + "\n"
+        assembled = header + "\n" + "\n".join(parts) + "\n"
+        secrets = [self.form_token]
+        settings = self._settings or {}
+        for key, value in settings.items():
+            low = str(key).lower()
+            if (key in _REPORT_SECRET_KEYS
+                    or "password" in low or "token" in low
+                    or "secret" in low):
+                if isinstance(value, str) and value.strip() \
+                        and value.strip() != "not set":
+                    secrets.append(value)
+        redacted = _redact_bundle_text(assembled, secrets)
+        size = len(redacted.encode("utf-8"))
+        meta = {"partial": bool(failed),
+                "failed_sections": failed,
+                "diagnostics_at": diag_at,
+                "diagnostics_stale": stale,
+                "too_large": False,
+                "size_bytes": size}
+        if size > _DIAGNOSTICS_BUNDLE_MAX_BYTES:
+            text = _redact_bundle_text(
+                header + "\nDiagnostics & downloads bundle could "
+                "not be generated — bundle too large "
+                "(size guard).\n", secrets)
+            meta["partial"] = True
+            meta["too_large"] = True
+            meta["size_bytes"] = size
+            return text, meta
+        return redacted, meta
+
     @staticmethod
     def _norm_detection(item) -> dict:
         return {
@@ -6124,6 +6360,7 @@ class PanelState:
         }
         base["source_history"] = list(self._source_history)
         base["diagnostics"] = self._diagnostics_last
+        base["crash_reports"] = self.crash_report_list()
         base["inference_reused"] = self._inference_reused
         base["inference_runs"] = self._inference_runs
         try:
@@ -6263,7 +6500,8 @@ class PanelState:
             url = str((settings or {}).get("snapshot_url")
                       or "").strip()
             if url:
-                return f"HTTP-JPEG {url}"
+                return ("HTTP-JPEG "
+                        + redact_url_credentials(url))
             return "HTTP-JPEG (no URL set)"
         return "RTSP stream (live stream URL)"
     @staticmethod
@@ -6306,7 +6544,9 @@ class PanelState:
         ]
         if str(st.get("source_mode") or "") == "http_jpeg":
             if st.get("snapshot_url"):
-                lines.append("HTTP-JPEG URL: " + str(st["snapshot_url"]))
+                lines.append("HTTP-JPEG URL: "
+                             + redact_url_credentials(
+                                 str(st["snapshot_url"])))
             if st.get("http_jpeg_last_success_at"):
                 lines.append("HTTP-JPEG last frame: "
                              + str(st["http_jpeg_last_success_at"]))
@@ -6722,7 +6962,9 @@ class PanelState:
         for key in sorted(settings):
             value = settings[key]
             low = key.lower()
-            if (key in _REPORT_SECRET_KEYS
+            if key == "snapshot_url":
+                line(f"{key}: {redact_url_credentials(str(value))}")
+            elif (key in _REPORT_SECRET_KEYS
                     or "password" in low or "token" in low
                     or "secret" in low):
                 line(key + ": "
@@ -7362,6 +7604,35 @@ def _make_handler(state: PanelState):
                                "Content-Disposition":
                                    "attachment; filename="
                                    "\"animal-detector-diagnostics.txt\""})
+            elif path == "/api/diagnostics-bundle":
+                # Diagnostics & downloads bundle: one plain-text
+                # file assembled by PanelState.diagnostics_bundle
+                # from the existing report generators. The query
+                # token is CSRF protection only (Ingress HA auth
+                # is the boundary, per audit item 33) — it is
+                # checked, never rotated, so the panel tick
+                # keeps working after a download.
+                query = parse_qs(urlparse(self.path).query)
+                token = query.get("token", [""])[0]
+                if not hmac.compare_digest(token, state.form_token):
+                    self._send(403, b"invalid form token",
+                               "text/plain; charset=utf-8")
+                else:
+                    text, meta = state.diagnostics_bundle()
+                    if meta.get("too_large"):
+                        self._send(500, text.encode("utf-8"),
+                                   "text/plain; charset=utf-8")
+                    else:
+                        stamp = datetime.now().astimezone().strftime(
+                            "%Y%m%d-%H%M%S")
+                        self._send(
+                            200, text.encode("utf-8"),
+                            "text/plain; charset=utf-8",
+                            extra_headers={
+                                "Content-Disposition":
+                                    "attachment; filename="
+                                    f'"bearded-dragon-diagnostics-'
+                                    f'{stamp}.txt"'})
             elif path == "/frame.jpg":
                 data = state.frame()
                 if data is None:

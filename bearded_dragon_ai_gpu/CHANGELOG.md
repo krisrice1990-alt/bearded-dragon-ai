@@ -1,3 +1,43 @@
+## 1.12.32 — Diagnostics & downloads hub (one place for all reports)
+
+Live had two separate diagnostic areas (System > Copy full report, and
+Diagnostics > Run all checks / Test camera connection / Download
+diagnostics report), and Teach had two more (Download learning report,
+Copy Learn report). They are now in ONE "Diagnostics & downloads" hub
+on Live: one card per existing report/action, in order Full report,
+Diagnostics, Learning progress, Learn. Each card calls its existing
+endpoint/function — no report renderer was duplicated.
+
+New: GET api/diagnostics-bundle (relative URL, Ingress-safe) assembles
+ONE plain-text bundle from the existing generators in that fixed order,
+with a plain-text header, generation timestamp, add-on version and
+running model name/version only. Download everything and Copy
+everything use the exact same assembler/text. A failed section is
+marked "could not generate — <reason>" and the bundle marked partial,
+never silently omitted. A bundle from an old diagnostics run is
+labelled stale with its run time. Run all checks / Test camera remain
+explicit owner taps, never auto-run on page load. Bundle size guard:
+512 KiB — over that, the bundle is refused, not truncated.
+
+Teach locations are pointers to the hub for one release; old endpoints
+are NOT deleted in this build. Model download stays separate: the hub
+carries only a pointer to Settings / Teach model choice and states the
+running model honestly (v1 running while v3 is picked but not
+downloaded is shown as v1 running). Logs card points to Home
+Assistant > Settings > Add-ons > Bearded Dragon Detector > Log tab,
+and lists local crash files by name, size and time only — never
+contents.
+
+Redaction (audit item 32): snapshot_url / http_jpeg_url credentials
+redacted via the existing redact_url_credentials, live_stream_url
+masked, Kaggle username + "key set: yes/no" only, MQTT username /
+host:port + "password set: yes/no" only, form_token and any
+token/password/secret/key values stripped, plus a final redaction
+pass over the whole bundle. Planted-secrets tests prove none of those
+appear in the bundle or in individual copies. Bundle download is a
+single text/plain attachment with a Content-Disposition filename;
+form_token is validated with hmac.compare_digest and never rotated.
+
 ## 1.12.31 — Zones: cage save actually recovers (Ingress absolute-path fix)
 
 Owner screenshot 2026-10-26 02:43 NDT: Zones -> Cage objects, drew "Rock",
