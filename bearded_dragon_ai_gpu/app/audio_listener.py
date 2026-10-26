@@ -107,6 +107,7 @@ class LoudnessMeter:
     def __init__(self, threshold: float = 0.08):
         self.threshold = float(threshold)
         self.last_rms: float | None = None
+        self.silent_windows: int = 0
         self.last_spike_at: str | None = None
         self._pending_audio = bytearray()
         self._spikes: deque = deque(maxlen=200)
@@ -126,6 +127,7 @@ class LoudnessMeter:
             del self._pending_audio[:WINDOW_BYTES]
             rms = rms_level(window)
             self.last_rms = rms
+            self.silent_windows = (self.silent_windows + 1 if rms == 0.0 else 0)
             if rms >= self.threshold:
                 spike = {"at": datetime.now(timezone.utc), "rms": rms}
                 self._spikes.append(spike)

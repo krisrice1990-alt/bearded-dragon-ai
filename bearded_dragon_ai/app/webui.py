@@ -527,6 +527,12 @@ def _model_class_names(model_path: str, labelmap_path: str) -> list[str] | None:
     candidates = [
         stem + ".txt",
         os.path.join(os.path.dirname(model_path), "labelmap.txt"),
+        # The download-written labelmap (model_download.py
+        # writes bearded_dragon.txt beside the model, never
+        # stem.txt/labelmap.txt) — without this, a v3 file
+        # with an empty labelmap_path reports 'classes
+        # unavailable' even though the map is on disk.
+        os.path.join(os.path.dirname(model_path), "bearded_dragon.txt"),
     ]
     for candidate in dict.fromkeys(candidates):
         names = _read_labelmap_names(candidate)
@@ -1983,6 +1989,9 @@ function renderAudio(s){
     } else {
       html += ' <div class="meta">No noise level yet.</div>';
     }
+  } else if (st === "silent"){
+    audioNoiseHistory = [];
+    html = "Audio is silent — the app is receiving silence (RMS 0.00), not live mic sound. Check the camera mic is on and the RTSP audio track is the mic track, not a silent track. This is not a missing track and not an ffmpeg error.";
   } else if (st === "no_audio"){
     audioNoiseHistory = [];
     html = "The stream has no audio track, so no live noise can be heard.";
@@ -5694,7 +5703,7 @@ if (checkNowBtn) checkNowBtn.addEventListener("click", async () => {
     const res = await postWithTokenRetry("api/check-now", () => new URLSearchParams({token: FORM_TOKEN}));
     const out = res.out;
     if (msg){ msg.className = out.ok ? (out.found ? "ok" : "") : "err";
-      msg.textContent = out.message || ""; }
+      msg.textContent = (out.message || "") + (out.reason ? " (reason: " + out.reason + ")" : ""); }
   } catch (e) {
     if (msg){ msg.className = "err";
       msg.textContent = "The panel did not answer \u2014 nothing was registered."; }
@@ -6242,11 +6251,13 @@ class PanelState:
                     "frame_at": None, "present": False}
         try:
             result = runner()
-        except Exception:
+        except Exception as exc:
             return {"ok": False, "found": False,
                     "reason": "scan_failed",
                     "message": "The immediate scan failed \u2014 "
-                               "nothing was registered. Try again.",
+                               "nothing was registered. Try again. "
+                               "(reason: scan_failed, detail: "
+                               f"{type(exc).__name__})",
                     "box": None, "confidence": None,
                     "frame_at": None, "present": False}
         if isinstance(result, dict):
@@ -9232,10 +9243,16 @@ class PanelState:
             digest = _sha256_file(model_path)
             line("Model SHA-256 on disk: "
                  + (digest or "unavailable (cannot read the file)"))
-            line("Pinned model SHA-256: " + EXPECTED_SHA256)
+            # v1 pin only would always fail a correct v3 file
+            # (v3 pin e5ec4b0b...). Show the pin for the file
+            # actually on disk: v3 pin when it matches v3,
+            # otherwise the v1 pin, so a correct v3 is 'yes'.
+            from model_download import EXPECTED_V3_SHA256 as _V3PIN
+            _pin = _V3PIN if digest == _V3PIN else EXPECTED_SHA256
+            line("Pinned model SHA-256: " + _pin)
             if digest:
                 line("Model matches the pinned download: "
-                     + ("yes" if digest == EXPECTED_SHA256
+                     + ("yes" if digest == _pin
                         else "no — a different model is configured"))
         else:
             line("Model file: none configured (motion only)")
@@ -9651,10 +9668,16 @@ class PanelState:
             digest = _sha256_file(model_path)
             line("Model SHA-256 on disk: "
                  + (digest or "unavailable (cannot read the file)"))
-            line("Pinned model SHA-256: " + EXPECTED_SHA256)
+            # v1 pin only would always fail a correct v3 file
+            # (v3 pin e5ec4b0b...). Show the pin for the file
+            # actually on disk: v3 pin when it matches v3,
+            # otherwise the v1 pin, so a correct v3 is 'yes'.
+            from model_download import EXPECTED_V3_SHA256 as _V3PIN
+            _pin = _V3PIN if digest == _V3PIN else EXPECTED_SHA256
+            line("Pinned model SHA-256: " + _pin)
             if digest:
                 line("Model matches the pinned download: "
-                     + ("yes" if digest == EXPECTED_SHA256
+                     + ("yes" if digest == _pin
                         else "no — a different model is configured"))
         else:
             line("Model file: none configured (motion only)")

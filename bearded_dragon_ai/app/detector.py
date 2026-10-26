@@ -811,6 +811,10 @@ def make_detector(config: dict):
                 class_names = ()
                 labelmap_version = None
                 labelmap_path = (config.get("labelmap_path") or "").strip()
+                if not labelmap_path and model_path:
+                    _cand = os.path.join(os.path.dirname(model_path), "bearded_dragon.txt")
+                    if os.path.isfile(_cand):
+                        labelmap_path = _cand
                 if labelmap_path:
                     class_names, labelmap_version = (
                         load_labelmap_versioned(labelmap_path))
@@ -826,6 +830,10 @@ def make_detector(config: dict):
             class_names: tuple[str, ...] = ()
             labelmap_version = None
             labelmap_path = (config.get("labelmap_path") or "").strip()
+            if not labelmap_path and model_path:
+                _cand = os.path.join(os.path.dirname(model_path), "bearded_dragon.txt")
+                if os.path.isfile(_cand):
+                    labelmap_path = _cand
             if labelmap_path:
                 class_names, labelmap_version = (
                     load_labelmap_versioned(labelmap_path))

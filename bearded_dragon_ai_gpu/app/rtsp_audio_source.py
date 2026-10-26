@@ -200,9 +200,17 @@ class RtspAudioSource:
                 if not chunk:
                     return  # EOF: ffmpeg exited
                 self._last_audio_at = self._clock()
-                if self.audio_status != "listening":
-                    self.audio_status = "listening"
                 self._meter._feed_bytes(chunk)
+                # First chunk proves a track exists: no_audio ->
+                # listening on any chunk, even silence.
+                # After that, only a NON-silent window may
+                # bring "silent" back to "listening";
+                # silent chunks must not re-claim it.
+                if self.audio_status == "no_audio":
+                    self.audio_status = "listening"
+                elif (self.audio_status == "silent"
+                        and self._meter.silent_windows == 0):
+                    self.audio_status = "listening"
         finally:
             pass
 
@@ -256,8 +264,12 @@ class RtspAudioSource:
                         break
                     if (self._last_audio_at
                             and (self._clock() - self._last_audio_at) > 30.0
-                            and self.audio_status == "listening"):
+                            and self.audio_status in ("listening", "silent")):
                         self.audio_status = "no_audio"
+                    if (self.audio_status == "listening"
+                            and self._meter.silent_windows >= 60):
+                        self.audio_status = "silent"
+                        log.warning("rtsp audio silent: 30s of zero RMS while chunks keep arriving (proc alive, reconnects=%s, no_track=%s, last_error=%s)", self.reconnects, self._no_track, self.last_error)
                     self._stop.wait(0.5)
             finally:
                 self._kill_proc(proc)

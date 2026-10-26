@@ -847,7 +847,8 @@ class Worker:
                     for chunk in iter(lambda: fh.read(1024 * 1024), b""):
                         digest.update(chunk)
                 from webui import EXPECTED_SHA256
-                sha_matches = digest.hexdigest() == EXPECTED_SHA256
+                from model_download import EXPECTED_V3_SHA256 as _V3PIN
+                sha_matches = digest.hexdigest() in (EXPECTED_SHA256, _V3PIN)
             except Exception:
                 sha_matches = None
         return {
@@ -2008,16 +2009,29 @@ class Worker:
             return result
         try:
             summary = self.run_once()
-        except Exception:
+        except Exception as exc:
             log.exception("check-now cycle failed")
             return {"ok": False, "found": False,
                     "reason": "scan_failed",
                     "message": "The immediate scan failed \u2014 "
-                               "nothing was registered. Try again.",
+                               "nothing was registered. Try again. "
+                               "(reason: scan_failed, detail: "
+                               f"{type(exc).__name__})",
                     "box": None, "confidence": None,
                     "frame_at": None, "present": False}
         finally:
             self._cycle_lock.release()
+        if not summary.get("camera_ok", True):
+            err = getattr(self, "_last_camera_error", None)
+            return {"ok": True, "found": False,
+                    "reason": "no_fresh_frame",
+                    "message": "Did not find Spike \u2014 no fresh frame "
+                               "was available for this check"
+                               + (f" ({err})" if err else "")
+                               + ". Presence was not changed.",
+                    "box": None, "confidence": None,
+                    "frame_at": getattr(self, "_last_frame_iso", None),
+                    "present": False}
         # run_once already published presence, fed the
         # tracker, and updated the panel; _last_inference is
         # the detections that cycle actually computed, so the
