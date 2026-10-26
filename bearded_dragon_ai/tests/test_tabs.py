@@ -263,7 +263,8 @@ class TestTabScript(unittest.TestCase):
         # the wiring in the source.
         script = _page_script()
         self.assertIn("liveImgFailed", script)
-        self.assertIn("img.onerror", script)
+        self.assertIn(".onerror", script)
+        self.assertIn("frameImgPending", script)
         self.assertIn("liveEndedActionable()", script)
         self.assertIn("liveEndedBackoffUntil", script)
         self.assertIn("liveImgPending", script)
@@ -426,7 +427,7 @@ class FakeEl {
   removeEventListener() {}
   click() { (this._handlers.click || []).forEach(fn => fn.call(this)); }
   appendChild(c) { this.children.push(c); c.parentElement = this; return c; }
-  prepend(c) { this.children.unshift(c); c.parentElement = this; return c; }
+  prepend(c) { const i = this.children.indexOf(c); if (i !== -1) this.children.splice(i, 1); this.children.unshift(c); c.parentElement = this; return c; }
   insertBefore(c, ref) {
     const i = ref ? this.children.indexOf(ref) : -1;
     if (i === -1) this.children.push(c);
@@ -670,7 +671,14 @@ vm.createContext(sandbox);
   // used to leave the hero (and the Teach live card) broken
   // forever while frames flowed. Drive render() with
   // crafted statuses and the stub hero/teach elements.
-  const heroImg = () => el("hero").children[0] || null;
+  const heroImg = () => el("hero").children.find(c => c.style.visibility !== "hidden") || el("hero").children[0] || null;
+  const heroPending = () => el("hero").children.find(c => c.style.visibility === "hidden") || null;
+  // Warm design (v1.12.16): a transition warms the next picture
+  // hidden while the old picture stays visible; the pending
+  // picture is promoted only once it decodes. In this stub a
+  // picture never decodes on its own, so each warm step below
+  // simulates the decode (naturalWidth + onload) before
+  // asserting the promoted picture.
   const liveSt = {live: true, live_ok: true, live_source: "rtsp",
                   camera_ok: true, has_frame: true, stale: false};
   const recent2 = new Date(Date.now() - 2000).toISOString();
@@ -709,6 +717,10 @@ vm.createContext(sandbox);
   heroImg().onerror();
   el("teachliveimg").onerror();
   pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
+  check(heroPending() !== null && heroPending().dataset.kind === "frame" &&
+        heroPending().src.indexOf("frame.jpg") === 0,
+        "hero warms a still when the live load fails");
+  heroPending().naturalWidth = 640; heroPending().onload();
   check(heroImg() !== null && heroImg().dataset.kind === "frame" &&
         heroImg().src.indexOf("frame.jpg") === 0,
         "hero falls back to the newest still frame when the live load fails");
@@ -717,8 +729,13 @@ vm.createContext(sandbox);
   // After the retry delay both heal: the stream is tried again.
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5100);
   pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
-  check(heroImg() !== null && heroImg().dataset.kind === "live",
+  check(heroPending() !== null && heroPending().dataset.kind === "live" &&
+        heroPending().src === "live.mjpg",
         "hero retries the live stream after the delay");
+  heroPending().naturalWidth = 640;
+  pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
+  check(heroImg() !== null && heroImg().dataset.kind === "live",
+        "hero shows the live stream once the retried stream decodes");
   check(el("teachlive").innerHTML.indexOf("live.mjpg") !== -1,
         "teach card retries the live stream after the delay");
   // Hero still broken on 1.12.5 (v1.12.7): the live load fails
@@ -731,6 +748,10 @@ vm.createContext(sandbox);
   // hero must show a still with a real src, and the failure
   // must fall back at once (not wait for the next tick).
   heroImg().onerror();
+  check(heroPending() !== null && heroPending().dataset.kind === "frame" &&
+        heroPending().src.indexOf("frame.jpg") === 0,
+        "hero warms a still at once when the live load fails");
+  heroPending().naturalWidth = 640; heroPending().onload();
   check(heroImg() !== null && heroImg().dataset.kind === "frame" &&
         heroImg().src && heroImg().src.indexOf("frame.jpg") === 0,
         "hero falls back to a still at once when the live load fails");
@@ -748,6 +769,10 @@ vm.createContext(sandbox);
   heroImg().onerror();
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
   pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
+  check(heroPending() !== null && heroPending().src.indexOf("frame.jpg") === 0 &&
+        heroPending().src !== stillSrc,
+        "hero warms a fresh still when its own load fails");
+  heroPending().naturalWidth = 640; heroPending().onload();
   check(heroImg() !== null && heroImg().dataset.kind === "frame" &&
         heroImg().src && heroImg().src.indexOf("frame.jpg") === 0 &&
         heroImg().src !== stillSrc,
@@ -792,6 +817,10 @@ vm.createContext(sandbox);
   // the status already dead, `load` falls back to the newest
   // still at once — never a frozen frame.
   heroImg().onload();
+  check(heroPending() !== null && heroPending().dataset.kind === "frame" &&
+        heroPending().src.indexOf("frame.jpg") === 0,
+        "hero warms a still when the stream ends cleanly");
+  heroPending().naturalWidth = 640; heroPending().onload();
   check(heroImg() !== null && heroImg().dataset.kind === "frame" &&
         heroImg().src && heroImg().src.indexOf("frame.jpg") === 0,
         "hero falls back to the newest still when the stream ends cleanly");

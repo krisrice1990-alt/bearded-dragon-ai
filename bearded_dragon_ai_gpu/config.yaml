@@ -6,7 +6,7 @@ description: >-
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
   any switching. Local only, no cloud, no subscriptions.
-version: "1.12.15"
+version: "1.12.16"
 slug: bearded_dragon_ai_gpu
 init: false
 arch:
@@ -30,6 +30,13 @@ devices:
 # on (the default): with panel_enabled=false nothing listens
 # on 8099 and the probe would fail permanently.
 watchdog: "http://[HOST]:[PORT:8099]/health"
+# Video decode switch — GPU BUILD ONLY (1.12.16, rebased onto 1.12.15):
+# decode_mode default AUTO: at startup the app runs the automatic GPU check
+# and switches to GPU VA-API when a usable node + H.264 profile is found,
+# otherwise to CPU — no build choice, no toggle flip, no terminal.
+# "off" = CPU only, "on" = force VA-API (fall back once). Install-time limit:
+# if the host has no /dev/dri at all, Docker refuses this build's devices
+# mapping and the container never starts, so install the CPU build instead.
 # VA-API hardware decode — GPU BUILD ONLY (1.12.14, rebased onto 1.12.13):
 # this manifest declares devices: [/dev/dri:/dev/dri], so Supervisor
 # maps the host GPU into this container at install time. Do NOT install
@@ -68,7 +75,7 @@ options:
   panel_enabled: true
   source_mode: direct_rtsp
   live_stream_url: ""
-  use_vaapi: true
+  decode_mode: auto
   audio_enabled: false
   audio_threshold: 0.08
   max_snapshots: 200
@@ -132,7 +139,7 @@ schema:
   panel_enabled: bool
   source_mode: list(direct_rtsp|home_assistant_camera)
   live_stream_url: password
-  use_vaapi: bool
+  decode_mode: list(auto|off|on)
   audio_enabled: bool
   audio_threshold: float(0.01,0.9)
   max_snapshots: int(0,2000)

@@ -106,15 +106,16 @@ DEFAULTS = {
     # (schema: password) and never logged or exposed by
     # the panel.
     "live_stream_url": "",
-    # VA-API hardware decode (v1.12.4): try the GPU for ffmpeg
-    # decode when the owner turns it on. OFF by default — on
-    # this box the container cannot see the GPU, so every
-    # restart wasted 10–20s on a VA-API attempt that could
-    # never work before falling back to CPU. OFF means CPU
-    # decode only: the VA-API probe is skipped entirely, no
-    # device is ever created, no failed attempt. ON is the old
-    # behaviour (probe once, VA-API first, CPU on failure).
-    "use_vaapi": False,
+    # Video decode switch (v1.12.16, replaces the v1.12.4
+    # use_vaapi bool): "auto" (default, recommended) runs the
+    # automatic GPU check at startup and switches to GPU
+    # VA-API when a usable node + H.264 profile is found,
+    # otherwise to CPU — no build choice, no toggle flip.
+    # "off" = CPU only, probes skipped. "on" = force VA-API,
+    # fall back once on failure. The old use_vaapi bool is
+    # mapped in load_config (True -> on, False -> off) when
+    # no decode_mode was saved; a saved decode_mode wins.
+    "decode_mode": "auto",
     # Audio / handling (v1.11.0): listen to the camera's
     # microphone through the SAME RTSP stream as the picture
     # (see app/rtsp_source.py) — there is no separate audio
@@ -411,6 +412,15 @@ def load_config(path: str = OPTIONS_PATH) -> dict:
     for key, value in raw.items():
         if value is not None:
             cfg[key] = value
+    # Legacy use_vaapi -> decode_mode mapping (only when no
+    # decode_mode was saved): an old explicit ON/OFF must
+    # survive the switch rename, it must not silently become
+    # AUTO. A saved decode_mode always wins.
+    if "decode_mode" not in raw and "use_vaapi" in raw:
+        if raw["use_vaapi"] is True:
+            cfg["decode_mode"] = "on"
+        elif raw["use_vaapi"] is False:
+            cfg["decode_mode"] = "off"
 
     # Stale auto residue (v1.12.2 removed auto-detect): the
     # word "auto" as the entity was the old opt-in — clear
@@ -550,16 +560,17 @@ def validate_config(cfg: dict) -> dict:
     # mode (v1.12.0) audio is also a clean rejection: HA's
     # camera_proxy carries video only, so there is no audio
     # to hear without the RTSP stream.
-    # VA-API toggle (v1.12.4): a switch, not a guess — a
-    # non-bool stored value is a config error. (The panel
-    # parses the checkbox into a real bool before the writer
-    # sees it, and the Supervisor schema enforces bool, so a
-    # real config only ever carries True/False here.)
-    _use_vaapi = cfg.get("use_vaapi", False)
-    if not isinstance(_use_vaapi, bool):
-        raise ConfigError(
-            f"use_vaapi must be true or false, got {_use_vaapi!r}")
-    cfg["use_vaapi"] = _use_vaapi
+    # Decode switch (v1.12.16): one mode, auto/off/on. A bool
+    # here is the legacy use_vaapi value carried through by
+    # an old options file; anything else unknown is an error.
+    from decode_switch import resolve_decode_mode
+    try:
+        cfg["decode_mode"] = resolve_decode_mode(cfg)
+    except ValueError as exc:
+        raise ConfigError(str(exc))
+    # Legacy echo for old code/tests that read use_vaapi:
+    # on = True, auto/off = False (auto is NOT forced on).
+    cfg["use_vaapi"] = cfg["decode_mode"] == "on"
     cfg["audio_enabled"] = bool(cfg.get("audio_enabled", False))
     try:
         threshold = float(cfg.get("audio_threshold", 0.08))

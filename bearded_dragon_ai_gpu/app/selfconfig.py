@@ -109,7 +109,7 @@ OPTION_KINDS = {
     "panel_enabled": "bool",
     "source_mode": "source_mode",
     "live_stream_url": "password",
-    "use_vaapi": "bool",
+    "decode_mode": "decode_mode",
     "audio_enabled": "bool",
     "audio_threshold": "float",
     "max_snapshots": "int",
@@ -152,6 +152,7 @@ FIELD_CHOICES = {
     "log_level": list(LOG_LEVELS),
     "source_mode": list(SOURCE_MODES),
     "model_version": ["v1", "v3"],
+    "decode_mode": ["auto", "off", "on"],
 }
 
 

@@ -42,7 +42,7 @@ RUN if [ "$(uname -m)" = "armv7l" ]; then \
 # the CPU. The driver is what the Mesa radeonsi VA-API
 # backend ships as on Debian bookworm.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers \
+    && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers vainfo \
     && rm -rf /var/lib/apt/lists/*
 
 # Which requirement set gets installed is decided HERE, at build time:

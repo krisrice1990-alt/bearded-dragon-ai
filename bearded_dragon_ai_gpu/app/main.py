@@ -94,6 +94,8 @@ import kaggle_cycle  # noqa: E402
 from ha_api import CameraUnavailable, HAError, HomeAssistantAPI  # noqa: E402
 from hastream import HaCameraStream  # noqa: E402
 from rtsp_source import (RtspSource, probe_stream_codec, rtsp_host)  # noqa: E402
+from gpu_check import check_gpu  # noqa: E402
+from decode_switch import decode_message  # noqa: E402
 from model_download import ModelDownloader  # noqa: E402
 from mqtt_pub import MqttError, MqttPublisher, resolve_mqtt_settings  # noqa: E402
 from selfconfig import SelfConfigWriter, UpdateChecker, settings_fields  # noqa: E402
@@ -251,6 +253,19 @@ class Worker:
             "source_mode", "direct_rtsp") or "direct_rtsp")
         self.rtsp_source = None
         self.ha_stream = None
+        # Automatic GPU check (no manual ls/lspci, no user-sent
+        # terminal output): runs once at startup, whatever the
+        # source mode, so diagnostics/panel always report what
+        # this container can actually see. Toggle OFF still
+        # means CPU only — the check is reported, not acted
+        # on, in that case. This check never raises.
+        try:
+            self.gpu_check = check_gpu()
+        except Exception:
+            self.gpu_check = None
+        self.decode_mode = str(config.get("decode_mode", "auto") or "auto").strip().lower()
+        self.gpu_message = decode_message(
+            self.decode_mode, "cpu", self.gpu_check) if self.gpu_check is not None else decode_message(self.decode_mode, "cpu", None)
         if self.source_mode == "home_assistant_auto":
             # Stale auto config (v1.12.3 removed auto-detect):
             # WAIT, never silently pick or switch. No source
@@ -280,18 +295,23 @@ class Worker:
             if rtsp_source is not None:
                 self.rtsp_source = rtsp_source
             elif str(config.get("live_stream_url", "")).strip():
-                # VA-API toggle (v1.12.4, use_vaapi, default
-                # OFF): OFF passes vaapi=False — CPU decode
-                # only, the probe is skipped entirely, no
-                # device is ever created. ON passes vaapi=None
-                # — the probe runs once, VA-API first with the
-                # CPU fallback on failure (the old behaviour).
+                # Decode switch (v1.12.16, default AUTO):
+                # the mode, not the old bool, drives the
+                # source. AUTO + usable gpu_check -> GPU,
+                # AUTO + no GPU -> CPU, OFF -> CPU only,
+                # ON -> force VA-API, fall back once.
                 self.rtsp_source = RtspSource(
                     str(config["live_stream_url"]).strip(),
                     threshold=float(config.get("audio_threshold", 0.08)),
                     audio_enabled=bool(config.get("audio_enabled", False)),
-                    vaapi=None if config.get("use_vaapi") else False,
+                    decode_mode=self.decode_mode,
+                    gpu_check=self.gpu_check,
                     codec_probe=probe_stream_codec)
+                # After the source exists, the panel message
+                # reflects the source's actual decode (codec
+                # gate / fallback), not just the startup check.
+                self.gpu_message = getattr(
+                    self.rtsp_source, "gpu_message", self.gpu_message)
                 self.rtsp_source.start()
         # Detection's hold on the shared HA stream: True while
         # detection has acquired it. The panel's live view
@@ -480,6 +500,14 @@ class Worker:
                         if source is not None else None),
             "stream_codec": (getattr(source, "stream_codec", None)
                         if source is not None else None),
+            "gpu_check": (getattr(source, "gpu_check", None)
+                        if source is not None else getattr(self, "gpu_check", None)),
+            "gpu_message": (getattr(source, "gpu_message", None)
+                        if source is not None else getattr(self, "gpu_message", None)),
+            "decode_mode": (getattr(source, "decode_mode", None)
+                        if source is not None else getattr(self, "decode_mode", None)),
+            "decode_message": (getattr(source, "gpu_message", None)
+                        if source is not None else getattr(self, "gpu_message", None)),
             "codec_gate_cpu": (bool(getattr(source, "codec_gate_cpu", False))
                         if source is not None else False),
         }
@@ -659,6 +687,18 @@ class Worker:
             "stream_codec": (
                 getattr(self.rtsp_source, "stream_codec", None)
                 if self.rtsp_source is not None else None),
+            "gpu_check": (
+                getattr(self.rtsp_source, "gpu_check", None)
+                if self.rtsp_source is not None else getattr(self, "gpu_check", None)),
+            "gpu_message": (
+                getattr(self.rtsp_source, "gpu_message", None)
+                if self.rtsp_source is not None else getattr(self, "gpu_message", None)),
+            "decode_mode": (
+                getattr(self.rtsp_source, "decode_mode", None)
+                if self.rtsp_source is not None else getattr(self, "decode_mode", None)),
+            "decode_message": (
+                getattr(self.rtsp_source, "gpu_message", None)
+                if self.rtsp_source is not None else getattr(self, "gpu_message", None)),
             "codec_gate_cpu": (
                 bool(getattr(self.rtsp_source, "codec_gate_cpu",
                              False))

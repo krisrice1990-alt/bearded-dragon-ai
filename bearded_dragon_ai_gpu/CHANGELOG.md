@@ -1,3 +1,30 @@
+## 1.12.16 (2026-10-25)
+
+- Automatic GPU decode switch (GPU build only): decode_mode replaces the
+  use_vaapi bool, default AUTO. AUTO runs the startup GPU check and switches
+  to GPU VA-API when a usable render node + H.264 profile is found, otherwise
+  to CPU automatically — no manual build choice, no toggle flip, no terminal.
+  OFF = CPU only (probes skipped), ON = force VA-API (fall back once).
+  Panel/diagnostics show the switch position and why in plain words.
+  Old use_vaapi True/False saved configs map to ON/OFF when no decode_mode
+  was saved; a saved decode_mode always wins.
+- Automatic GPU check (from the 1.12.14 auto-check build, now with the
+  switch): startup check enumerates /dev/dri/renderD*, probes VA-API H.264
+  via vainfo (added to the image), falls back to CPU without blackout.
+- Install-time limit, stated plainly: on a host with no /dev/dri at all,
+  Docker refuses this GPU build's devices mapping and the container never
+  starts, so the in-app switch cannot rescue it — install the CPU build
+  instead (one tap in the store). Single-build optional-device mechanisms
+  (video: true, device(...) dropdown) remain unverified for DRI and are not
+  relied on. Decode only, not model inference; H.264 only, H.265 -> CPU.
+
+- Live-feed fix (both builds, same as CPU 1.12.16): hero never leaves
+  the page (min-height + warm/promote only once decoded, born-ended
+  fix), plus Ingress MJPEG rescue (mjpegExtractFrames / runLiveParser
+  feeding live-rate live.mjpg frames as a blob img when the plain
+  <img> cannot decode through Ingress). Stills remain only the
+  s.live=false fallback.
+
 ## 1.12.15 (2026-10-25) — same audit fixes as CPU 1.12.15, GPU runtime intact
 
 - Same as CPU 1.12.15: blank-camera MQTT fallback to
@@ -5,7 +32,7 @@
   and conditional watchdog wording in main.py. GPU runtime
   (render-node enumeration, vainfo H.264 probe, codec gate,
   once-only CPU fallback, diagnostics) is unchanged.
-- Rollback: reinstall the CPU build 1.12.15.
+- Rollback: reinstall the CPU build 1.12.16.
 
 ## 1.12.14 (2026-10-25) — GPU build only (rebased onto 1.12.13)
 

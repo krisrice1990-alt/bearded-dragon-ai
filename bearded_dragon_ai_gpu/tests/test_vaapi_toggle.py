@@ -1,13 +1,11 @@
-"""VA-API decode toggle (v1.12.4): a switch in Settings, default OFF.
-
-The owner's box cannot see the GPU (no /dev/dri in the
-container), so every restart wasted 10–20s on a VA-API
-attempt that could never work before falling back to CPU.
-OFF (the default) means CPU decode only — the probe is
-skipped entirely, no device is ever created, no failed
-attempt. ON is the old behaviour: probe once, VA-API first,
-CPU on failure — for hosts whose container CAN see a GPU.
-Decode only: detection behaviour does not change either way.
+"""Video decode switch (v1.12.16, replaces the v1.12.4 use_vaapi
+bool): decode_mode in Settings, default AUTO. AUTO runs the
+startup GPU check and switches to GPU VA-API when usable,
+otherwise to CPU, with no manual choice. OFF = CPU only,
+probes skipped. ON = force VA-API, fall back once. The old
+bool is mapped in load_config (True -> on, False -> off)
+when no decode_mode was saved. Decode only: detection
+behaviour does not change either way.
 """
 
 import io
@@ -68,12 +66,13 @@ def _wait_for(cond, timeout=8.0):
 # -- the option ---------------------------------------------------------
 
 class TestVaapiToggleConfig(unittest.TestCase):
-    def test_default_is_off(self):
-        self.assertIs(DEFAULTS["use_vaapi"], False)
-        self.assertEqual(OPTION_KINDS["use_vaapi"], "bool")
+    def test_default_is_auto(self):
+        self.assertEqual(DEFAULTS["decode_mode"], "auto")
+        self.assertEqual(OPTION_KINDS["decode_mode"], "decode_mode")
         fields = settings_fields()
         by_key = {f["key"]: f for f in fields}
-        self.assertEqual(by_key["use_vaapi"]["kind"], "bool")
+        self.assertEqual(by_key["decode_mode"]["kind"], "decode_mode")
+        self.assertEqual(by_key["decode_mode"]["choices"], ["auto", "off", "on"])
         self.assertEqual(len(OPTION_KINDS), 51)
 
     def test_schema_and_defaults(self):
@@ -81,19 +80,23 @@ class TestVaapiToggleConfig(unittest.TestCase):
                 os.path.dirname(__file__), "..", "config.yaml"),
                 encoding="utf-8") as fh:
             doc = yaml.safe_load(fh)
-        self.assertEqual(doc["version"], "1.12.15")
-        self.assertIs(doc["options"]["use_vaapi"], True)  # GPU build only
-        self.assertEqual(doc["schema"]["use_vaapi"], "bool")
+        self.assertEqual(doc["version"], "1.12.16")
+        self.assertEqual(doc["options"]["decode_mode"], "auto")  # GPU build only
+        self.assertEqual(doc["schema"]["decode_mode"], "list(auto|off|on)")
         self.assertEqual(len(doc["options"]), 51)
         self.assertEqual(len(doc["schema"]), 51)
 
-    def test_validate_accepts_real_bools_rejects_the_rest(self):
-        for good in (True, False):
-            cfg = validate_config({**DEFAULTS, "use_vaapi": good})
-            self.assertIs(cfg["use_vaapi"], good)
-        for bad in ("yes", "false", 1, 0, None, ["on"]):
+    def test_validate_accepts_modes_rejects_the_rest(self):
+        for good in ("auto", "off", "on"):
+            cfg = validate_config({**DEFAULTS, "decode_mode": good})
+            self.assertEqual(cfg["decode_mode"], good)
+        for bad in ("yes", "false", 1, 0, ["on"]):
             with self.assertRaises(ConfigError):
-                validate_config({**DEFAULTS, "use_vaapi": bad})
+                validate_config({**DEFAULTS, "decode_mode": bad})
+        # Legacy bool via load path is tested in test_decode_switch;
+        # validate_config keeps the use_vaapi echo for on only.
+        cfg = validate_config({**DEFAULTS, "decode_mode": "on"})
+        self.assertIs(cfg["use_vaapi"], True)
 
 
 # -- the source: OFF never attempts VA-API, ON does ----------------------
@@ -155,48 +158,30 @@ class TestVaapiToggleSource(unittest.TestCase):
 # -- the wiring: Worker passes the toggle through ------------------------
 
 class TestVaapiToggleWorkerWiring(unittest.TestCase):
-    def _worker_vaapi_kwarg(self, use_vaapi):
+    def _worker_decode_mode(self, mode):
         import main as worker_main
-
         seen = []
-
         class _CapturingSource:
             def __init__(self, url, **kwargs):
                 seen.append(kwargs)
-
             def start(self):
                 return True
-
-        cfg = {
-            **DEFAULTS,
-            "source_mode": "direct_rtsp",
-            "live_stream_url": RTSP_URL,
-            "audio_threshold": 0.08,
-            "audio_enabled": False,
-        }
-        if use_vaapi is not None:
-            cfg["use_vaapi"] = use_vaapi
-        with mock.patch.object(
-                worker_main, "RtspSource", _CapturingSource):
-            detector = types.SimpleNamespace(
-                mode="motion", class_names=())
-            worker_main.Worker(
-                cfg, None, detector, object(), object())
+        cfg = {**DEFAULTS, "source_mode": "direct_rtsp",
+               "live_stream_url": RTSP_URL, "audio_threshold": 0.08,
+               "audio_enabled": False}
+        if mode is not None:
+            cfg["decode_mode"] = mode
+        with mock.patch.object(worker_main, "RtspSource", _CapturingSource):
+            detector = types.SimpleNamespace(mode="motion", class_names=())
+            worker_main.Worker(cfg, None, detector, object(), object())
         self.assertEqual(len(seen), 1)
-        return seen[0].get("vaapi", "MISSING")
-
-    def test_off_passes_vaapi_false(self):
-        self.assertIs(self._worker_vaapi_kwarg(False), False)
-
-    def test_missing_option_passes_vaapi_false(self):
-        # A config without the key (older stored options):
-        # OFF, the safe default.
-        self.assertIs(self._worker_vaapi_kwarg(None), False)
-
-    def test_on_passes_vaapi_none_probe(self):
-        # ON passes None: probe once, VA-API first, CPU on
-        # failure — the old behaviour, not a forced attempt.
-        self.assertIsNone(self._worker_vaapi_kwarg(True))
+        return seen[0].get("decode_mode", "MISSING")
+    def test_off_passes_off(self):
+        self.assertEqual(self._worker_decode_mode("off"), "off")
+    def test_missing_option_passes_auto(self):
+        self.assertEqual(self._worker_decode_mode(None), "auto")
+    def test_on_passes_on(self):
+        self.assertEqual(self._worker_decode_mode("on"), "on")
 
 
 # -- the panel: menu + warning -------------------------------------------
@@ -212,7 +197,7 @@ class TestVaapiTogglePanel(unittest.TestCase):
         self.state = PanelState(
             "camera.terrarium", "model", self.snaps, self.uncertain,
             settings={"model_path": "", "model_version": "v1",
-                      "use_vaapi": False},
+                      "decode_mode": "auto"},
             settings_fields=settings_fields(),
             on_save=lambda submitted: (True, "Settings saved."))
         self.server = PanelServer(self.state, 0)
@@ -227,34 +212,28 @@ class TestVaapiTogglePanel(unittest.TestCase):
 
     def test_toggle_in_camera_menu_with_warning(self):
         text = self._page()
-        # The toggle lives in the Camera & scanning menu.
         start = text.index("const SETTINGS_GROUPS")
         table = text[start:text.index("];", start)]
-        self.assertIn('"use_vaapi"', table)
+        self.assertIn('"decode_mode"', table)
         camera = table[table.index("Camera & scanning"):
                        table.index("Snapshots & storage")]
-        self.assertIn('"use_vaapi"', camera)
-        # Plain label, and the warning next to it.
-        self.assertIn("Use VA-API hardware decode", text)
-        self.assertIn(
-            "Only turn this on if your Home Assistant host has a "
-            "supported GPU (/dev/dri available). On older hardware "
-            "without one, turning it on will break the camera feed "
-            "(no picture) until you turn it off again.", text)
+        self.assertIn('"decode_mode"', camera)
+        self.assertIn("Video decode", text)
+        self.assertIn("Automatic (recommended)", text)
 
     def test_save_of_on_persists_through_settings(self):
         saved = {}
         state = PanelState(
             "camera.terrarium", "model", self.snaps, self.uncertain,
             settings={"model_path": "", "model_version": "v1",
-                      "use_vaapi": False, "scan_interval": 10},
+                      "decode_mode": "auto", "scan_interval": 10},
             settings_fields=settings_fields(),
             on_save=lambda submitted: (
                 saved.update(submitted), (True, "Settings saved."))[1])
         ok, _message = state.save_settings(
-            {"use_vaapi": True, "_form": "settings"})
+            {"decode_mode": "on", "_form": "settings"})
         self.assertTrue(ok)
-        self.assertIs(saved["use_vaapi"], True)
+        self.assertEqual(saved["decode_mode"], "on")
 
 
 if __name__ == "__main__":

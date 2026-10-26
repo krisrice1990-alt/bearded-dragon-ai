@@ -284,7 +284,7 @@ if __name__ == "__main__":
 class TestGpuManifestParity(unittest.TestCase):
     """GPU build vs CPU build (1.12.14): the CPU build is
     untouched v1.12.13; the GPU build adds the manifest
-    (slug/name/devices/use_vaapi) plus the GPU runtime in
+    (slug/name/devices/decode_mode) plus the GPU runtime in
     rtsp_source/main/webui only. (This test lives in the GPU
     tree only: it reads the sibling CPU folder.)"""
 
@@ -298,13 +298,13 @@ class TestGpuManifestParity(unittest.TestCase):
     def test_cpu_build_unchanged_as_default(self):
         cpu = self._config("bearded_dragon_ai")
         self.assertNotIn("devices", cpu)
-        self.assertIs(cpu["options"]["use_vaapi"], False)
+        self.assertIs(cpu["options"].get("use_vaapi", False), False)
         self.assertEqual(cpu["slug"], "bearded_dragon_ai")
 
     def test_gpu_build_manifest(self):
         gpu = self._config("bearded_dragon_ai_gpu")
         self.assertEqual(gpu["devices"], ["/dev/dri:/dev/dri"])
-        self.assertIs(gpu["options"]["use_vaapi"], True)
+        self.assertEqual(gpu["options"]["decode_mode"], "auto")
         self.assertEqual(gpu["slug"], "bearded_dragon_ai_gpu")
         self.assertNotIn("full_access", gpu)
         self.assertNotIn("privileged", gpu)

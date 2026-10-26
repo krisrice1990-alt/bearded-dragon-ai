@@ -841,6 +841,11 @@ def form_values(fields, **overrides):
             # a real version, never "x" (validate_config rightly
             # refuses it).
             values[field["key"]] = "v1"
+        elif kind == "decode_mode":
+            # v1.12.16: the decode switch — a plausible submit
+            # is a real mode, never "x" (validate_config
+            # rightly refuses it).
+            values[field["key"]] = "auto"
         elif kind == "password":
             values[field["key"]] = ""
         elif field["key"] in ("quiet_hours_start", "quiet_hours_end"):
@@ -986,7 +991,7 @@ class TestPanelSettingsForm(PanelStateCase):
     EXPECTED_GROUPS = [
         ("Camera & scanning",
          ["source_mode", "camera_entity", "scan_interval",
-          "analysis_width", "live_stream_url", "use_vaapi",
+          "analysis_width", "live_stream_url", "decode_mode",
           "audio_enabled", "audio_threshold"]),
         ("AI model", ["model_version"]),
         ("Snapshots & storage",
@@ -1141,7 +1146,7 @@ class TestPanelSettingsForm(PanelStateCase):
         # the values survive every save. v1.12.3 brings the AI
         # model menu back slim — model_version only — so the
         # menus group 24 keys. v1.12.4 adds the VA-API decode
-        # toggle (use_vaapi) to Camera & scanning, so the
+        # switch (decode_mode) to Camera & scanning, so the
         # menus group 25 keys.
         self.assertEqual(len(OPTION_KINDS), 51)
         self.assertEqual(len(flat), 25)

@@ -1,3 +1,20 @@
+## 1.12.16 (2026-10-25) — live feed stays live
+
+- Live-feed fix (both builds): hero never leaves the page — min-height
+  floor + pinHeroHeight, every transition warms the next picture hidden
+  and promotes it only once decoded, so no collapse / page jump on
+  stills->live, live->stills, or stills refresh. Warm-swapped stream
+  born-ended bug fixed (promoted stream is born live, not ended).
+- Ingress MJPEG rescue: when a plain <img src=live.mjpg> cannot decode
+  (Supervisor strips the multipart boundary from Content-Type), the
+  page fetches the same live.mjpg body itself and parses JPEG frames
+  (mjpegExtractFrames / runLiveParser) as a live blob img — live-rate
+  video from live.mjpg, chip still ● LIVE, not scan-rate stills and
+  not the snaps gallery. Stills (frame.jpg) remain only the fallback
+  when s.live is false, chip Latest frame / Snapshots, as before.
+- No chunked-framing revert, no server stream change, no Teach card
+  change, no GPU/VA-API change in this build.
+
 # Changelog
 
 ## 1.12.15 (2026-10-25) — audit fixes: blank-camera MQTT, README rename/docs, watchdog wording

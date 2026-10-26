@@ -593,7 +593,8 @@ _PAGE_HTML = r"""
   .badge .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
   .sub { color: var(--secondary-text-color); font-size: 13px; }
   .hero { position: relative; border-radius: 12px; overflow: hidden;
-          background: #000; border: 1px solid var(--divider-color); }
+          background: #000; border: 1px solid var(--divider-color);
+          min-height: 200px; }
   .artbanner { margin: 0 0 12px; border-radius: 12px; overflow: hidden;
                border: 1px solid var(--divider-color); }
   .artbanner img { width: 100%; height: 72px; object-fit: cover; display: block; }
@@ -1279,6 +1280,147 @@ function armLiveImg(el){
     }
   };
 }
+// v1.12.16 live fix: hero persistence + Ingress MJPEG rescue.
+// (a) pinHeroHeight: once a picture has a real height, the hero
+// keeps that height as its floor, so a swap can never collapse
+// the page (the 1.12.13 video: hero gone at 5.5s, back at 6.0s,
+// page jumped up — the hero's height was only its img's height,
+// and every swap removed the old img before the new one decoded).
+// (b) promoteHeroImg / warmHeroImg: EVERY transition warms the
+// next picture hidden and only promotes it once it has decoded
+// (naturalWidth > 0 for an img, onload for a still). The old
+// picture stays visible meanwhile. No transition ever removes
+// the current picture first. That is the whole collapse fix,
+// independent of which transition triggered a given blink.
+// (c) Ingress MJPEG rescue: Supervisor strips the multipart
+// boundary from the Content-Type header (verified in current
+// Supervisor main: _RESPONSE_HEADERS_FILTER drops Content-Type,
+// re-set to the bare type), so a plain <img src=live.mjpg>
+// can never decode through Ingress — the response body still
+// carries the --frame delimiters, but the browser has no
+// boundary to parse them with. Reverting chunked -> close
+// cannot fix that: the strip is framing-independent. So when
+// an <img> MJPEG attempt proves it cannot decode (created,
+// still naturalWidth 0 past LIVE_MJPEG_PROOF_MS, status still
+// live), the page fetches the SAME live.mjpg body itself and
+// parses it with mjpegExtractFrames (SOI..EOI JPEGs, the same
+// split the server's _extract_jpeg uses), feeding each frame
+// to a live img as a blob URL. That is still live video —
+// live-rate frames from live.mjpg, chip still ● LIVE — not
+// scan-rate stills, and not the snaps gallery. Stills
+// (frame.jpg, refreshed only when frame_at changes) remain
+// ONLY the fallback when s.live is false: chip "Latest
+// frame" / "Snapshots" then means exactly that, as before.
+const LIVE_MJPEG_PROOF_MS = 5000;
+let liveParserAbort = null;
+let liveParserRunning = false;
+let liveParserImg = null;
+let liveParserFrameAt = 0;
+let liveParserBackoffUntil = 0;
+let frameImgPending = null;
+let frameImgPendingSince = 0;
+let frameImgPendingAt = "";
+function pinHeroHeight(){
+  try {
+    const h = $("hero");
+    if (h && h.offsetHeight > 0) h.style.minHeight = h.offsetHeight + "px";
+  } catch (e) { /* a stub DOM without layout must not break the page */ }
+}
+function promoteHeroImg(next){
+  const hero = $("hero");
+  hero.querySelectorAll("img").forEach(i => { if (i !== next) i.remove(); });
+  if (next.parentElement) next.remove();
+  next.style.visibility = ""; next.style.position = "";
+  hero.prepend(next);
+  pinHeroHeight();
+  return next;
+}
+function warmHeroImg(kind, src){
+  const pend = document.createElement("img");
+  pend.dataset.kind = kind;
+  pend.alt = kind === "live" ? "Live camera view" : "Latest frame the detector saw";
+  pend.style.visibility = "hidden"; pend.style.position = "absolute";
+  $("hero").appendChild(pend);
+  pend.src = src;
+  return pend;
+}
+function mjpegExtractFrames(bytes, state){
+  const buf = state.buf ? state.buf.concat(Array.from(bytes)) : Array.from(bytes);
+  const frames = [];
+  let start = 0;
+  while (true){
+    let soi = -1;
+    for (let i = start; i + 1 < buf.length; i++){
+      if (buf[i] === 0xFF && buf[i + 1] === 0xD8){ soi = i; break; }
+    }
+    if (soi < 0){ start = buf.length; break; }
+    let eoi = -1;
+    for (let i = soi + 2; i + 1 < buf.length; i++){
+      if (buf[i] === 0xFF && buf[i + 1] === 0xD9){ eoi = i + 1; break; }
+    }
+    if (eoi < 0){ start = soi; break; }
+    frames.push(new Uint8Array(buf.slice(soi, eoi + 1)));
+    start = eoi + 1;
+  }
+  state.buf = buf.slice(start);
+  if (state.buf.length > 4194304) state.buf = [];
+  return frames;
+}
+async function runLiveParser(){
+  if (liveParserRunning) return;
+  liveParserRunning = true;
+  const ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+  liveParserAbort = ctrl;
+  try {
+    const r = await fetch("live.mjpg", {cache: "no-store", signal: ctrl ? ctrl.signal : undefined});
+    if (!r.ok || !r.body) throw new Error("live parser fetch failed");
+    const reader = r.body.getReader();
+    const state = {buf: []};
+    let prevBlob = null;
+    while (true){
+      const step = await reader.read();
+      if (step.done) break;
+      if (!step.value) continue;
+      const frames = mjpegExtractFrames(step.value, state);
+      for (const f of frames){
+        let url;
+        try {
+          const blob = new Blob([f], {type: "image/jpeg"});
+          url = URL.createObjectURL(blob);
+        } catch (e) {
+          let bin = "";
+          for (let i = 0; i < f.length; i++) bin += String.fromCharCode(f[i]);
+          url = "data:image/jpeg;base64," + btoa(bin);
+        }
+        if (!liveParserImg){
+          liveParserImg = document.createElement("img");
+          liveParserImg.dataset.kind = "live"; liveParserImg.alt = "Live camera view";
+          liveParserImg.style.visibility = "hidden"; liveParserImg.style.position = "absolute";
+          liveParserImg.onload = function(){ pinHeroHeight(); };
+          $("hero").appendChild(liveParserImg);
+        }
+        const wasVisible = liveParserImg.style.visibility !== "hidden";
+        liveParserImg.src = url;
+        if (!wasVisible) promoteHeroImg(liveParserImg);
+        liveParserFrameAt = Date.now();
+        if (prevBlob && typeof URL !== "undefined" && URL.revokeObjectURL){
+          try { URL.revokeObjectURL(prevBlob); } catch (e) {}
+        }
+        prevBlob = (url.indexOf("blob:") === 0) ? url : null;
+      }
+    }
+  } catch (e) {
+    liveParserBackoffUntil = Date.now() + 30000;
+  } finally {
+    liveParserRunning = false; liveParserAbort = null;
+  }
+}
+function maybeStartLiveParser(s){
+  if (liveParserRunning) return;
+  if (Date.now() < liveParserBackoffUntil) return;
+  if (!s || !s.live) return;
+  runLiveParser();
+}
 function setHero(s){
   lastHeroStatus = s;
   if (s.live) liveFalseSince = 0;
@@ -1301,9 +1443,7 @@ function setHero(s){
       if (liveImgPending.naturalWidth > 0){
         const next = liveImgPending;
         liveImgPending = null; liveImgPendingSince = 0;
-        hero.querySelectorAll("img").forEach(i => i.remove());
-        next.style.visibility = ""; next.style.position = "";
-        hero.prepend(next);
+        promoteHeroImg(next);
         armLiveImg(next);
         liveImgEnded = false;
         liveImgCreatedAt = Date.now();
@@ -1311,6 +1451,7 @@ function setHero(s){
         img = next;
       } else if (Date.now() - liveImgPendingSince > LIVE_PENDING_TIMEOUT_MS){
         dropLivePending(); noteLiveEndedRetire();
+        maybeStartLiveParser(s);
       }
       const nf = $("noframe"); if (nf) nf.style.display = "none";
       return;
@@ -1326,23 +1467,30 @@ function setHero(s){
       pend.style.visibility = "hidden"; pend.style.position = "absolute";
       pend.onerror = function(){
         if (liveImgPending !== pend) return;
+        const onlyImg = hero.querySelectorAll("img").every(i => i === pend);
         dropLivePending(); noteLiveEndedRetire();
-        if (lastHeroStatus) setHero(lastHeroStatus);
+        if (onlyImg){
+          liveImgFailed = true; liveImgFailedAt = Date.now();
+          if (lastHeroStatus) setHero(lastHeroStatus);
+        } else {
+          maybeStartLiveParser(lastHeroStatus);
+        }
       };
       pend.onload = function(){
         if (liveImgPending !== pend) return;
         if (pend.naturalWidth > 0){
-          const since = liveImgPendingSince;
           liveImgPending = null; liveImgPendingSince = 0;
-          hero.querySelectorAll("img").forEach(i => i.remove());
-          pend.style.visibility = ""; pend.style.position = "";
-          hero.prepend(pend);
+          promoteHeroImg(pend);
           armLiveImg(pend);
-          liveImgEnded = true; liveImgCreatedAt = since;
-          liveImgEndedAt = Date.now();
+          // A promoted stream is born LIVE, not born ended:
+          // the old code set liveImgEnded=true here, so the
+          // very next tick warmed yet another replacement —
+          // endless swap churn on every tick.
+          liveImgEnded = false; liveImgCreatedAt = Date.now();
+          liveImgEndedAt = 0;
         } else {
           dropLivePending(); noteLiveEndedRetire();
-          if (lastHeroStatus) setHero(lastHeroStatus);
+          maybeStartLiveParser(lastHeroStatus);
         }
       };
       liveImgPending = pend; liveImgPendingSince = Date.now();
@@ -1351,8 +1499,18 @@ function setHero(s){
       const nf = $("noframe"); if (nf) nf.style.display = "none";
       return;
     }
-    if (!img || img.dataset.kind !== "live"){
-      hero.querySelectorAll("img").forEach(i => i.remove());
+    if (liveParserImg && liveParserFrameAt > 0){
+      // The parser owns the live surface (see above): it
+      // delivered live frames the <img> could not decode.
+      // Do not warm another <img> over it.
+      if (img && img.naturalWidth > 0) pinHeroHeight();
+      const nf = $("noframe"); if (nf) nf.style.display = "none";
+      return;
+    }
+    if (!img){
+      // No picture at all: create the live img directly, as
+      // before — there is nothing to collapse from, and the
+      // hero's min-height floor covers its first load.
       img = document.createElement("img");
       img.dataset.kind = "live"; img.alt = "Live camera view";
       armLiveImg(img);
@@ -1361,12 +1519,70 @@ function setHero(s){
       liveImgEndedAt = 0;
       img.src = "live.mjpg"; hero.prepend(img);
       const nf = $("noframe"); if (nf) nf.style.display = "none";
+      return;
+    }
+    if (img.dataset.kind !== "live"){
+      // Warm the MJPEG img hidden; the current picture
+      // (a still, or a previous live frame) stays visible
+      // until this one decodes. The old code removed the
+      // current picture here and showed a 0-height <img>
+      // until its first part decoded — through Ingress
+      // that first part may never decode, which is a
+      // collapsed hero, not a live view.
+      if (!liveImgPending){
+        liveImgPending = warmHeroImg("live", "live.mjpg");
+        liveImgPendingSince = Date.now();
+        liveImgPending.onerror = function(){
+          const onlyImg = hero.querySelectorAll("img").every(i => i === liveImgPending);
+          dropLivePending(); noteLiveEndedRetire();
+          if (onlyImg){
+            liveImgFailed = true; liveImgFailedAt = Date.now();
+            if (lastHeroStatus) setHero(lastHeroStatus);
+          } else {
+            maybeStartLiveParser(lastHeroStatus);
+          }
+        };
+        // Note: the pending img is promoted by the tick
+        // above when naturalWidth > 0; onload is only a
+        // second chance (a clean stream end).
+        liveImgPending.onload = function(){
+          if (liveImgPending && liveImgPending.naturalWidth > 0){
+            const next = liveImgPending;
+            liveImgPending = null; liveImgPendingSince = 0;
+            promoteHeroImg(next); armLiveImg(next);
+            liveImgEnded = false; liveImgCreatedAt = Date.now();
+            liveImgEndedAt = 0;
+          }
+        };
+      }
+      const nf = $("noframe"); if (nf) nf.style.display = "none";
+      return;
+    }
+    // A live img is showing. Pin its height, and if it has
+    // never decoded past the proof window while the source
+    // is still live, rescue it with the parser — do not
+    // tear it down and do not fall to stills.
+    if (img.naturalWidth > 0) pinHeroHeight();
+    else if (liveImgCreatedAt > 0 &&
+             Date.now() - liveImgCreatedAt > LIVE_MJPEG_PROOF_MS){
+      maybeStartLiveParser(s);
     }
     return;
   }
-  dropLivePending();
+  if (liveParserAbort){ try { liveParserAbort.abort(); } catch (e) {} liveParserAbort = null; }
   $("chipmode").textContent = s.live_mode === "snapshots"
     ? "Snapshots" : "Latest frame";
+  // A live pending is dropped only when there is a visible
+  // picture to keep, or when it has timed out. If it is the
+  // only img in the hero, dropping it would empty the hero
+  // on a transient gap — exactly the collapse this fix
+  // removes — so it is kept until it decodes or times out.
+  if (liveImgPending){
+    const visibleImg = hero.querySelectorAll("img").find(
+      i => i !== liveImgPending && i.style.visibility !== "hidden");
+    if (visibleImg || Date.now() - liveImgPendingSince > LIVE_PENDING_TIMEOUT_MS)
+      dropLivePending();
+  }
   // v1.12.5: a transient gap (RTSP reconnect, stall) makes
   // live false for a tick or two — that must NOT tear the
   // live stream down. A live img that has not itself failed
@@ -1389,37 +1605,78 @@ function setHero(s){
   const liveDeadMs = liveFalseSince ? Date.now() - liveFalseSince : 0;
   if (img && img.dataset.kind === "live" && !liveImgFailed &&
       !liveEndedActionable() && liveDeadMs <= LIVE_DEAD_MS) return;
-  if (img && img.dataset.kind === "live"){
-    if (liveEndedActionable()) noteLiveEndedRetire();
-    img.remove(); img = null;
+  if (img && img.dataset.kind === "live" && liveParserImg === img){
+    // Parser surface retiring: it is still the newest live
+    // picture; the warmed still below replaces it only
+    // once it decodes, so fall through to warming, not removal.
+    img = null;
   }
   if (!s.has_frame){
     // No frame at all: say so in plain words. The "Waiting
     // for the first frame…" box is in the served page; make
     // sure it is visible here — a previous live img hid it,
     // and a blank hero with no message looks broken.
+    // Removing the (dead) picture here is not a collapse:
+    // the noframe box itself gives the hero its height.
+    if (img) img.remove();
     const nf = $("noframe"); if (nf) nf.style.display = "";
     return;
   }
-  const nf = $("noframe"); if (nf) nf.style.display = "none";
-  if (!img){
-    img = document.createElement("img");
-    img.dataset.kind = "frame"; img.alt = "Latest frame the detector saw";
-    // The still itself can fail to load (a transient drop of
-    // frame.jpg): mark it so the next tick re-fetches it with
-    // a fresh cache-buster, instead of leaving a broken icon.
-    img.onerror = function(){ frameImgFailed = true; };
-    hero.prepend(img);
+  // Stills fallback (s.live is false): warm the new still
+  // hidden and promote it only on load. The old picture —
+  // live or previous still — stays visible meanwhile, so a
+  // still refresh can never collapse the hero, and a failed
+  // still never replaces a good picture with a broken icon.
+  // A still that is already showing and current needs nothing.
+  if (img && img.dataset.kind === "frame" && !frameImgFailed &&
+      s.frame_at === lastFrameAt && img.src) {
+    const nf0 = $("noframe"); if (nf0) nf0.style.display = "none";
+    return;
   }
-  // A frame img never sits without a src (v1.12.7): assign
-  // one when it has none (just created, or the second
-  // fallback inside one scan cycle), when a newer frame
-  // arrived, or when the still's own load failed. The
-  // frame_at guard still stops the still being re-fetched on
-  // every tick when nothing changed.
-  if (!img.src || s.frame_at !== lastFrameAt || frameImgFailed){
+  if (frameImgPending){
+    if (frameImgPending.naturalWidth > 0){
+      const next = frameImgPending;
+      frameImgPending = null; frameImgPendingSince = 0;
+      lastFrameAt = frameImgPendingAt; frameImgFailed = false;
+      promoteHeroImg(next);
+      const nf1 = $("noframe"); if (nf1) nf1.style.display = "none";
+    } else if (Date.now() - frameImgPendingSince > LIVE_PENDING_TIMEOUT_MS){
+      frameImgPending = null; frameImgFailed = true;
+    }
+    return;
+  }
+  if (!img){
+    // No picture at all yet: create the still directly, as
+    // before — there is nothing to collapse from.
+    const direct = document.createElement("img");
+    direct.dataset.kind = "frame"; direct.alt = "Latest frame the detector saw";
+    direct.onerror = function(){ frameImgFailed = true; };
+    direct.src = "frame.jpg?t=" + Date.now();
+    hero.prepend(direct);
     lastFrameAt = s.frame_at; frameImgFailed = false;
-    img.src = "frame.jpg?t=" + Date.now();
+    const nf3 = $("noframe"); if (nf3) nf3.style.display = "none";
+    return;
+  }
+  if (img.dataset.kind !== "frame" || frameImgFailed ||
+      s.frame_at !== lastFrameAt){
+    frameImgPendingAt = s.frame_at;
+    frameImgPending = warmHeroImg("frame", "frame.jpg?t=" + Date.now());
+    frameImgPendingSince = Date.now();
+    frameImgPending.onerror = function(){
+      const dead = frameImgPending;
+      frameImgPending = null; frameImgFailed = true;
+      if (dead) dead.remove();
+    };
+    frameImgPending.onload = function(){
+      if (frameImgPending && frameImgPending.naturalWidth > 0){
+        const next = frameImgPending;
+        frameImgPending = null; frameImgPendingSince = 0;
+        lastFrameAt = frameImgPendingAt; frameImgFailed = false;
+        promoteHeroImg(next);
+        const nf2 = $("noframe"); if (nf2) nf2.style.display = "none";
+      } else { const dead = frameImgPending; frameImgPending = null; frameImgFailed = true; if (dead) dead.remove(); }
+    };
+    return;
   }
 }
 // Show the detection (v1.7.1): one shared painter for the

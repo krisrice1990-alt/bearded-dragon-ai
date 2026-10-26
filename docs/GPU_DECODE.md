@@ -137,3 +137,21 @@ All of these, not just one:
   CPU build (Bearded Dragon Detector, no "(GPU)"). Settings
   and the model in `/share` are kept; the CPU build is the
   same code, so nothing is lost by going back.
+
+## Automatic GPU switch (v1.12.16, GPU build only)
+
+decode_mode replaces the old use_vaapi bool. Default AUTO: at startup
+the app runs the automatic GPU check and switches to GPU VA-API when a
+usable render node + H.264 profile is found, otherwise to CPU
+automatically — no manual build choice inside the app, no toggle flip,
+no terminal. OFF = CPU only (probes skipped). ON = force VA-API, fall
+back to CPU once on failure. Panel/diagnostics show the switch position
+and why, e.g. "Decode: GPU (auto) — /dev/dri/renderD128, driver
+radeonsi, H.264 VA-API yes" or "Decode: CPU (auto) — no GPU found,
+switched automatically".
+
+Install-time limit, unchanged: on a host with no /dev/dri at all, Docker
+refuses this GPU build's devices mapping and the container never starts,
+so the in-app switch cannot rescue it — install the CPU build instead
+(one tap in the store). Decode only, not model inference; H.264 only,
+H.265 -> CPU.

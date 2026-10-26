@@ -341,6 +341,8 @@ class RtspSource:
                  reconnect_delay_s: float = 5.0,
                  vaapi: bool | None = None,
                  dri_dir: str = "/dev/dri",
+                 gpu_check: dict | None = None,
+                 decode_mode: str | None = None,
                  stream_codec: str | None = None,
                  codec_probe=None):
         # The URL is a credential: stored for ffmpeg only, never
@@ -373,13 +375,79 @@ class RtspSource:
         self.stream_codec: str | None = None
         self.codec_gate_cpu = False
         self.vaapi_probe_reason: str | None = None
-        if vaapi is False:
+        # Automatic startup check (app/gpu_check.py, run by
+        # main at startup and passed in here): when it says
+        # no GPU, that is final — no legacy renderD128
+        # attempt, no wasted VA-API spawn, no loop. When no
+        # check was passed (old callers/tests), the previous
+        # probe behaviour is kept unchanged.
+        self.gpu_check: dict | None = gpu_check
+        # Decode switch (v1.12.16): decode_mode wins over the
+        # legacy vaapi bool. auto = gpu_check decides, no
+        # attempt when it says no GPU. off = CPU only, probes
+        # skipped, check reported not acted on. on = force
+        # VA-API, fall back once on failure. None = legacy
+        # vaapi behaviour, for old callers/tests.
+        if decode_mode is not None:
+            self.decode_mode = str(decode_mode).strip().lower()
+            if self.decode_mode == "off":
+                self._use_vaapi = False
+            elif self.decode_mode == "on":
+                if gpu_check is not None and gpu_check.get("usable"):
+                    self._use_vaapi = True
+                    self.render_node = gpu_check.get("node")
+                    self.vaapi_driver = gpu_check.get("driver")
+                else:
+                    self._use_vaapi = True
+                    nodes = find_render_nodes(dri_dir)
+                    self.render_node = nodes[0] if nodes else VAAPI_RENDER_NODE
+            elif self.decode_mode == "auto":
+                if gpu_check is not None:
+                    if gpu_check.get("usable"):
+                        self._use_vaapi = True
+                        self.render_node = gpu_check.get("node")
+                        self.vaapi_driver = gpu_check.get("driver")
+                    else:
+                        self._use_vaapi = False
+                        self.vaapi_probe_reason = (
+                            gpu_check.get("message")
+                            or "no VA-API render node found")
+                else:
+                    probe = vaapi_probe(dri_dir)
+                    if probe is not None:
+                        self._use_vaapi = True
+                        self.render_node = probe["node"]
+                        self.vaapi_driver = probe["driver"]
+                    elif vaapi_available():
+                        self._use_vaapi = True
+                        self.render_node = VAAPI_RENDER_NODE
+                    else:
+                        self._use_vaapi = False
+                        self.vaapi_probe_reason = "no VA-API render node found"
+            else:
+                self.decode_mode = "auto"
+                self._use_vaapi = False
+        elif vaapi is False:
+            self.decode_mode = "off"
             self._use_vaapi = False
         elif vaapi is True:
+            self.decode_mode = "on"
             self._use_vaapi = True
             nodes = find_render_nodes(dri_dir)
             self.render_node = nodes[0] if nodes else VAAPI_RENDER_NODE
+        elif gpu_check is not None:
+            self.decode_mode = "auto"
+            if gpu_check.get("usable"):
+                self._use_vaapi = True
+                self.render_node = gpu_check.get("node")
+                self.vaapi_driver = gpu_check.get("driver")
+            else:
+                self._use_vaapi = False
+                self.vaapi_probe_reason = (
+                    gpu_check.get("message")
+                    or "no VA-API render node found")
         else:
+            self.decode_mode = "auto"
             probe = vaapi_probe(dri_dir)
             if probe is not None:
                 self._use_vaapi = True
@@ -457,6 +525,28 @@ class RtspSource:
     def hwaccel(self) -> str:
         """Which decode is in use: "vaapi" (GPU) or "cpu"."""
         return "vaapi" if self._use_vaapi else "cpu"
+
+    @property
+    def gpu_message(self) -> str:
+        """Plain-word GPU line for panel/diagnostics.
+
+        Falls back to the startup check's message, so a
+        GPU build with no GPU visible says so in words,
+        instead of a bare "CPU".
+        """
+        try:
+            from decode_switch import decode_message as _dm
+            return _dm(
+                getattr(self, "decode_mode", "auto"), self.hwaccel,
+                self.gpu_check, fallback=self.vaapi_fallback,
+                codec_gate_cpu=self.codec_gate_cpu,
+                stream_codec=self.stream_codec)
+        except Exception:
+            if self.vaapi_fallback:
+                return "VA-API failed, fell back to CPU"
+            if self.gpu_check is not None:
+                return str(self.gpu_check.get("message") or "CPU decode")
+            return "VA-API (GPU)" if self._use_vaapi else "CPU decode"
 
     # -- lifecycle ------------------------------------------------------
 
