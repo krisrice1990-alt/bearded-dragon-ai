@@ -1,3 +1,39 @@
+## 1.12.17 (2026-10-25) — Teach live card rescue + frozen/slow live fix
+
+- Teach live card (both builds): the v1.12.16 hero rescue is now
+  applied to Teach too. A Teach <img> MJPEG error, or a silent
+  0-width MJPEG past the 5s proof window, starts the Teach parser
+  (same mjpegExtractFrames logic, live-rate blob frames, hint
+  still "Live through RTSP stream") instead of flipping straight
+  to Snapshots. Snapshots come only after the parser also fails,
+  and the live picture is kept while the still warms, promoted
+  only once it decodes. Teach livewrap has a 200px min-height
+  floor, so a swap can never collapse the card.
+- Frozen live (both builds): a parser stream that ended used to
+  freeze the hero on its last frame forever, chip LIVE, status
+  fresh -- the parser-owned branch returned without a staleness
+  check. Now a parser frame stale past 10s restarts the parser
+  (30s abort if running yet stale). A decoded-then-stalled plain
+  <img> (no part times are visible to JS) gets a 60s safeguard:
+  the parser is tried, promoting only on its first frame, so a
+  healthy img is never removed for a failed parser.
+- Slow live: the source is 2 fps by design (ffmpeg fps=2), so
+  "live" is 2 fps, never 30 fps -- that is not a bug to chase
+  in the panel. What the panel did add: blob only the newest
+  frame of a buffered chunk (no blob churn on bursts), and run
+  a parser only on its own tab (Live parser on Live, Teach
+  parser on Teach) -- render() ticks every tab every 3s, so an
+  ungated Teach parser would have doubled the hero parser.
+  Aborting a parser for a tab switch sets no backoff, so
+  returning to a tab retries at once.
+- Teach draw-the-box unchanged: filing still freezes a
+  liveframe.jpg frame with its freeze id; the rescue changes
+  only what picture is shown, never what frame gets filed.
+- No server stream change, no GPU/VA-API change (GPU decode
+  switch from 1.12.16 intact), no MQTT/Learn/Kaggle change.
+
+- GPU build only: decode_mode auto/off/on from 1.12.16 unchanged.
+
 ## 1.12.16 (2026-10-25)
 
 - Automatic GPU decode switch (GPU build only): decode_mode replaces the

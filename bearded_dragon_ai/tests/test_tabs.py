@@ -244,9 +244,12 @@ class TestTabScript(unittest.TestCase):
         lines = [line for line in script.splitlines()
                  if '"tab-"' in line]
         self.assertEqual(lines, ['    const pane = $("tab-" + t);'])
-        self.assertEqual(len(re.findall(r"activeTab", script)), 4)
-        # (definition, the call in showTab, and the header
-        # comment naming it — all three are in the tab block).
+        self.assertEqual(len(re.findall(r"activeTab", script)), 12)
+        # (definition, the saved-tab restore, the assignment in
+        # showTab, the call in showTab, plus eight reads in the
+        # parser tab-gates: hero maybeStart, Teach parser loop,
+        # Teach maybeStart, Teach render gate — reads only, so
+        # a tick still never switches tabs.)
         self.assertEqual(
             len(re.findall(r"ensureSettingsPane\(", script)), 3)
         self.assertIn("function ensureSettingsPane(){", script)
@@ -724,8 +727,14 @@ vm.createContext(sandbox);
   check(heroImg() !== null && heroImg().dataset.kind === "frame" &&
         heroImg().src.indexOf("frame.jpg") === 0,
         "hero falls back to the newest still frame when the live load fails");
-  check(el("teachlive").innerHTML.indexOf("Snapshots") !== -1,
-        "teach card falls back to snapshots when the live load fails");
+  // Teach rescue (post-v1.12.16): a failed live.mjpg load no
+  // longer flips the Teach card straight to snapshots -- through
+  // Ingress the plain <img> can fail while the stream is fine,
+  // so the Teach parser is tried first; snapshots come only
+  // after the parser also fails (proven in
+  // test_teach_live_rescue.py, where the stub fetch has a body).
+  check(el("teachlive").innerHTML.indexOf("live.mjpg") !== -1,
+        "teach card stays live while the parser is tried after a live load fails");
   // After the retry delay both heal: the stream is tried again.
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5100);
   pillCase(Object.assign({}, liveSt, {frame_at: recent3}));

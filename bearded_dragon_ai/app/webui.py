@@ -749,7 +749,7 @@ _PAGE_HTML = r"""
   .askbtn.draw { background: transparent; color: var(--primary-text-color);
         border-color: var(--success-color); }
   .livewrap { position: relative; border-radius: 12px; overflow: hidden;
-        background: #000; border: 1px solid var(--divider-color); }
+        background: #000; border: 1px solid var(--divider-color); min-height: 200px; }
   .livewrap img { width: 100%; display: block; }
   .livewrap .noframe { padding: 44px 16px; text-align: center;
         color: var(--secondary-text-color); background: #131a16; font-size: 14px; }
@@ -1382,7 +1382,9 @@ async function runLiveParser(){
       if (step.done) break;
       if (!step.value) continue;
       const frames = mjpegExtractFrames(step.value, state);
-      for (const f of frames){
+      // Burst slowness fix: a buffered chunk may carry many frames;
+      // only the newest is still live, so blob only that one.
+      for (const f of frames.slice(-1)){
         let url;
         try {
           const blob = new Blob([f], {type: "image/jpeg"});
@@ -1410,7 +1412,10 @@ async function runLiveParser(){
       }
     }
   } catch (e) {
-    liveParserBackoffUntil = Date.now() + 30000;
+    // An abort (tab switch / a newer parser taking over) is not a
+    // failure: no backoff, so returning to Live retries at once.
+    if (!(e && e.name === "AbortError"))
+      liveParserBackoffUntil = Date.now() + 30000;
   } finally {
     liveParserRunning = false; liveParserAbort = null;
   }
@@ -1418,7 +1423,11 @@ async function runLiveParser(){
 function maybeStartLiveParser(s){
   if (liveParserRunning) return;
   if (Date.now() < liveParserBackoffUntil) return;
+  if (typeof activeTab !== "undefined" && activeTab !== "live") return;
   if (!s || !s.live) return;
+  try {
+    if (typeof teachParserAbort !== "undefined" && teachParserAbort) teachParserAbort.abort();
+  } catch (e) {}
   runLiveParser();
 }
 function setHero(s){
@@ -1502,9 +1511,22 @@ function setHero(s){
     if (liveParserImg && liveParserFrameAt > 0){
       // The parser owns the live surface (see above): it
       // delivered live frames the <img> could not decode.
-      // Do not warm another <img> over it.
+      // Do not warm another <img> over it -- BUT a parser
+      // stream that ended is not live: if its last frame is
+      // stale (>10s, live-rate is ~2fps) and it is not
+      // running, restart it; if it is running yet still
+      // stale past 30s, abort it so the next tick restarts.
+      // Without this a parser that ended froze the hero on
+      // its last frame forever, chip LIVE, status fresh.
       if (img && img.naturalWidth > 0) pinHeroHeight();
       const nf = $("noframe"); if (nf) nf.style.display = "none";
+      if (Date.now() - liveParserFrameAt > 10000){
+        if (liveParserRunning && Date.now() - liveParserFrameAt > 30000 && liveParserAbort){
+          try { liveParserAbort.abort(); } catch (e) {}
+        } else if (!liveParserRunning){
+          maybeStartLiveParser(s);
+        }
+      }
       return;
     }
     if (!img){
@@ -1562,8 +1584,19 @@ function setHero(s){
     // never decoded past the proof window while the source
     // is still live, rescue it with the parser — do not
     // tear it down and do not fall to stills.
-    if (img.naturalWidth > 0) pinHeroHeight();
-    else if (liveImgCreatedAt > 0 &&
+    if (img.naturalWidth > 0){
+      pinHeroHeight();
+      // Decoded-then-stalled: a plain <img> MJPEG gives JS no
+      // part times, so a decoded img that stops receiving
+      // parts looks live forever. After 60s with no parser
+      // frame, try the parser: it promotes only on its first
+      // delivered frame, so a healthy img is never removed
+      // for a failed parser, and a stalled img is rescued.
+      if (liveImgCreatedAt > 0 &&
+          Date.now() - liveImgCreatedAt > 60000 &&
+          liveParserFrameAt === 0 && !liveParserRunning)
+        maybeStartLiveParser(s);
+    } else if (liveImgCreatedAt > 0 &&
              Date.now() - liveImgCreatedAt > LIVE_MJPEG_PROOF_MS){
       maybeStartLiveParser(s);
     }
@@ -2707,7 +2740,99 @@ let teachSnapFrameAt = "";
 // rebuilt with a fresh live.mjpg img).
 let teachLiveFailed = false;
 let teachLiveFailedAt = 0;
+let teachLiveCreatedAt = 0;
+let teachParserAbort = null;
+let teachParserRunning = false;
+let teachParserFrameAt = 0;
+let teachParserBackoffUntil = 0;
+let teachSnapWarming = false;
+let teachSnapWarmSrc = "";
+let lastTeachStatus = null;
+function pinTeachHeight(){
+  try {
+    const t = $("teachlive");
+    if (t && t.offsetHeight > 0) t.style.minHeight = t.offsetHeight + "px";
+  } catch (e) { /* a stub DOM without layout must not break the page */ }
+}
+function abortTeachParser(){
+  if (teachParserAbort){ try { teachParserAbort.abort(); } catch (e) {} }
+}
+// Teach MJPEG rescue (same logic as the v1.12.16 hero rescue,
+// scoped to the Teach card): when the plain <img> MJPEG cannot
+// decode through Ingress, fetch the same live.mjpg body and
+// parse JPEG frames with mjpegExtractFrames, feeding them to
+// the Teach card's own img as blob URLs -- live-rate video,
+// hint still "Live through RTSP stream", never scan-rate
+// frame.jpg and never the snaps gallery. Only the newest
+// frame of a buffered chunk is blobbed (burst slowness fix).
+// The parser runs ONLY while the Teach tab is active: the
+// page renders every tab on every 3s tick, so an ungated
+// Teach parser would double the hero parser on the Live tab.
+// An abort (tab switch) is not a failure: no backoff.
+async function runTeachParser(){
+  if (teachParserRunning) return;
+  teachParserRunning = true;
+  const ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+  teachParserAbort = ctrl;
+  try {
+    if (typeof liveParserAbort !== "undefined" && liveParserAbort){ try { liveParserAbort.abort(); } catch (e) {} }
+  } catch (e) {}
+  try {
+    const r = await fetch("live.mjpg", {cache: "no-store", signal: ctrl ? ctrl.signal : undefined});
+    if (!r.ok || !r.body) throw new Error("teach parser fetch failed");
+    const reader = r.body.getReader();
+    const state = {buf: []};
+    let prevBlob = null;
+    while (true){
+      if (typeof activeTab !== "undefined" && activeTab !== "teach") break;
+      const step = await reader.read();
+      if (step.done) break;
+      if (!step.value) continue;
+      const frames = mjpegExtractFrames(step.value, state);
+      if (!frames.length) continue;
+      const f = frames[frames.length - 1];
+      let url;
+      try {
+        const blob = new Blob([f], {type: "image/jpeg"});
+        url = URL.createObjectURL(blob);
+      } catch (e) {
+        let bin = "";
+        for (let i = 0; i < f.length; i++) bin += String.fromCharCode(f[i]);
+        url = "data:image/jpeg;base64," + btoa(bin);
+      }
+      const img = $("teachliveimg");
+      if (!img) break;
+      img.src = url;
+      teachParserFrameAt = Date.now();
+      pinTeachHeight();
+      if (prevBlob && typeof URL !== "undefined" && URL.revokeObjectURL){
+        try { URL.revokeObjectURL(prevBlob); } catch (e) {}
+      }
+      prevBlob = (url.indexOf("blob:") === 0) ? url : null;
+    }
+  } catch (e) {
+    if (!(e && e.name === "AbortError")){
+      teachParserBackoffUntil = Date.now() + 30000;
+      teachLiveFailed = true; teachLiveFailedAt = Date.now();
+    }
+  } finally {
+    teachParserRunning = false; teachParserAbort = null;
+  }
+}
+function maybeStartTeachParser(s){
+  if (teachParserRunning) return;
+  if (Date.now() < teachParserBackoffUntil) return;
+  if (typeof activeTab !== "undefined" && activeTab !== "teach") return;
+  if (!s || (!s.live && s.live_mode === "none")) return;
+  runTeachParser();
+}
 function renderTeachLive(s){
+  lastTeachStatus = s;
+  // Tab gate (slowness): the page renders every tab on every
+  // tick, so a Teach parser left running on the Live tab
+  // would double the hero parser. Pause it off-tab.
+  if (typeof activeTab !== "undefined" && activeTab !== "teach" && teachParserRunning)
+    abortTeachParser();
   // Live-source modes (v1.12.0): "live" is the chosen
   // source (RTSP stream or Home Assistant camera);
   // "snapshots" is the honest fallback when that source
@@ -2735,6 +2860,30 @@ function renderTeachLive(s){
       ? "snapshots" : "nolive");
   const key = mode + ":" + (s.live_source || "");
   if (key !== teachLiveMode){
+    // Snapshots warm-up: if a live picture is showing, do
+    // NOT rebuild it away for a still that has not decoded
+    // yet -- warm the still hidden first, keep the live
+    // picture this tick, and rebuild only once it loads.
+    // A failed warm still keeps the live picture and retries
+    // next tick; a broken icon is never promoted. No live
+    // picture to keep (first build) rebuilds at once.
+    if (mode === "snapshots" && teachLiveMode.indexOf("live:") === 0 && !teachSnapWarming && !teachSnapWarmSrc){
+      teachSnapWarming = true;
+      const warm = document.createElement("img");
+      warm.style.visibility = "hidden"; warm.style.position = "absolute";
+      warm.onerror = function(){
+        teachSnapWarming = false;
+        if (warm) warm.remove();
+      };
+      warm.onload = function(){
+        teachSnapWarming = false;
+        teachSnapWarmSrc = warm.src;
+        if (warm) warm.remove();
+      };
+      $("teachlive").appendChild(warm);
+      warm.src = "frame.jpg";
+      return;
+    }
     teachLiveMode = key;
     teachSnapFrameAt = "";
     if (mode === "live"){
@@ -2752,11 +2901,22 @@ function renderTeachLive(s){
         ' — when the AI spots your ' +
         'animal, the box is drawn on the picture: solid when ' +
         'it\'s sure, dashed amber when it\'s only maybe.</div>';
+      teachLiveCreatedAt = Date.now();
+      teachParserBackoffUntil = 0;
+      teachParserFrameAt = 0;
       const _tl = $("teachliveimg");
-      if (_tl) _tl.onerror = function(){
-        teachLiveFailed = true; teachLiveFailedAt = Date.now();
+      if (_tl){
+        // An <img> error no longer flips straight to
+        // snapshots: through Ingress a plain MJPEG img can
+        // fail while the stream itself is fine, so try the
+        // parser first. Only a parser failure sets
+        // teachLiveFailed, and only then does the card fall
+        // back to snapshots on the next tick.
+        _tl.onerror = function(){ maybeStartTeachParser(lastTeachStatus); };
+        _tl.onload = function(){ pinTeachHeight(); };
       };
     } else if (mode === "snapshots"){
+      abortTeachParser();
       $("teachlive").innerHTML =
         '<div class="livewrap"><img id="teachliveimg" ' +
         'alt="Latest picture the detector saw">' +
@@ -2767,6 +2927,7 @@ function renderTeachLive(s){
         'When the AI spots your animal, the box is drawn on ' +
         'the picture it was worked out from.</div>';
     } else {
+      abortTeachParser();
       $("teachlive").innerHTML =
         '<div class="livewrap"><div class="noframe">' +
         'Live view isn\'t available right now</div></div>' +
@@ -2776,12 +2937,36 @@ function renderTeachLive(s){
   if (drawState) return;
   if (mode === "live"){
     paintDetections($("teachoverlay"), $("teachdetcaption"), s, true);
+    const timg = $("teachliveimg");
+    if (timg){
+      if (timg.naturalWidth > 0){
+        pinTeachHeight();
+        if (teachLiveCreatedAt > 0 &&
+            Date.now() - teachLiveCreatedAt > 60000 &&
+            teachParserFrameAt === 0 && !teachParserRunning)
+          maybeStartTeachParser(s);
+      } else if (teachLiveCreatedAt > 0 &&
+                 Date.now() - teachLiveCreatedAt > LIVE_MJPEG_PROOF_MS){
+        maybeStartTeachParser(s);
+      }
+      if (teachParserFrameAt > 0){
+        if (Date.now() - teachParserFrameAt > 10000){
+          if (teachParserRunning && Date.now() - teachParserFrameAt > 30000)
+            abortTeachParser();
+          else if (!teachParserRunning)
+            maybeStartTeachParser(s);
+        }
+      }
+    }
   } else if (mode === "snapshots"){
     const img = $("teachliveimg");
-    if (img && s.has_frame && s.frame_at !== teachSnapFrameAt){
+    if (img && s.has_frame && (s.frame_at !== teachSnapFrameAt || teachSnapWarmSrc)){
       teachSnapFrameAt = s.frame_at;
-      img.src = "frame.jpg?t=" + Date.now();
+      img.src = teachSnapWarmSrc || ("frame.jpg?t=" + Date.now());
+      teachSnapWarmSrc = "";
+      img.onerror = function(){ teachSnapFrameAt = ""; };
     }
+    if (img && img.naturalWidth > 0) pinTeachHeight();
     paintDetections($("teachoverlay"), $("teachdetcaption"), s, false);
   }
 }
