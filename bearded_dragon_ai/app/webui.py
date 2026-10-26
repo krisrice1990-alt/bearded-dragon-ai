@@ -954,25 +954,12 @@ _PAGE_HTML = r"""
 
   <h2>Diagnostics &amp; downloads</h2>
   <div class="panelbox" id="hub">
-    <p class="sub">All the debugging tools in one place — reports, checks and downloads. The model download stays in Settings / Teach, linked below, so “download” here never means changing the model.</p>
-    <div class="tiles" id="system"></div>
-    <div class="reportrow"><button id="copyreport" type="button" class="savebtn outline">Copy full report</button><span class="sub" id="reportmsg"></span></div>
+    <p class="sub">One easy spot for all the debugging and log information from this app — download it or copy it all in one go. Tap Run all checks first, so the bundle is current. Add-on logs from Home Assistant itself are not in this bundle: they are in Home Assistant \u2192 Settings \u2192 Add-ons \u2192 Bearded Dragon Detector \u2192 Log tab.</p>
     <div id="diagnostics"><span class="sub">Not run yet.</span></div>
     <div class="reportrow"><button id="rundiag" type="button" class="savebtn">Run all checks</button><button id="testconn" type="button" class="savebtn">Test camera connection</button><span class="sub" id="diagmsg"></span></div>
-    <div class="reportrow"><a id="diagreport" class="savebtn outline" href="api/diagnostics-report" download="animal-detector-diagnostics.txt">Download diagnostics report</a><span class="sub">Plain-words checks: camera, frames, model, detection, MQTT, storage.</span></div>
     <div class="reportrow"><a id="bundle-download" class="savebtn" href="api/diagnostics-bundle">Download everything</a><button type="button" id="bundle-copy" class="savebtn outline">Copy everything</button><span class="sub" id="bundlemsg"></span></div>
     <p class="sub" id="hub-diag-state">Diagnostics: not run yet.</p>
-    <h3>Learning progress</h3>
-    <div id="learning"><span class="sub">…</span></div>
-    <div class="reportrow"><a id="learningreport" class="savebtn outline" href="api/learning-report" download="animal-detector-learning-report.txt">Download learning report</a><span class="sub">Hand this to Muse — it is the AI's feedback on what it is getting wrong and what it still needs to learn.</span></div>
-    <h3>Learn</h3>
-    <div class="reportrow"><button type="button" id="learn-copy-report" class="savebtn outline">Copy Learn report</button><span class="sub" id="learnreportmsg"></span></div>
-    <h3>Model</h3>
-    <div id="hub-model"><span class="sub">…</span></div>
-    <p class="sub">Change or download a model in Settings \u2192 AI model, or Teach — the hub never downloads a model itself.</p>
-    <h3>Logs</h3>
-    <p class="sub">Add-on logs are in Home Assistant \u2192 Settings \u2192 Add-ons \u2192 Bearded Dragon Detector \u2192 Log tab. Copy the lines around the time of the problem, not the whole log.</p>
-    <div id="hub-crash"><span class="sub">No crash reports on disk.</span></div>
+    <div class="reportrow"><a id="frame-download" class="savebtn outline" href="frame.jpg" download="bearded-dragon-latest-frame.jpg">Download latest frame</a><span class="sub">The frame the detector last saw — evidence to send with the bundle. 404 when no frame yet; never a faked picture.</span></div>
   </div>
 
   </section>
@@ -1063,7 +1050,7 @@ _PAGE_HTML = r"""
       <button type="button" id="learn-rollback" class="savebtn outline">Roll back model</button>
     </div>
     <p class="sub">Prepare package stages a local training package from the lessons you have taught — it uploads nothing. Approve installs a trained candidate (it refuses until training from the panel exists). Roll back restores the previous model.</p>
-    <div class="reportrow"><button type="button" class="savebtn outline" data-tab="live">Open Diagnostics &amp; downloads</button><span class="sub">The Learn report copy button is in the hub on Live.</span></div>
+    <div class="reportrow"><button type="button" class="savebtn outline" data-tab="live">Open Diagnostics &amp; downloads</button><span class="sub">All reports are in the hub on Live — Download everything / Copy everything.</span></div>
     <p class="sub" id="learnmsg"></p>
   </div>
   </section>
@@ -1323,11 +1310,14 @@ function armLiveImg(el){
     // status the live img was created from (or a newer
     // tick's), so the fallback below runs with real
     // frame state, never a guess.
+    liveLog("live-error", "live image failed to load");
     liveImgFailed = true; liveImgFailedAt = Date.now();
     dropLivePending();
     if (lastHeroStatus) setHero(lastHeroStatus);
   };
   el.onload = function(){
+    liveLog("live-ended", "live image stream ended");
+
     // The stream ended cleanly (chunked 0-chunk): the
     // response is complete, so this img will never show
     // another frame — it is frozen from here on. If the
@@ -1392,7 +1382,21 @@ function pinHeroHeight(){
     if (h && h.offsetHeight > 0) h.style.minHeight = h.offsetHeight + "px";
   } catch (e) { /* a stub DOM without layout must not break the page */ }
 }
+let liveLogLastKey = "";
+let liveLogLastAt = 0;
+function liveLog(kind, detail){
+  try {
+    const key = kind + "|" + String(detail || "");
+    const now = Date.now();
+    if (key === liveLogLastKey && now - liveLogLastAt < 1000) return;
+    liveLogLastKey = key; liveLogLastAt = now;
+    fetch("api/live-event", {method: "POST", keepalive: true,
+      body: new URLSearchParams({token: FORM_TOKEN, kind: kind,
+        detail: String(detail || "")})}).catch(function(){});
+  } catch (e) {}
+}
 function promoteHeroImg(next){
+  liveLog("hero-promote", next.dataset ? next.dataset.kind : "");
   const hero = $("hero");
   hero.querySelectorAll("img").forEach(i => { if (i !== next) i.remove(); });
   if (next.parentElement) next.remove();
@@ -1480,8 +1484,10 @@ async function runLiveParser(){
   } catch (e) {
     // An abort (tab switch / a newer parser taking over) is not a
     // failure: no backoff, so returning to Live retries at once.
-    if (!(e && e.name === "AbortError"))
+    if (!(e && e.name === "AbortError")){
       liveParserBackoffUntil = Date.now() + 30000;
+      liveLog("live-parser-error", String(e && e.message ? e.message : e).slice(0, 120));
+    }
   } finally {
     liveParserRunning = false; liveParserAbort = null;
   }
@@ -1494,6 +1500,7 @@ function maybeStartLiveParser(s){
   try {
     if (typeof teachParserAbort !== "undefined" && teachParserAbort) teachParserAbort.abort();
   } catch (e) {}
+  liveLog("live-parser-start", "Ingress MJPEG rescue parser started");
   runLiveParser();
 }
 function setHero(s){
@@ -2131,7 +2138,8 @@ function render(s){
     pcTile("PC load (1 min)", sys.load1 == null ? null : sys.load1, false),
     ["PC GPU", sys.gpu_percent == null ? "not used" : Math.round(sys.gpu_percent) + "%", "plain"],
   );
-  $("system").innerHTML = tiles.map(t =>
+  const sysEl = $("system");
+  if (sysEl) sysEl.innerHTML = tiles.map(t =>
     '<div class="tile"><div class="k">' + esc(t[0]) + '</div>' +
     '<div class="v ' + t[2] + '">' + esc(t[1]) + '</div></div>').join("");
   renderSettings(s);
@@ -2260,26 +2268,6 @@ function renderHub(s){
     if (!d || !d.at) stateEl.textContent = "Diagnostics: not run yet — tap Run all checks first, so the bundle is current.";
     else stateEl.textContent = "Diagnostics last run: " + d.at + " — " + (d.summary || "");
   }
-  const modelEl = $("hub-model");
-  if (modelEl){
-    const ai = s.ai_status || {};
-    const st = s.settings || {};
-    const picked = st.model_version === "v3" ? "v3" : "v1";
-    const running = ai.model_path ? String(ai.model_path).split("/").pop() : "none (motion only)";
-    const files = Array.isArray(s.model_files) ? s.model_files : [];
-    const pickedName = picked === "v3" ? "bearded_dragon_v3.onnx" : "bearded_dragon.onnx";
-    const havePicked = files.some(mf => mf.name === pickedName);
-    modelEl.innerHTML = '<div>Running model: <b>' + esc(running) + '</b></div>' +
-      '<div class="sub">Picked in Settings (AI model): ' + esc(picked) +
-      (!havePicked ? ' — picked but not downloaded yet, so the running model above is what is actually running.' : '') + '</div>';
-  }
-  const crashEl = $("hub-crash");
-  if (crashEl){
-    const list = Array.isArray(s.crash_reports) ? s.crash_reports : [];
-    crashEl.innerHTML = list.length
-      ? '<div class="sub">Crash reports on disk (names only):</div>' + list.map(c => '<div>' + esc(c.name) + ' — ' + esc(String(c.size)) + ' bytes, ' + esc(c.modified || "") + '</div>').join("")
-      : '<span class="sub">No crash reports on disk.</span>';
-  }
 }
 async function copyBundle(){
   const msg = $("bundlemsg");
@@ -2340,55 +2328,11 @@ async function logFeeding(){
   } catch (e) { if (msg) msg.textContent = "Could not log."; }
   tick();
 }
-async function copyReport(){
-  // Full app report (v1.9.0): fetch the plain-text report
-  // and put it on the clipboard, so the owner can paste it
-  // to his AI for a check — the AI cannot see this panel.
-  // The report itself never contains a secret (see
-  // PanelState.full_report); the copy is a local clipboard
-  // write, nothing is posted anywhere.
-  const msg = $("reportmsg");
-  try {
-    const r = await fetch("api/report", {cache: "no-store"});
-    if (!r.ok) throw new Error("report unavailable");
-    const text = await r.text();
-    if (navigator.clipboard && navigator.clipboard.writeText){
-      await navigator.clipboard.writeText(text);
-    } else {
-      const ta = document.createElement("textarea");
-      ta.value = text; document.body.appendChild(ta);
-      ta.select(); document.execCommand("copy"); ta.remove();
-    }
-    if (msg) msg.textContent = "Copied — paste it to your AI.";
-  } catch (e) {
-    if (msg) msg.textContent = "Could not copy the report.";
-  }
-}
-async function copyLearnReport(){
-  // Learn bug report (v1.12.25): same clipboard pattern as
-  // "Copy full report" — fetch the plain-text report and put
-  // it on the clipboard locally, nothing posted anywhere.
-  // The report itself never contains a secret (see
-  // PanelState.learn_report).
-  const msg = $("learnreportmsg");
-  try {
-    const r = await fetch("api/learn-report", {cache: "no-store"});
-    if (!r.ok) throw new Error("learn report unavailable");
-    const text = await r.text();
-    if (navigator.clipboard && navigator.clipboard.writeText){
-      await navigator.clipboard.writeText(text);
-    } else {
-      const ta = document.createElement("textarea");
-      ta.value = text; document.body.appendChild(ta);
-      ta.select(); document.execCommand("copy"); ta.remove();
-    }
-    if (msg) msg.textContent = "Copied — paste it to your AI.";
-  } catch (e) {
-    if (msg) msg.textContent = "Could not copy the Learn report.";
-  }
-}
-const learnCopyBtn = $("learn-copy-report");
-if (learnCopyBtn) learnCopyBtn.addEventListener("click", copyLearnReport);
+// Per-report copy buttons removed in the single-section hub
+// (v1.12.34): all reports are copied via Copy everything, which
+// uses the same diagnostics_bundle assembler as Download
+// everything. The /api/report and /api/learn-report endpoints
+// stay server-side for compatibility.
 const SETTINGS_GROUPS = [
   {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold"]},
   {title: "AI model", keys: ["model_version"]},
@@ -3579,7 +3523,8 @@ function renderLearning(s){
     + ' (yes ' + (ask.yes || 0) + ', no ' + (ask.no || 0)
     + ', boxed ' + (ask.boxed || 0) + ') — frames waiting for your '
     + 'answer: ' + (ask.awaiting || 0) + '.</div>';
-  $("learning").innerHTML = html;
+  const learnEl = $("learning");
+  if (learnEl) learnEl.innerHTML = html;
 }
 // Draw the box (v1.6.0): the third answer. Drawing happens on
 // a STILL — for a live question the current live frame is
@@ -4551,8 +4496,6 @@ async function tick(){
   } catch (e) { /* next tick retries */ }
 }
 tick();
-const copyBtn = $("copyreport");
-if (copyBtn) copyBtn.addEventListener("click", copyReport);
 const bundleCopyBtn = $("bundle-copy");
 if (bundleCopyBtn) bundleCopyBtn.addEventListener("click", copyBundle);
 const bundleDl = $("bundle-download");
@@ -4809,6 +4752,14 @@ class PanelState:
         # report labels the history as frame-source changes,
         # so the heading never lies about what the entries are.
         self._source_history: list[dict] = []
+        # Live-feed event log (v1.12.34): in-app ring, last
+        # 200 events, oldest first. Server transitions
+        # (PanelState.update) + browser transitions posted
+        # to /api/live-event — never browser console only,
+        # never per-frame. Included in the bundle as text.
+        self._live_events: list[dict] = []
+        self._last_inference_ms: float | None = None
+        self._rtsp_reconnects: int = 0
         self._inference_reused: int = 0
         self._inference_runs: int = 0
         self.camera_entity = camera_entity
@@ -5842,6 +5793,227 @@ class PanelState:
                         "modified": modified})
         return out
 
+    def _crash_reports_section(self) -> str:
+        """Crash/diagnostic files by name, size and time only.
+
+        Never contents — a crash file's contents are not proven
+        secret-free, so the bundle lists existence only, exactly
+        as the old hub crash card did.
+        """
+        listing = self.crash_report_list()
+        if not listing:
+            return ("No crash reports on disk.\n")
+        return "\n".join(
+            f"{c.get('name')} — {c.get('size')} bytes, "
+            f"{c.get('modified')}" for c in listing) + "\n"
+
+    def record_live_event(self, kind: str, detail: str = "") -> None:
+        """Append one live-feed event to the in-app ring (max 200).
+
+        Kinds are a closed set from the panel/worker transitions;
+        /api/live-event enforces the same set. Detail is capped
+        so one event can never bloat the bundle.
+        """
+        if kind not in ("source-history", "camera", "stale",
+                        "rtsp-reconnect", "http-jpeg-error",
+                        "hero-promote", "live-error", "live-ended",
+                        "live-parser-start", "live-parser-error"):
+            return
+        with self._lock:
+            self._live_events.append({
+                "at": datetime.now().astimezone().isoformat(),
+                "kind": str(kind),
+                "detail": str(detail or "")[:300],
+            })
+            del self._live_events[:-200]
+
+    def live_events_section(self) -> str:
+        """Live feed event log: the ring as plain text, oldest first."""
+        with self._lock:
+            events = list(self._live_events)
+        if not events:
+            return ("No live-feed events recorded yet this run.\n"
+                    "Events appear here when the hero switches between\n"
+                    "live and stills, the camera connects or drops, the\n"
+                    "feed freezes or recovers, or ffmpeg respawns.\n")
+        return "\n".join(
+            f"{e.get('at')} — {e.get('kind')}: {e.get('detail')}"
+            for e in events) + "\n"
+
+    def scan_timing_section(self) -> str:
+        """Per-scan inference time, frame age, decode actually in use."""
+        with self._lock:
+            frame_at = self._frame_at
+            http_age = self._http_jpeg_frame_age_s
+            hwaccel = self._hwaccel
+            fallback = self._vaapi_fallback
+            runs = self._inference_runs
+            reused = self._inference_reused
+            last_ms = self._last_inference_ms
+            reconnects = self._rtsp_reconnects
+            settings = dict(self._settings)
+            mode = self._source_mode
+            gpu_check = getattr(self, "_gpu_check", None)
+            render_node = getattr(self, "_vaapi_render_node", None)
+            driver = getattr(self, "_vaapi_driver", None)
+            codec = getattr(self, "_stream_codec", None)
+            codec_gate = getattr(self, "_codec_gate_cpu", False)
+            decode_msg = getattr(self, "_decode_message", None)
+        lines = []
+        if runs <= 0 and last_ms is None:
+            lines.append("Inference: no inference run yet this run.")
+        elif last_ms is None:
+            lines.append(
+                "Inference: last scan reused the previous inference "
+                "(identical frame) — no new inference run to time.")
+        else:
+            lines.append(f"Inference: last run took {last_ms:.1f} ms.")
+        lines.append(f"Inference runs this run: {runs} "
+                     f"(reused identical frame: {reused}).")
+        if http_age is not None:
+            lines.append(f"Frame age: {float(http_age):.1f} seconds "
+                         "(HTTP-JPEG last success).")
+        elif frame_at:
+            try:
+                when = datetime.fromisoformat(
+                    str(frame_at).replace("Z", "+00:00"))
+                if when.tzinfo is None:
+                    when = when.replace(
+                        tzinfo=datetime.now().astimezone().tzinfo)
+                age = (datetime.now().astimezone() - when).total_seconds()
+                lines.append(f"Frame age: {age:.1f} seconds "
+                             f"(last frame at {frame_at}).")
+            except ValueError:
+                lines.append(f"Last frame at: {frame_at} "
+                             "(age could not be parsed).")
+        else:
+            lines.append("Frame age: no frame yet.")
+        decode = ("VA-API (GPU)" if hwaccel == "vaapi" else "CPU")
+        if fallback:
+            decode += " — VA-API failed once and fell back to CPU"
+        if codec_gate:
+            decode += (f" — stream is {codec or 'not H.264'}, "
+                       "so CPU decode by design")
+        lines.append(f"Decode actually in use: {decode}.")
+        pref = settings.get("decode_mode")
+        if pref is None:
+            pref = settings.get("use_vaapi")
+        lines.append(f"Decode setting: {pref} (source mode: {mode}).")
+        if decode_msg:
+            lines.append(f"Decode message: {decode_msg}")
+        if render_node:
+            lines.append(f"VA-API render node: {render_node}"
+                         + (f" (driver {driver})" if driver else ""))
+        if isinstance(gpu_check, dict) and gpu_check:
+            lines.append("GPU check result: "
+                         + ", ".join(f"{k}={v}" for k, v
+                                     in sorted(gpu_check.items())))
+        else:
+            try:
+                nodes = sorted(os.listdir("/dev/dri")) \
+                    if os.path.isdir("/dev/dri") else []
+            except OSError:
+                nodes = []
+            if nodes:
+                lines.append("Render nodes visible to this container: "
+                             + ", ".join(nodes) + ".")
+            else:
+                lines.append("Render nodes visible to this container: "
+                             "none — no /dev/dri, so no GPU decode "
+                             "is possible in this container.")
+        lines.append(f"RTSP ffmpeg respawns this run: {reconnects}.")
+        return "\n".join(lines) + "\n"
+
+    def mqtt_entities_section(self) -> str:
+        """Entities the publisher actually creates, plus known orphans.
+
+        Honest limit, stated in the text: the panel cannot read
+        the broker's retained topics, so it lists what this
+        build's publisher publishes (computed the same way as
+        the publisher's discovery_messages) and names
+        the orphans it KNOWS about — it cannot confirm from
+        the broker whether an orphan still exists in HA.
+        """
+        with self._lock:
+            settings = dict(self._settings)
+            classes = list(self._present.keys())
+            camera_entity = self.camera_entity
+        import re as _re
+        node = _re.sub(r"[^a-z0-9]+", "_",
+                       str(camera_entity or "").lower()).strip("_") \
+            or "direct_rtsp"
+        device_id = f"animal_detector_{node}"
+        prefix = str(settings.get("discovery_prefix")
+                     or "homeassistant").strip("/") or "homeassistant"
+        activity = bool(settings.get("activity_enabled"))
+        # No other class source: _present is what the worker
+        # actually publishes from, so an empty list means
+        # 'not known yet', never a guessed class list.
+        lines = []
+        lines.append(f"MQTT node: {node} (device {device_id}, "
+                     f"prefix {prefix}).")
+        lines.append("Broker: "
+                     + (str(settings.get("mqtt_host"))
+                        or "(from Home Assistant Supervisor)")
+                     + f":{settings.get('mqtt_port') or ''}, "
+                     f"username {settings.get('mqtt_username') or '(none)'}, "
+                     f"password set: "
+                     f"{'yes' if settings.get('mqtt_password') else 'no'} "
+                     "(password value never included).")
+        lines.append("Live connection state is not tracked by the panel: "
+                     "the detector only starts once the broker answers "
+                     "at startup; if the broker does not answer, the "
+                     "add-on exits with 'MQTT unavailable'.")
+        lines.append("Entities this build publishes (discovery topics):")
+        if not classes:
+            lines.append("- none: no tracked classes known yet.")
+        for cls in classes:
+            slug = _re.sub(r"[^a-z0-9]+", "_",
+                           str(cls).lower()).strip("_")
+            lines.append(
+                f"- binary_sensor {prefix}/binary_sensor/"
+                f"{node}_{slug}/config ({cls} present, "
+                f"unique_id {device_id}_{slug}_present)")
+            lines.append(
+                f"- sensor {prefix}/sensor/{node}_{slug}_last_seen/config "
+                f"({cls} last seen, unique_id "
+                f"{device_id}_{slug}_last_seen)")
+            if activity:
+                for key in ("current_zone", "basking_minutes_today",
+                            "basking_visits_today", "hide_minutes_today",
+                            "feed_minutes_today", "active_minutes_today",
+                            "rest_minutes_today"):
+                    lines.append(
+                        f"- sensor {prefix}/sensor/{node}_{slug}_{key}/config "
+                        f"({cls} {key})")
+        if activity:
+            for key in ("camera_status", "last_frame_at",
+                        "camera_failures_today"):
+                lines.append(
+                    f"- sensor {prefix}/sensor/{node}_{key}/config "
+                    f"(camera {key}, unique_id {device_id}_{key})")
+        else:
+            lines.append("Activity/diagnostic sensors: not published "
+                         "(activity tracking off).")
+        lines.append("Known orphans — NOT broker-verified (the panel "
+                     "cannot read the broker; check Home Assistant → "
+                     "Settings → Devices → MQTT and remove by hand "
+                     "if they are still there):")
+        lines.append(f"- heating_lamp entities under node {node} "
+                     "(binary_sensor + sensor, created before the "
+                     "1.12.27 dragon-only change; this build never "
+                     "creates a lamp entity).")
+        if node == "direct_rtsp":
+            lines.append("- animal_detector_ (blank-node) entities from "
+                         "installs before the 1.12.15 blank-camera "
+                         "fallback (empty topic level).")
+        lines.append("- Entities under a previous camera name, if the "
+                     "camera was ever renamed: the panel does not "
+                     "retain the old node, so they cannot be listed "
+                     "automatically — look for "
+                     "animal_detector_<old name> in HA MQTT.")
+        return "\n".join(lines) + "\n"
+
     def _diagnostics_bundle_info(self):
         """(diagnostics_at, stale) for the last diagnostics run.
 
@@ -5867,7 +6039,9 @@ class PanelState:
         """One plain-text bundle from the existing generators.
 
         Fixed order: Full report, Diagnostics, Learning progress,
-        Learn. Each section is produced by exactly the function
+        Learn, Crash reports, Live feed events, Scan timing &
+        decode, MQTT entities. Each section is produced by exactly
+        the function
         its individual Copy/Download button uses — there is no
         second renderer. A failed section is marked, never
         silently omitted. Returns (text, meta) where meta carries
@@ -5880,6 +6054,10 @@ class PanelState:
             ("Diagnostics", self.diagnostics_report),
             ("Learning progress", self.learning_report),
             ("Learn", self.learn_report),
+            ("Crash reports", self._crash_reports_section),
+            ("Live feed events", self.live_events_section),
+            ("Scan timing & decode", self.scan_timing_section),
+            ("MQTT entities", self.mqtt_entities_section),
         ]
         parts = []
         failed = []
@@ -5919,6 +6097,11 @@ class PanelState:
             "Generated: " + datetime.now().astimezone().isoformat(),
             "Add-on version: " + str(version),
             "Running model: " + model_name,
+            "Home Assistant add-on logs: NOT in this bundle — "
+            "the panel cannot read Supervisor logs. See Home "
+            "Assistant → Settings → Add-ons → Bearded Dragon "
+            "Detector → Log tab, and copy the lines around the "
+            "time of the problem.",
             diag_line,
             ("Bundle: partial — could not generate: "
              + ", ".join(failed)) if failed else "Bundle: complete",
@@ -5985,6 +6168,8 @@ class PanelState:
                source_history=None,
                inference_reused=None,
                inference_runs=None,
+               last_inference_ms=_CAMERA_UNSET,
+               rtsp_reconnects=_CAMERA_UNSET,
                source_mode=_CAMERA_UNSET,
                source_label=_CAMERA_UNSET,
                snapshot_url=_CAMERA_UNSET,
@@ -5994,6 +6179,11 @@ class PanelState:
                http_jpeg_frozen=_CAMERA_UNSET,
                http_jpeg_error=_CAMERA_UNSET,
                model_provenance=_CAMERA_UNSET) -> None:
+        _prev_camera_ok = self._camera_ok
+        _prev_stale = self._stale
+        _prev_source_history = list(self._source_history)
+        _prev_reconnects = self._rtsp_reconnects
+        _prev_http_jpeg_error = self._http_jpeg_error
         with self._lock:
             if model_provenance is not PanelState._CAMERA_UNSET:
                 self._model_provenance = (
@@ -6027,6 +6217,12 @@ class PanelState:
                 self._inference_reused = int(inference_reused)
             if inference_runs is not None:
                 self._inference_runs = int(inference_runs)
+            if last_inference_ms is not PanelState._CAMERA_UNSET:
+                self._last_inference_ms = (
+                    None if last_inference_ms is None
+                    else float(last_inference_ms))
+            if rtsp_reconnects is not PanelState._CAMERA_UNSET:
+                self._rtsp_reconnects = int(rtsp_reconnects or 0)
             if frame is not None:
                 self._frame = frame
                 self._frame_at = frame_at
@@ -6142,6 +6338,33 @@ class PanelState:
                     self._cage_objects = new_objs
                     if changed:
                         self._cage_persist()
+        # Live-feed event log: transitions only, never a
+        # per-scan dump. A new source-history entry, a
+        # camera/stale flip, an ffmpeg respawn, or a new
+        # HTTP-JPEG error each becomes one ring entry.
+        if source_history is not None:
+            for _entry in source_history:
+                if _entry not in _prev_source_history:
+                    self.record_live_event(
+                        "source-history",
+                        f"{_entry.get('from')} -> {_entry.get('to')} "
+                        f"({_entry.get('reason')})")
+        if (_prev_camera_ok is not None and camera_ok is not None
+                and camera_ok != _prev_camera_ok):
+            self.record_live_event(
+                "camera", "connected" if camera_ok else "not connected")
+        if (_prev_stale is not None and stale is not None
+                and stale != _prev_stale):
+            self.record_live_event(
+                "stale", "frozen" if stale else "fresh again")
+        if self._rtsp_reconnects > _prev_reconnects:
+            self.record_live_event(
+                "rtsp-reconnect",
+                f"ffmpeg respawn #{self._rtsp_reconnects} this run")
+        if (self._http_jpeg_error
+                and self._http_jpeg_error != _prev_http_jpeg_error):
+            self.record_live_event(
+                "http-jpeg-error", str(self._http_jpeg_error)[:200])
 
     def live_frame_bytes(self) -> bytes | None:
         """The live view's newest frame right now, or None."""
@@ -6385,6 +6608,9 @@ class PanelState:
         base["crash_reports"] = self.crash_report_list()
         base["inference_reused"] = self._inference_reused
         base["inference_runs"] = self._inference_runs
+        base["last_inference_ms"] = self._last_inference_ms
+        base["rtsp_reconnects"] = self._rtsp_reconnects
+        base["live_events"] = list(self._live_events)
         try:
             base["quiet_hours_active"] = in_quiet_hours(
                 datetime.now().astimezone(),
@@ -6938,6 +7164,34 @@ class PanelState:
             if zone.get("classic"):
                 text += f" [classic: {zone.get('classic')}]"
             line(text)
+
+        section("Cage objects")
+        cage = st.get("cage_objects") or []
+        if not cage:
+            line("No cage objects saved.")
+        for obj in cage:
+            moved = obj.get("moved_to")
+            line(f"{obj.get('name')}: {obj.get('status')}"
+                 + (f" (status at {obj.get('status_at')})"
+                    if obj.get("status_at") else "")
+                 + (f", moved to {moved}" if moved else "")
+                 + (", baseline saved" if obj.get("has_baseline")
+                    else ", no baseline yet")
+                 + f", box {obj.get('box')}")
+
+        section("Object suggestions")
+        sugg = st.get("object_suggestions") or []
+        osug = st.get("object_suggest") or {}
+        line(f"Object check runs: {osug.get('runs')}")
+        line(f"Object check model available: {osug.get('model_available')}")
+        if osug.get("message"):
+            line(f"Object check: {osug.get('message')}")
+        if not sugg:
+            line("No object suggestions yet.")
+        for s in sugg:
+            line(f"{s.get('object_name') or s.get('object') or s.get('name')}: "
+                 f"{s.get('suggested_name') or s.get('suggested_label') or s.get('suggestion') or s.get('label') or ''}"
+                 + (f" (score {s.get('score')})" if s.get('score') is not None else ""))
 
         section("Counts")
         _snap_total = st.get('snapshot_total')
@@ -7924,6 +8178,19 @@ def _make_handler(state: PanelState):
                     return
                 result = state.run_diagnostics()
                 self._send_json(200, {"ok": True, "diagnostics": result})
+            elif path == "/api/live-event":
+                # Live-feed event log: one browser transition
+                # (hero promote, live error/end, parser start/
+                # error). Token-guarded like every other POST;
+                # the ring caps at 200 and detail at 300 chars
+                # in record_live_event. Never per-frame: the
+                # client only posts on transitions.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                state.record_live_event(
+                    form.get("kind", ""), form.get("detail", ""))
+                self._send_json(200, {"ok": True})
             elif path == "/test-connection":
                 # v1.10.0: Test camera connection. Token-guarded;
                 # no user input beyond the token — it tests the

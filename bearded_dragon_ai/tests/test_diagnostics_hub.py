@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -67,39 +68,185 @@ class HubCase(unittest.TestCase):
         return found
 
 
-class TestHubMove(HubCase):
-    def test_hub_on_live_teach_has_pointers_only(self):
+class TestHubSingleSection(HubCase):
+    """v1.12.34 correction: ONE hub section, not the 1.12.32 cards.
+
+    The old TestHubMove asserted the multi-card layout (copyreport,
+    diagreport, learningreport, learn-copy-report, system, learning
+    elements on Live). That layout is exactly what the owner
+    corrected: one section, one Download everything, one Copy
+    everything, plus the evidence frame link. This test replaces
+    it — it is a layout-change update, not a weakening: the new
+    assertions are stricter about singularity than the old ones.
+    """
+    def test_hub_is_one_section_one_bundle_pair(self):
         panes = self._panes(_PAGE_HTML)
-        self.assertIn("hub", panes["live"])
-        self.assertIn('id="bundle-download"', panes["live"])
-        self.assertIn('id="bundle-copy"', panes["live"])
-        self.assertIn('id="copyreport"', panes["live"])
-        self.assertIn('id="diagreport"', panes["live"])
-        self.assertIn('id="learningreport"', panes["live"])
-        self.assertIn('id="learn-copy-report"', panes["live"])
-        self.assertIn('id="learning"', panes["live"])
-        self.assertIn('id="diagnostics"', panes["live"])
-        # Exactly one copy of each moved control in the whole page.
-        self.assertEqual(_PAGE_HTML.count('id="learn-copy-report"'), 1)
-        self.assertEqual(_PAGE_HTML.count('id="learning"'), 1)
-        self.assertEqual(_PAGE_HTML.count('id="learningreport"'), 1)
-        self.assertNotIn('id="learn-copy-report"', panes["teach"])
-        self.assertNotIn('id="learningreport"', panes["teach"])
-        self.assertNotIn('id="learning"', panes["teach"])
-        self.assertGreaterEqual(
-            panes["teach"].count("Open Diagnostics"), 2)
+        live = panes["live"]
+        self.assertIn('id="hub"', live)
+        # Exactly one hub panelbox on Live: no second hub section.
+        self.assertEqual(live.count('id="hub"'), 1)
+        # Exactly one bundle pair in the whole page, both in the hub.
+        self.assertEqual(_PAGE_HTML.count('id="bundle-download"'), 1)
+        self.assertEqual(_PAGE_HTML.count('id="bundle-copy"'), 1)
+        self.assertIn('id="bundle-download"', live)
+        self.assertIn('id="bundle-copy"', live)
+        # Actions that make the bundle current stay in the hub.
+        self.assertIn('id="rundiag"', live)
+        self.assertIn('id="testconn"', live)
+        self.assertIn('id="diagnostics"', live)
+        self.assertIn('id="hub-diag-state"', live)
+        # Evidence frame link: not a report, not a second bundle.
+        self.assertEqual(_PAGE_HTML.count('id="frame-download"'), 1)
+        self.assertIn('id="frame-download"', live)
+        self.assertIn('href="frame.jpg"', live)
+        # No per-report download/copy buttons anywhere in the page.
+        for gone in ('id="copyreport"', 'id="diagreport"',
+                     'id="learningreport"', 'id="learn-copy-report"',
+                     'id="hub-model"', 'id="hub-crash"',
+                     'id="system"', 'id="learning"'):
+            self.assertNotIn(gone, _PAGE_HTML, gone + " must be gone")
+        # No per-report button in Teach either: pointers only.
+        self.assertNotIn('id="bundle-download"', panes["teach"])
+        self.assertNotIn('id="bundle-copy"', panes["teach"])
+        self.assertGreaterEqual(panes["teach"].count("Open Diagnostics"), 2)
         # Bundle link is relative (Ingress-safe), never absolute.
-        self.assertIn('href="api/diagnostics-bundle"', panes["live"])
+        self.assertIn('href="api/diagnostics-bundle"', live)
         self.assertNotIn('href="/api/diagnostics-bundle"', _PAGE_HTML)
         # Hub carries no model-download control of its own.
-        hub = panes["live"]
-        self.assertNotIn("modeldownload", hub)
+        self.assertNotIn("modeldownload", live)
 
     def test_hub_js_wiring_present(self):
         script = _PAGE_HTML.split("<script>", 1)[1].split("</script>", 1)[0]
         self.assertIn("function renderHub(s){", script)
         self.assertIn("async function copyBundle(){", script)
         self.assertIn('api/diagnostics-bundle?token=', script)
+        self.assertIn("function liveLog(kind, detail){", script)
+        self.assertIn('api/live-event', script)
+
+
+class TestLiveEventRing(HubCase):
+    def test_ring_caps_at_200_and_filters_kinds(self):
+        state = self.make_state()
+        for i in range(205):
+            state.record_live_event("hero-promote", f"frame {i}")
+        self.assertEqual(len(state._live_events), 200)
+        self.assertEqual(state._live_events[0]["detail"], "frame 5")
+        state.record_live_event("bogus-kind", "should be dropped")
+        self.assertEqual(len(state._live_events), 200)
+        text = state.live_events_section()
+        self.assertIn("hero-promote", text)
+        self.assertNotIn("bogus-kind", text)
+
+    def test_update_records_transitions_not_scans(self):
+        state = self.make_state()
+        state.update(camera_ok=True, stale=False, frame_source="stream",
+                     source_history=[])
+        self.assertEqual(state._live_events, [])
+        # Same values again: no new events.
+        state.update(camera_ok=True, stale=False, frame_source="stream",
+                     source_history=[])
+        self.assertEqual(state._live_events, [])
+        # A flip, a new source-history entry and a respawn: 3 events.
+        state.update(camera_ok=False, stale=True, frame_source="no frame",
+                     rtsp_reconnects=1,
+                     source_history=[{"at": "t", "from": "stream",
+                                      "to": "no frame",
+                                      "reason": "camera down"}])
+        kinds = [e["kind"] for e in state._live_events]
+        self.assertEqual(kinds, ["source-history", "camera", "stale",
+                                 "rtsp-reconnect"])
+
+    def test_live_event_post_is_token_guarded(self):
+        state = self.make_state()
+        server = PanelServer(state, 0)
+        server.start()
+        self.addCleanup(server.stop)
+        base = f"http://127.0.0.1:{server.port}"
+        data = urllib.parse.urlencode(
+            {"kind": "hero-promote", "detail": "live"}).encode()
+        req = urllib.request.Request(base + "/api/live-event", data=data)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
+        data = urllib.parse.urlencode(
+            {"token": state.form_token, "kind": "hero-promote",
+             "detail": "live"}).encode()
+        req = urllib.request.Request(base + "/api/live-event", data=data)
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+        self.assertEqual(len(state._live_events), 1)
+        self.assertEqual(state._live_events[0]["kind"], "hero-promote")
+
+
+class TestNewBundleSections(HubCase):
+    def test_bundle_completeness_all_sections_present(self):
+        # Crash file, cage object with baseline, object-suggest cache
+        # entry with real fields, a live event, scan timing and MQTT
+        # settings — every section the bundle promises must appear.
+        crash = os.path.join(self.crashdir, "crash_20261026.log")
+        with open(crash, "w", encoding="utf-8") as fh:
+            fh.write("crash body never in bundle")
+        state = self.make_state(settings={
+            "activity_enabled": True,
+            "decode_mode": "auto",
+        })
+        state._cage_objects = [{
+            "id": "obj1", "name": "Stick",
+            "box": [0.1, 0.1, 0.3, 0.3], "status": "in_place",
+            "status_at": "2026-10-26T04:00:00+00:00",
+            "moved_to": None, "has_baseline": True,
+            "baseline": {"signature": [10.0, 20.0, 30.0]},
+        }]
+        state._object_suggest_cache = [{
+            "object_name": "Stick", "suggested_name": "bowl",
+            "suggested_label": "bowl", "score": 0.5}]
+        state.record_live_event("hero-promote", "live")
+        state.update(camera_ok=True, frame_source="stream",
+                     inference_runs=3, last_inference_ms=42.5,
+                     rtsp_reconnects=2)
+        state._present = {"bearded_dragon": True}
+        text, meta = state.diagnostics_bundle()
+        self.assertFalse(meta["partial"])
+        for heading in ("===== Full report =====",
+                        "===== Diagnostics =====",
+                        "===== Learning progress =====",
+                        "===== Learn =====",
+                        "===== Crash reports =====",
+                        "===== Live feed events =====",
+                        "===== Scan timing & decode =====",
+                        "===== MQTT entities ====="):
+            self.assertIn(heading, text, heading + " missing from bundle")
+        self.assertIn("crash_20261026.log", text)
+        self.assertNotIn("crash body never in bundle", text)
+        self.assertIn("Stick", text)
+        self.assertIn("hero-promote", text)
+        self.assertIn("42.5 ms", text)
+        self.assertIn("ffmpeg respawns", text)
+        self.assertIn("bearded_dragon present", text)
+        self.assertIn("heating_lamp", text)
+        # Supervisor logs are out, with the pointer in the header.
+        self.assertIn("Home Assistant add-on logs: NOT in this bundle", text)
+        self.assertIn("Settings", text)
+        self.assertIn("Add-ons", text)
+
+    def test_scan_timing_reused_and_no_frame(self):
+        state = self.make_state()
+        state.update(inference_runs=5, last_inference_ms=None)
+        text = state.scan_timing_section()
+        self.assertIn("reused the previous inference", text)
+        self.assertIn("no frame yet", text)
+        self.assertIn("no /dev/dri", text)
+
+    def test_mqtt_section_lists_orphans_honestly(self):
+        state = self.make_state(settings={"activity_enabled": False})
+        state._present = {"bearded_dragon": True}
+        text = state.mqtt_entities_section()
+        self.assertIn("animal_detector_camera_terrarium", text)
+        self.assertIn("heating_lamp", text)
+        self.assertIn("NOT broker-verified", text)
+        self.assertIn("password set: yes", text)
+        self.assertNotIn("SECRET-MQTT-PASSWORD-456", text)
+        self.assertNotIn("SECRET-PASS", text)
 
 
 class TestBundleAssembly(HubCase):
@@ -117,15 +264,25 @@ class TestBundleAssembly(HubCase):
         state.diagnostics_report = counting("diag", "DIAG-X\n")
         state.learning_report = counting("learn-progress", "LEARNPROG-X\n")
         state.learn_report = counting("learn", "LEARN-X\n")
+        state._crash_reports_section = counting("crash", "CRASH-X\n")
+        state.live_events_section = counting("events", "EVENTS-X\n")
+        state.scan_timing_section = counting("scan", "SCAN-X\n")
+        state.mqtt_entities_section = counting("mqtt", "MQTT-X\n")
         text, meta = state.diagnostics_bundle()
         self.assertEqual(calls, {"full": 1, "diag": 1,
-                                 "learn-progress": 1, "learn": 1})
+                                 "learn-progress": 1, "learn": 1,
+                                 "crash": 1, "events": 1,
+                                 "scan": 1, "mqtt": 1})
         self.assertFalse(meta["partial"])
         self.assertIn("FULL-CHANGED-123", text)
         idx = [text.index("===== Full report ====="),
                text.index("===== Diagnostics ====="),
                text.index("===== Learning progress ====="),
-               text.index("===== Learn =====")]
+               text.index("===== Learn ====="),
+               text.index("===== Crash reports ====="),
+               text.index("===== Live feed events ====="),
+               text.index("===== Scan timing & decode ====="),
+               text.index("===== MQTT entities =====")]
         self.assertEqual(idx, sorted(idx))
         self.assertIn("Bearded Dragon Detector — diagnostics bundle", text)
         self.assertIn("Running model:", text)

@@ -452,6 +452,7 @@ class Worker:
         self._last_inference: list | None = None
         self._inference_reused: int = 0
         self._inference_runs: int = 0
+        self._last_inference_ms: float | None = None
         self._last_detection_at: str | None = None
     def source_label(self) -> str:
         """The active source, in the panel's words — which feed
@@ -604,6 +605,16 @@ class Worker:
                         if source is not None else getattr(self, "gpu_message", None)),
             "codec_gate_cpu": (bool(getattr(source, "codec_gate_cpu", False))
                         if source is not None else False),
+            # Scan timing + decode check (v1.12.34): last
+            # inference time in ms (None when the last scan
+            # reused an identical frame), and RTSP ffmpeg
+            # respawns this run — the panel's live-event
+            # ring turns a rising count into one event.
+            "last_inference_ms": getattr(
+                self, "_last_inference_ms", None),
+            "rtsp_reconnects": (
+                int(getattr(self.rtsp_source, "reconnects", 0))
+                if self.rtsp_source is not None else 0),
         }
 
     def _http_jpeg_transient_failure(self) -> bool:
@@ -1287,9 +1298,16 @@ class Worker:
                 and self._last_inference is not None):
             detections = list(self._last_inference)
             self._inference_reused += 1
+            # Reused, not re-run: no new timing to report,
+            # so the panel says reused instead of showing
+            # a stale millisecond figure as if it were new.
+            self._last_inference_ms = None
         else:
             frame = _frame_array(jpeg, int(self.config.get("analysis_width", 640)))
+            _t0 = time.perf_counter()
             detections = self.detector.detect(frame)
+            self._last_inference_ms = (
+                time.perf_counter() - _t0) * 1000.0
             self._last_inference_hash = frame_hash
             self._last_inference = list(detections)
             self._inference_runs += 1

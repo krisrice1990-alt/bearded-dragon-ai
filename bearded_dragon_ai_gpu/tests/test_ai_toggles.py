@@ -113,7 +113,10 @@ class TestAiTogglesCard(AiTogglesCase):
         self.assertIn('id="learn-signin-form"', html)
         self.assertIn('id="learn-prepare"', html)
         self.assertIn('id="learn-start"', html)
-        self.assertIn('id="learn-copy-report"', html)
+        # v1.12.34: the per-report Learn copy button is gone;
+        # the Learn report is copied via the hub bundle pair.
+        self.assertNotIn('id="learn-copy-report"', html)
+        self.assertIn('id="bundle-copy"', html)
 
     def test_settings_card_contains_both_switches(self):
         _html, js = self._page()

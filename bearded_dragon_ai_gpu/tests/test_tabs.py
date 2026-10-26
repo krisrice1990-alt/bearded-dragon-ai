@@ -75,7 +75,7 @@ TABS = ["live", "presence", "teach", "zones", "settings"]
 # test_settings_not_on_the_front_page) — its pane is built on
 # demand, and the node test proves it.
 PANE_CONTENT = {
-    "live": ["hero", "audio", "system", "diagnostics", "learning"],
+    "live": ["hero", "audio", "diagnostics", "hub"],  # v1.12.34: single-section hub; system + learning elements removed
     "presence": ["cards", "today", "events", "behaviour", "feeding"],
     "teach": ["teachlive", "askspot", "teachlist", "lessons",
               "teach", "teachsnaps"],

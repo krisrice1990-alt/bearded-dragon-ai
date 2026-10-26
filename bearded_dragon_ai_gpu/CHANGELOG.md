@@ -1,3 +1,60 @@
+## 1.12.34 — Diagnostics & downloads: ONE section, plus the four missing tools
+
+Owner correction on 1.12.32: the hub was still several cards/sections
+(Download diagnostics report, Download/Copy everything inside
+Diagnostics, Learning progress > Download learning report, Learn >
+Copy Learn report, Model, Logs). That was not what was asked for.
+Live now has ONE "Diagnostics & downloads" section only: a short
+plain-words description, Run all checks + Test camera connection
+(the actions that make the bundle current), ONE pair — Download
+everything + Copy everything — and one Download latest frame link
+(evidence, not a report). No per-report download/copy buttons
+remain in the hub, and no separate Full / Diagnostics / Learning /
+Learn / Model / Logs download cards.
+
+The ONE bundle (same assembler/text for Download and Copy) now
+contains: Full report, Diagnostics, Learning progress, Learn, Crash
+reports (names/time/size only, never contents), Live feed events,
+Scan timing & decode, MQTT entities. Failed section = "could not
+generate — <reason>", bundle marked partial, never silently
+omitted. Stale diagnostics (>1 hour or no run) labelled stale with
+run time. Size guard 512 KiB, refused not truncated. Redaction
+unchanged: snapshot_url credentials redacted, live_stream_url
+masked, Kaggle username + "key set: yes/no" only, MQTT username /
+host:port + "password set: yes/no" only, form_token stripped, final
+pass over the whole bundle.
+
+Four tools the app did not have, added in the same section:
+1. Live feed event log — an in-app ring, last 200 events
+(hero/live/stills switches, frame create/load/error, RTSP
+reconnects, ffmpeg respawns, parser starts/errors, with times),
+from server transitions plus browser transitions posted to
+POST /api/live-event (token-guarded). Never browser console only,
+never per-frame. Included in the bundle as plain text.
+2. Scan timing & decode check — per-scan inference time in ms
+(None = last scan reused an identical frame, never a stale figure),
+frame age, decode actually in use (VA-API/CPU, fallback, codec
+gate), the decode setting, the startup GPU check where present,
+render nodes visible to the container, RTSP respawns this run.
+3. MQTT entity check — the entities this build's publisher
+actually creates (discovery topics, per class, plus activity /
+diagnostic sensors when activity is on), and the known orphans
+(heating_lamp from before dragon-only, blank-node entities from
+before the blank-camera fallback, entities under a previous camera
+name). Honest limit, stated in the text: the panel cannot read the
+broker's retained topics, so orphans are named, not broker-verified.
+4. Download latest frame — one tap in the hub downloads the
+current frame.jpg as evidence; 404 when no frame yet, never a
+faked picture.
+
+Not added, on purpose: no Supervisor log reader (panel cannot read
+Supervisor logs — the bundle header points to Home Assistant >
+Settings > Add-ons > Log tab), no continuous per-frame logging, no
+second test model, no Teach actions, no zones drawing, no model
+download in the hub. Old per-report endpoints stay server-side for
+compatibility; only their BUTTONS were removed. Teach locations
+remain pointers to the hub.
+
 ## 1.12.33 — Cage objects: picture no longer flashes in/out
 
 Owner video 2026-10-26 ~03:33 NDT: Zones -> Cage objects, with a saved

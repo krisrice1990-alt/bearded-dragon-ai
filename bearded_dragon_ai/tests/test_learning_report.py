@@ -187,9 +187,18 @@ class TestLearningReportHttp(LearningCase):
 
 class TestLearningSectionHtml(unittest.TestCase):
     def test_page_has_learning_progress_section_and_download(self):
+        # v1.12.34: the Learning progress heading stays in
+        # Teach (pointer to the hub); its per-report
+        # download button is gone, replaced by the hub
+        # bundle pair. The endpoint stays server-side.
         self.assertIn("Learning progress", _PAGE_HTML)
-        self.assertIn("api/learning-report", _PAGE_HTML)
-        self.assertIn("learningreport", _PAGE_HTML)
+        self.assertNotIn("learningreport", _PAGE_HTML)
+        self.assertIn("bundle-copy", _PAGE_HTML)
+        # Endpoint stays server-side (in webui.py, not page HTML):
+        # the bundle assembler calls learning_report() itself.
+        src = open(os.path.join(os.path.dirname(__file__), "..", "app",
+                                "webui.py"), encoding="utf-8").read()
+        self.assertIn('"/api/learning-report"', src)
 
     def test_download_button_cannot_overlap_the_readout(self):
         # The download is an <a>, not a <button>: an anchor

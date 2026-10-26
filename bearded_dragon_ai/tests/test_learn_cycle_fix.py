@@ -378,8 +378,11 @@ class PanelFixCase(unittest.TestCase):
             text = fh.read()
         self.assertIn('if (s.last_error) line += " — " + s.last_error', text)
         self.assertIn("gate_report.reasons", text)
-        self.assertIn('id="learn-copy-report"', text)
+        # v1.12.34: endpoint stays server-side, the hub
+        # bundle pair replaces the per-report button.
+        self.assertNotIn('id="learn-copy-report"', text)
         self.assertIn("api/learn-report", text)
+        self.assertIn('id="bundle-copy"', text)
 
     def test_learn_report_failed(self):
         """Bug report: failed cycle shows error + gate, no key."""

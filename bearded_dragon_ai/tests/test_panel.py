@@ -664,8 +664,10 @@ class TestPanelHaRedesign(PanelStateCase):
         self.assertIn("background: var(--success-color)", text)
         self.assertIn(".askbtn.no {", text)
         self.assertIn("border-color: var(--warning-color)", text)
-        # Download / Copy report are outlined, not primary.
-        self.assertIn('class="savebtn outline">Copy full report', text)
+        # Download / Copy everything are outlined, not primary
+        # (v1.12.34: the per-report Copy full report button is gone;
+        # Copy everything is the outlined copy control now).
+        self.assertIn('class="savebtn outline">Copy everything', text)
         self.assertIn('class="savebtn outline"', text)
 
     def test_art_banner_is_small_and_hero_first(self):
