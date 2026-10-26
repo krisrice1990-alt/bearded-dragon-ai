@@ -6,7 +6,7 @@ description: >-
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
   any switching. Local only, no cloud, no subscriptions.
-version: "1.12.17"
+version: "1.12.18"
 slug: bearded_dragon_ai_gpu
 init: false
 arch:
@@ -74,6 +74,10 @@ options:
   snapshot_on_event: true
   panel_enabled: true
   source_mode: direct_rtsp
+  snapshot_url: "http://10.0.0.3:1984/api/frame.jpeg?src=spikecam"
+  http_jpeg_scan_interval: 2
+  http_jpeg_timeout_seconds: 5
+  http_jpeg_frozen_seconds: 60
   live_stream_url: ""
   decode_mode: auto
   audio_enabled: false
@@ -137,8 +141,12 @@ schema:
   activity_gap_seconds: int(30,3600)
   snapshot_on_event: bool
   panel_enabled: bool
-  source_mode: list(direct_rtsp|home_assistant_camera)
+  source_mode: list(direct_rtsp|home_assistant_camera|http_jpeg)
   live_stream_url: password
+  snapshot_url: str
+  http_jpeg_scan_interval: int(2,3600)
+  http_jpeg_timeout_seconds: int(1,60)
+  http_jpeg_frozen_seconds: int(0,86400)
   decode_mode: list(auto|off|on)
   audio_enabled: bool
   audio_threshold: float(0.01,0.9)

@@ -683,12 +683,12 @@ class TestNoAutoModePanel(unittest.TestCase):
         self.assertIn("Auto-detect was removed",
                       status["source_label"])
 
-    def test_source_mode_dropdown_names_two_modes(self):
+    def test_source_mode_dropdown_names_three_modes(self):
         panel = self._panel("direct_rtsp")
         status = panel.status()
         fields = {f["key"]: f for f in status["settings_form"]["fields"]}
         self.assertEqual(fields["source_mode"]["choices"],
-                         ["direct_rtsp", "home_assistant_camera"])
+                         ["direct_rtsp", "home_assistant_camera", "http_jpeg"])
 
 
 if __name__ == "__main__":

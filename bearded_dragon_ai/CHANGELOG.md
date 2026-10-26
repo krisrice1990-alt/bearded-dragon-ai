@@ -1,3 +1,7 @@
+## 1.12.18 — HTTP-JPEG camera source (go2rtc frame.jpeg)
+
+New explicit inference source `http_jpeg`: poll a configured HTTP/HTTPS JPEG URL every `http_jpeg_scan_interval` seconds (default 2s) and run inference on the returned JPEG — no RTSP/ffmpeg reader, no extra camera stream slot, lower steady CPU/RAM on old two-core hardware. Default `snapshot_url` is Spike's go2rtc endpoint `http://10.0.0.3:1984/api/frame.jpeg?src=spikecam` (editable, shown exactly in Settings/diagnostics/full report; only a credential inside a URL is redacted in log/error output). Requires HTTP 200 + valid JPEG; timeout/non-200/invalid JPEG reports the camera unavailable with no false absence; an identical image past `http_jpeg_frozen_seconds` (default 60s) is reported frozen, not fresh evidence, with immediate recovery on a changed image. Never falls back to RTSP or Home Assistant. `source_mode` stays explicit (default still `direct_rtsp` — existing installs are not silently switched); saved event snapshots remain separate evidence files.
+
 ## 1.12.17 (2026-10-25) — Teach live card rescue + frozen/slow live fix
 
 - Teach live card (both builds): the v1.12.16 hero rescue is now

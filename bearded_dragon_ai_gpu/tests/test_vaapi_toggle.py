@@ -73,18 +73,18 @@ class TestVaapiToggleConfig(unittest.TestCase):
         by_key = {f["key"]: f for f in fields}
         self.assertEqual(by_key["decode_mode"]["kind"], "decode_mode")
         self.assertEqual(by_key["decode_mode"]["choices"], ["auto", "off", "on"])
-        self.assertEqual(len(OPTION_KINDS), 51)
+        self.assertEqual(len(OPTION_KINDS), 55)
 
     def test_schema_and_defaults(self):
         with open(os.path.join(
                 os.path.dirname(__file__), "..", "config.yaml"),
                 encoding="utf-8") as fh:
             doc = yaml.safe_load(fh)
-        self.assertEqual(doc["version"], "1.12.17")
+        self.assertEqual(doc["version"], "1.12.18")
         self.assertEqual(doc["options"]["decode_mode"], "auto")  # GPU build only
         self.assertEqual(doc["schema"]["decode_mode"], "list(auto|off|on)")
-        self.assertEqual(len(doc["options"]), 51)
-        self.assertEqual(len(doc["schema"]), 51)
+        self.assertEqual(len(doc["options"]), 55)
+        self.assertEqual(len(doc["schema"]), 55)
 
     def test_validate_accepts_modes_rejects_the_rest(self):
         for good in ("auto", "off", "on"):

@@ -94,6 +94,10 @@ import kaggle_cycle  # noqa: E402
 from ha_api import CameraUnavailable, HAError, HomeAssistantAPI  # noqa: E402
 from hastream import HaCameraStream  # noqa: E402
 from rtsp_source import (RtspSource, probe_stream_codec, rtsp_host)  # noqa: E402
+from http_jpeg_source import (  # noqa: E402
+    DEFAULT_SNAPSHOT_URL, HttpJpegError, HttpJpegSource,
+    redact_url_credentials)
+from diagnostics import run_checks as _unused_run_checks  # noqa: E402,F401
 from gpu_check import check_gpu  # noqa: E402
 from decode_switch import decode_message  # noqa: E402
 from model_download import ModelDownloader  # noqa: E402
@@ -231,7 +235,8 @@ class Worker:
 
     def __init__(self, config: dict, ha, detector, publisher, collector,
                  tracker=None, panel=None, rtsp_source=None,
-                 ha_stream=_AUTO_HA_STREAM, correlator=None):
+                 ha_stream=_AUTO_HA_STREAM, correlator=None,
+                 http_jpeg_source=None):
         self.config = config
         self.ha = ha
         self.detector = detector
@@ -253,6 +258,7 @@ class Worker:
             "source_mode", "direct_rtsp") or "direct_rtsp")
         self.rtsp_source = None
         self.ha_stream = None
+        self.http_jpeg_source = None
         # Automatic GPU check (no manual ls/lspci, no user-sent
         # terminal output): runs once at startup, whatever the
         # source mode, so diagnostics/panel always report what
@@ -290,6 +296,20 @@ class Worker:
                             str(config["camera_entity"]).strip(), opener)
             elif ha_stream is not None:
                 self.ha_stream = ha_stream
+        elif self.source_mode == "http_jpeg":
+            # HTTP-JPEG source: ONE bounded poll per scan cycle to
+            # snapshot_url (go2rtc frame.jpeg for Spike). No RTSP
+            # source is built or started, no HA chain runs, and
+            # there is never a silent fallback to either — a
+            # failed poll is a camera failure, not a switch.
+            self.http_jpeg_source = None
+            if http_jpeg_source is not None:
+                self.http_jpeg_source = http_jpeg_source
+            elif str(config.get("snapshot_url", "")).strip():
+                self.http_jpeg_source = HttpJpegSource(
+                    str(config["snapshot_url"]).strip(),
+                    timeout=float(config.get(
+                        "http_jpeg_timeout_seconds", 5)))
         else:
             self.source_mode = "direct_rtsp"
             if rtsp_source is not None:
@@ -412,6 +432,14 @@ class Worker:
             if self.entity:
                 return f"Home Assistant camera {self.entity}"
             return "Home Assistant camera (no camera chosen yet)"
+        if self.source_mode == "http_jpeg":
+            # Exact configured URL, redacted ONLY if it actually
+            # carries credentials (ordinary URLs pass through
+            # unchanged — see redact_url_credentials).
+            url = str(self.config.get("snapshot_url", "")).strip()
+            if url:
+                return f"HTTP-JPEG {redact_url_credentials(url)}"
+            return "HTTP-JPEG (no URL set)"
         host = rtsp_host(str(self.config.get("live_stream_url", "")))
         if host:
             return f"RTSP stream (host {host})"
@@ -436,6 +464,13 @@ class Worker:
         if self.source_mode == "home_assistant_camera":
             connecting = "Connecting to Home Assistant camera"
             unavailable = ("Home Assistant camera unavailable "
+                           "— retrying")
+        elif self.source_mode == "http_jpeg":
+            if self._stale:
+                return ("HTTP-JPEG feed frozen — identical image, "
+                        "not fresh evidence")
+            connecting = "Connecting to HTTP-JPEG source"
+            unavailable = ("HTTP-JPEG source unavailable "
                            "— retrying")
         else:
             connecting = "Connecting to RTSP stream"
@@ -475,6 +510,25 @@ class Worker:
             # read these, never a guess.
             "source_mode": self.source_mode,
             "source_label": self.source_label(),
+            # HTTP-JPEG facts (exact URL when configured; the
+            # label above already redacts only credentials).
+            "snapshot_url": str(
+                self.config.get("snapshot_url", "")).strip(),
+            "http_jpeg_url": str(
+                self.config.get("snapshot_url", "")).strip(),
+            "http_jpeg_last_success_at": (
+                getattr(self.http_jpeg_source,
+                        "last_success_at", None)
+                if self.http_jpeg_source is not None else None),
+            "http_jpeg_frame_age_s": (
+                self.http_jpeg_source.frame_age_seconds()
+                if self.http_jpeg_source is not None else None),
+            "http_jpeg_frozen": bool(
+                self.http_jpeg_source is not None
+                and self._stale and self.source_mode == "http_jpeg"),
+            "http_jpeg_error": (
+                getattr(self.http_jpeg_source, "last_error", None)
+                if self.http_jpeg_source is not None else None),
             # Model provenance (v1.12.0): engine, real provider,
             # SHA + verification, label map, classes.
             "model_provenance": (
@@ -549,6 +603,8 @@ class Worker:
         """
         if self.source_mode == "home_assistant_camera":
             return self._test_ha_camera_connection()
+        if self.source_mode == "http_jpeg":
+            return self._test_http_jpeg_connection()
         source = self.rtsp_source
         if source is None:
             return {"ok": False,
@@ -569,6 +625,45 @@ class Worker:
                 "detail": "RTSP stream is not delivering frames: "
                           f"{detail}",
                 "cameras": [self.entity]}
+
+    def _test_http_jpeg_connection(self) -> dict:
+        """One bounded poll of the configured HTTP-JPEG URL.
+
+        Reports the exact URL (credential-redacted only if it
+        carries credentials), HTTP status and JPEG validity.
+        No fallback to RTSP or HA is ever attempted here.
+        """
+        url = str(self.config.get("snapshot_url", "")).strip()
+        if not url:
+            return {"ok": False,
+                    "detail": "No snapshot URL set — paste the JPEG "
+                              "URL in Settings (Camera & scanning) first.",
+                    "cameras": []}
+        source = self.http_jpeg_source
+        if source is None:
+            source = HttpJpegSource(
+                url, timeout=float(self.config.get(
+                    "http_jpeg_timeout_seconds", 5)))
+        try:
+            jpeg = source.fetch()
+        except HttpJpegError as exc:
+            return {"ok": False, "detail": str(exc), "cameras": []}
+        except Exception as exc:
+            return {"ok": False,
+                    "detail": f"HTTP-JPEG source {redact_url_credentials(url)} "
+                              f"request failed: {exc}",
+                    "cameras": []}
+        if len(jpeg) < 100:
+            return {"ok": False,
+                    "detail": f"HTTP-JPEG source "
+                              f"{redact_url_credentials(url)} returned a "
+                              "JPEG too small to be a frame.",
+                    "cameras": []}
+        return {"ok": True,
+                "detail": f"HTTP-JPEG source "
+                          f"{redact_url_credentials(url)} answered and "
+                          "returned a JPEG image.",
+                "cameras": []}
 
     def _test_ha_camera_connection(self) -> dict:
         """One snapshot test for the HA camera (see above)."""
@@ -653,6 +748,21 @@ class Worker:
             # (app/diagnostics.py) names as the active source.
             "source_mode": self.source_mode,
             "source_label": self.source_label(),
+            "snapshot_url": str(
+                self.config.get("snapshot_url", "")).strip(),
+            "http_jpeg_last_success_at": (
+                getattr(self.http_jpeg_source,
+                        "last_success_at", None)
+                if self.http_jpeg_source is not None else None),
+            "http_jpeg_frame_age_s": (
+                self.http_jpeg_source.frame_age_seconds()
+                if self.http_jpeg_source is not None else None),
+            "http_jpeg_frozen": bool(
+                self.http_jpeg_source is not None
+                and self._stale and self.source_mode == "http_jpeg"),
+            "http_jpeg_error": (
+                getattr(self.http_jpeg_source, "last_error", None)
+                if self.http_jpeg_source is not None else None),
             # Model provenance (v1.12.0): engine, real provider,
             # SHA + verification, label map, classes — recorded
             # at load by app/detector.py, never guessed.
@@ -741,6 +851,31 @@ class Worker:
         except Exception:
             log.debug("releasing detection stream hold failed",
                       exc_info=True)
+
+    def _fetch_frame_from_http_jpeg(self) -> bytes:
+        """One frame from the HTTP-JPEG source — http_jpeg only.
+
+        Exactly one bounded request to snapshot_url, HTTP 200
+        + valid JPEG required. Any failure raises HAError
+        (the cycle's camera-failure path): the camera is
+        reported unavailable and no false absence is published.
+        Never falls back to RTSP or Home Assistant.
+        """
+        source = self.http_jpeg_source
+        if source is None:
+            url = str(self.config.get("snapshot_url", "")).strip()
+            if not url:
+                raise HAError(
+                    "no snapshot URL set — paste the JPEG URL in "
+                    "Settings (Camera & scanning); detection is waiting")
+            source = HttpJpegSource(
+                url, timeout=float(self.config.get(
+                    "http_jpeg_timeout_seconds", 5)))
+            self.http_jpeg_source = source
+        try:
+            return source.fetch()
+        except HttpJpegError as exc:
+            raise HAError(str(exc)) from exc
 
     def _fetch_frame_from_ha(self):
         """One frame from the Home Assistant camera — HA mode only:
@@ -855,6 +990,12 @@ class Worker:
             # Stale auto config: wait with the plain message —
             # never silently pick a camera or switch source.
             raise HAError(AUTO_REMOVED_MESSAGE)
+        if self.source_mode == "http_jpeg":
+            jpeg = self._fetch_frame_from_http_jpeg()
+            self._had_frame = True
+            self._last_frame_at = datetime.now().astimezone().isoformat()
+            self._last_frame_source = "http_jpeg"
+            return jpeg, "http_jpeg", self.entity
         if self.source_mode == "home_assistant_camera":
             jpeg, source, entity = self._fetch_frame_from_ha()
             self._had_frame = True
@@ -886,7 +1027,9 @@ class Worker:
     def stop_sources(self) -> None:
         """Stop the active frame source (shutdown): the shared
         RTSP source in RTSP mode, the shared HA stream in HA
-        mode. The source that never ran is never touched."""
+        mode. The source that never ran is never touched.
+        HTTP-JPEG holds no session, so there is nothing to stop
+        in http_jpeg mode."""
         source = self.rtsp_source
         if source is not None:
             try:
@@ -910,7 +1053,10 @@ class Worker:
         connections is not hammered every 10 seconds. A good
         frame resets it (via _consec_failures).
         """
-        base = int(self.config.get("scan_interval", 10))
+        if self.source_mode == "http_jpeg":
+            base = int(self.config.get("http_jpeg_scan_interval", 2))
+        else:
+            base = int(self.config.get("scan_interval", 10))
         step = self._consec_failures // 3
         return float(min(60, base * (2 ** step)))
 
@@ -950,7 +1096,9 @@ class Worker:
                 self._offline_bout_open = True
                 _who = self.entity or self.source_label()
                 _from = ("from the RTSP stream" if self.source_mode
-                         == "direct_rtsp" else "from Home Assistant")
+                         == "direct_rtsp" else
+                         "from the HTTP-JPEG source" if self.source_mode
+                         == "http_jpeg" else "from Home Assistant")
                 _until = ("until the stream answers" if self.source_mode
                           == "direct_rtsp"
                           else "until the camera answers")
@@ -1015,6 +1163,34 @@ class Worker:
         self._note_source_change(
             frame_source, reason=f"frame from {frame_source}")
         self._update_frame_streak(jpeg)
+
+        # HTTP-JPEG frozen feed: a reachable endpoint returning
+        # the identical image past http_jpeg_frozen_seconds is
+        # NOT fresh evidence. Skip inference and publishing
+        # for this cycle (presence stays as last published —
+        # no false absence, no false presence from a stale
+        # picture). Recovery is immediate: a changed image
+        # clears _stale in _update_frame_streak above.
+        if self.source_mode == "http_jpeg" and self._stale:
+            summary["camera_ok"] = False
+            self._last_camera_error = (
+                "HTTP-JPEG feed frozen — identical image for "
+                f"over {int(float(self.config.get('http_jpeg_frozen_seconds', 60)))} "
+                "seconds, not fresh evidence")
+            self._note_source_change("frozen", reason=self._last_camera_error)
+            if self.panel is not None:
+                self.panel.update(
+                    camera_ok=False,
+                    stale=True,
+                    failures_today=self._failures_today,
+                    camera_error=self._last_camera_error,
+                    candidate=None,
+                    detections=[],
+                    source_history=list(self._source_history),
+                    inference_reused=self._inference_reused,
+                    inference_runs=self._inference_runs,
+                    **self._panel_state())
+            return summary
 
         # v1.10.0 CPU saving: a byte-identical frame from an
         # expensive model detector (ONNX/NCNN — the flag is only
@@ -1252,6 +1428,9 @@ class Worker:
         notification fires once, when the bout opens. A different
         frame ends the bout (and re-arms the notification).
         """
+        threshold = float(self.config.get(
+            "http_jpeg_frozen_seconds", 60)) \
+            if self.source_mode == "http_jpeg" else self.frozen_seconds
         digest = hashlib.sha256(jpeg).hexdigest()
         now_mono = time.monotonic()
         if digest != self._last_frame_hash:
@@ -1263,11 +1442,11 @@ class Worker:
             self._frame_streak_start = now_mono
             return
         if not self._stale and \
-                (now_mono - self._frame_streak_start) >= self.frozen_seconds:
+                (now_mono - self._frame_streak_start) >= threshold:
             self._stale = True
             log.warning(
                 "camera frame unchanged for %.0fs — treating the "
-                "image as stale", self.frozen_seconds)
+                "image as stale", threshold)
             self._notify_camera_event(
                 "camera_stale",
                 "Bearded Dragon Detector: camera image stale",
@@ -1809,7 +1988,10 @@ def main() -> int:
                     if tracker is not None else None),
             )
             panel.set_meta(
-                scan_interval_s=float(config.get("scan_interval", 10.0)),
+                scan_interval_s=float(config.get(
+                    "http_jpeg_scan_interval", 2)
+                    if config.get("source_mode") == "http_jpeg"
+                    else config.get("scan_interval", 10.0)),
                 confidence_threshold=float(
                     config.get("confidence_threshold", 0.45)),
                 uncertainty_low=float(

@@ -1902,7 +1902,9 @@ function render(s){
   // frame does the pill say unreachable. A frozen picture
   // stays "Frozen frame": the camera is reachable, the
   // image is not moving.
-  const scanMs = (s.settings && s.settings.scan_interval
+  const scanMs = (s.settings && s.settings.source_mode === "http_jpeg" && s.settings.http_jpeg_scan_interval
+    ? Number(s.settings.http_jpeg_scan_interval)
+    : s.settings && s.settings.scan_interval
     ? Number(s.settings.scan_interval) : 10) * 1000;
   const freshStillMs = Math.max(60000, 3 * scanMs);
   const frameAgeMs = s.frame_at
@@ -2230,7 +2232,7 @@ async function copyReport(){
   }
 }
 const SETTINGS_GROUPS = [
-  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "analysis_width", "live_stream_url", "decode_mode", "audio_enabled", "audio_threshold"]},
+  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "decode_mode", "audio_enabled", "audio_threshold"]},
   {title: "AI model", keys: ["model_version"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
@@ -2278,6 +2280,7 @@ function fieldHtmlFor(f, st){
       '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") +
       '>' + esc(c === "direct_rtsp" ? "Direct RTSP stream"
         : c === "home_assistant_camera" ? "Home Assistant camera"
+        : c === "http_jpeg" ? "HTTP-JPEG (go2rtc frame.jpeg)"
         : c === "v1" ? "v1 (the original model)"
         : c === "v3" ? "v3 (newer 640px retrain)"
         : c === "auto" ? "Automatic (recommended)"
@@ -2290,7 +2293,7 @@ function fieldHtmlFor(f, st){
       (f.kind === "decode_mode"
         ? '<div class="hint">Automatic (recommended): use the GPU when one is found, CPU otherwise — no build choice, no toggle flip, no terminal. Off = CPU only. On = force GPU, fall back to CPU once if it fails. If this GPU build was installed on a host with no GPU at all it will not start — install the CPU build instead (one tap in the store).</div>'
         : f.kind === "source_mode"
-        ? '<div class="hint">Which feed detection reads from — you find the camera yourself, there is no auto-detect. Direct RTSP stream: paste the camera\'s RTSP URL below (the healthy go2rtc feed). Home Assistant camera: one exact camera through Home Assistant (held stream, then snapshots) — type its entity id below. Auto-detect was removed: if your config still says auto-detect, pick one of these two instead.</div>'
+        ? '<div class="hint">Which feed detection reads from — you find the camera yourself, there is no auto-detect. Direct RTSP stream: paste the camera\'s RTSP URL below (the healthy go2rtc feed). Home Assistant camera: one exact camera through Home Assistant (held stream, then snapshots) — type its entity id below. HTTP-JPEG: poll the snapshot URL below every http_jpeg_scan_interval seconds (default 2s) — no RTSP reader, no extra stream slot; the URL is shown exactly, never masked. Auto-detect was removed: if your config still says auto-detect, pick one of these two instead.</div>'
         : f.kind === "model_version"
         ? '<div class="hint">Which AI model detection runs. v1 is the default — and the fallback: if v3 isn\'t downloaded yet, v1 runs instead and the panel says so. v3 is the newer 640px retrain: better on Spike\'s photo, lower overall accuracy.</div>'
         : "");
@@ -4079,6 +4082,13 @@ class PanelState:
             (settings or {}).get("source_mode", "direct_rtsp")
             or "direct_rtsp")
         self._source_label: str | None = None
+        # HTTP-JPEG facts handed in by the worker each cycle
+        # (see Worker._panel_state): exact URL lives in
+        # settings, these are the live poller facts.
+        self._http_jpeg_last_success_at: str | None = None
+        self._http_jpeg_frame_age_s: float | None = None
+        self._http_jpeg_frozen: bool = False
+        self._http_jpeg_error: str | None = None
         # Model provenance (v1.12.0): the detector's recorded
         # engine / provider / SHA / label-map facts, handed in
         # by the worker via update(). None until then.
@@ -4835,6 +4845,12 @@ class PanelState:
                inference_runs=None,
                source_mode=_CAMERA_UNSET,
                source_label=_CAMERA_UNSET,
+               snapshot_url=_CAMERA_UNSET,
+               http_jpeg_url=_CAMERA_UNSET,
+               http_jpeg_last_success_at=_CAMERA_UNSET,
+               http_jpeg_frame_age_s=_CAMERA_UNSET,
+               http_jpeg_frozen=_CAMERA_UNSET,
+               http_jpeg_error=_CAMERA_UNSET,
                model_provenance=_CAMERA_UNSET) -> None:
         with self._lock:
             if model_provenance is not PanelState._CAMERA_UNSET:
@@ -4847,6 +4863,22 @@ class PanelState:
             if source_label is not PanelState._CAMERA_UNSET:
                 self._source_label = (
                     str(source_label) if source_label else None)
+            if snapshot_url is not PanelState._CAMERA_UNSET:
+                # Settings already carries the exact URL; this
+                # keeps the worker's value authoritative too.
+                if snapshot_url:
+                    self._settings["snapshot_url"] = str(snapshot_url)
+            if http_jpeg_url is not PanelState._CAMERA_UNSET:
+                if http_jpeg_url:
+                    self._settings["snapshot_url"] = str(http_jpeg_url)
+            if http_jpeg_last_success_at is not PanelState._CAMERA_UNSET:
+                self._http_jpeg_last_success_at = http_jpeg_last_success_at
+            if http_jpeg_frame_age_s is not PanelState._CAMERA_UNSET:
+                self._http_jpeg_frame_age_s = http_jpeg_frame_age_s
+            if http_jpeg_frozen is not PanelState._CAMERA_UNSET:
+                self._http_jpeg_frozen = bool(http_jpeg_frozen)
+            if http_jpeg_error is not PanelState._CAMERA_UNSET:
+                self._http_jpeg_error = http_jpeg_error
             if source_history is not None:
                 self._source_history = list(source_history)[-20:]
             if inference_reused is not None:
@@ -4885,11 +4917,14 @@ class PanelState:
                 _cs = str(camera_status or "connecting")
                 _plain = set(
                     PanelState._CAMERA_STATUS_TEXT.values()) | set(
-                    PanelState._CAMERA_STATUS_TEXT_HA.values()) | {
+                    PanelState._CAMERA_STATUS_TEXT_HA.values()) | set(
+                    PanelState._CAMERA_STATUS_TEXT_HTTP.values()) | {
                     AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE}
                 _map = (
                     PanelState._CAMERA_STATUS_TEXT_HA
                     if self._source_mode == "home_assistant_camera"
+                    else PanelState._CAMERA_STATUS_TEXT_HTTP
+                    if self._source_mode == "http_jpeg"
                     else PanelState._CAMERA_STATUS_TEXT)
                 if _cs in _map:
                     _cs = _map[_cs]
@@ -5156,6 +5191,13 @@ class PanelState:
             or PanelState._detection_source_text(self._settings))
         base["source_mode"] = self._source_mode
         base["source_label"] = self._source_label
+        base["snapshot_url"] = str(
+            self._settings.get("snapshot_url") or "")
+        base["http_jpeg_url"] = base["snapshot_url"]
+        base["http_jpeg_last_success_at"] = self._http_jpeg_last_success_at
+        base["http_jpeg_frame_age_s"] = self._http_jpeg_frame_age_s
+        base["http_jpeg_frozen"] = self._http_jpeg_frozen
+        base["http_jpeg_error"] = self._http_jpeg_error
         base["camera_status"] = self._camera_status
         base["camera_last_frame_at"] = self._camera_last_frame_at
         base["frame_failures"] = self._camera_failures
@@ -5268,6 +5310,17 @@ class PanelState:
     #: Same machine values, Home Assistant camera wording
     #: (v1.12.0, HA mode). update() picks this map when the
     #: active source mode is home_assistant_camera.
+    #: HTTP-JPEG wording (feature): the worker returns these
+    #: plain strings directly; they are in the _plain sets
+    #: below so reports never remap them to RTSP wording.
+    _CAMERA_STATUS_TEXT_HTTP = {
+        "discovering": "Connecting to HTTP-JPEG source",
+        "connecting": "Connecting to HTTP-JPEG source",
+        "connected": "Connected — receiving frames",
+        "unavailable": "HTTP-JPEG source unavailable — retrying",
+        "frozen": ("HTTP-JPEG feed frozen — identical image, "
+                   "not fresh evidence"),
+    }
     _CAMERA_STATUS_TEXT_HA = {
         "discovering": "Connecting to Home Assistant camera",
         "connecting": "Connecting to Home Assistant camera",
@@ -5296,6 +5349,12 @@ class PanelState:
                 return f"Home Assistant camera {entity}"
             return ("Home Assistant camera "
                     "(no camera chosen yet)")
+        if mode == "http_jpeg":
+            url = str((settings or {}).get("snapshot_url")
+                      or "").strip()
+            if url:
+                return f"HTTP-JPEG {url}"
+            return "HTTP-JPEG (no URL set)"
         return "RTSP stream (live stream URL)"
     @staticmethod
     def _camera_status_lines(st: dict) -> list[str]:
@@ -5311,7 +5370,8 @@ class PanelState:
         """
         _raw = str(st.get("camera_status") or "connecting")
         _plain = set(PanelState._CAMERA_STATUS_TEXT.values()) | set(
-            PanelState._CAMERA_STATUS_TEXT_HA.values()) | {
+            PanelState._CAMERA_STATUS_TEXT_HA.values()) | set(
+            PanelState._CAMERA_STATUS_TEXT_HTTP.values()) | {
             AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE}
         if _raw in _plain:
             status_text = _raw
@@ -5321,6 +5381,9 @@ class PanelState:
                 PanelState._CAMERA_STATUS_TEXT_HA
                 if str(st.get("source_mode") or "")
                 == "home_assistant_camera"
+                else PanelState._CAMERA_STATUS_TEXT_HTTP
+                if str(st.get("source_mode") or "")
+                == "http_jpeg"
                 else PanelState._CAMERA_STATUS_TEXT)
             status_text = _map.get(
                 _raw, _map.get("connecting"))
@@ -5331,6 +5394,21 @@ class PanelState:
                       st.get("settings") or {})),
             "Camera status: " + status_text,
         ]
+        if str(st.get("source_mode") or "") == "http_jpeg":
+            if st.get("snapshot_url"):
+                lines.append("HTTP-JPEG URL: " + str(st["snapshot_url"]))
+            if st.get("http_jpeg_last_success_at"):
+                lines.append("HTTP-JPEG last frame: "
+                             + str(st["http_jpeg_last_success_at"]))
+            if st.get("http_jpeg_frame_age_s") is not None:
+                lines.append("HTTP-JPEG frame age: "
+                             + f"{float(st['http_jpeg_frame_age_s']):.1f}s")
+            lines.append("HTTP-JPEG frozen: "
+                         + ("yes" if st.get("http_jpeg_frozen") or st.get("stale")
+                            else "no"))
+            if st.get("http_jpeg_error"):
+                lines.append("HTTP-JPEG last error: "
+                             + str(st["http_jpeg_error"]))
         # Video decode (v1.11.0, old hardware): VA-API (GPU)
         # or CPU, and whether VA-API failed and fell back.
         hwaccel = str(st.get("hwaccel") or "cpu")
@@ -5365,10 +5443,13 @@ class PanelState:
         # camera's two stream slots — the owner was told,
         # and the report says so too. HA mode has no RTSP
         # connection, so the line stays RTSP-only.
-        if str(st.get("source_mode") or "direct_rtsp") != \
-                "home_assistant_camera":
+        if str(st.get("source_mode") or "direct_rtsp") == "direct_rtsp":
             lines.append("Stream slots: this RTSP connection uses one "
                          "of the camera's two stream slots.")
+        if str(st.get("source_mode") or "") == "http_jpeg":
+            lines.append("Stream slots: none — HTTP-JPEG polls a "
+                         "single frame per scan and holds no RTSP "
+                         "stream slot.")
         if st.get("camera_last_frame_at"):
             lines.append("Last frame: "
                          + str(st["camera_last_frame_at"]))
@@ -5390,7 +5471,8 @@ class PanelState:
         """
         _raw = str(st.get("camera_status") or "connecting")
         _plain = set(PanelState._CAMERA_STATUS_TEXT.values()) | set(
-            PanelState._CAMERA_STATUS_TEXT_HA.values()) | {
+            PanelState._CAMERA_STATUS_TEXT_HA.values()) | set(
+            PanelState._CAMERA_STATUS_TEXT_HTTP.values()) | {
             AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE}
         if _raw in _plain:
             status_text = _raw
@@ -5399,6 +5481,9 @@ class PanelState:
                 PanelState._CAMERA_STATUS_TEXT_HA
                 if str(st.get("source_mode") or "")
                 == "home_assistant_camera"
+                else PanelState._CAMERA_STATUS_TEXT_HTTP
+                if str(st.get("source_mode") or "")
+                == "http_jpeg"
                 else PanelState._CAMERA_STATUS_TEXT)
             status_text = _map.get(_raw, _map.get("connecting"))
         return "Camera: " + status_text

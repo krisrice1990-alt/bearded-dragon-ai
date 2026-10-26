@@ -155,7 +155,7 @@ def run_checks(state: dict) -> list[dict]:
                 "(Camera & scanning) for Direct RTSP, or type "
                 "the camera entity id for Home Assistant "
                 "camera. Detection is waiting until you pick one."))
-        elif source_mode in ("direct_rtsp", "home_assistant_camera"):
+        elif source_mode in ("direct_rtsp", "home_assistant_camera", "http_jpeg"):
             if source_label and "no camera chosen yet" not in source_label:
                 checks.append(_check(
                     "source", "Inference source", "ok",

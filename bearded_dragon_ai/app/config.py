@@ -39,7 +39,7 @@ LOG_LEVELS = ("debug", "info", "warning", "error")
 #: was removed in v1.12.2 (see validate_config/load_config):
 #: a stored auto config waits with a plain message, it is
 #: never silently resolved or switched.
-SOURCE_MODES = ("direct_rtsp", "home_assistant_camera")
+SOURCE_MODES = ("direct_rtsp", "home_assistant_camera", "http_jpeg")
 
 
 class ConfigError(Exception):
@@ -63,6 +63,19 @@ DEFAULTS = {
     # lookup happens at startup); in HA mode the RTSP
     # URL is ignored (audio needs RTSP mode — see below).
     "source_mode": "direct_rtsp",
+    # HTTP-JPEG source (feature): poll snapshot_url every
+    # http_jpeg_scan_interval seconds (default 2s) instead of
+    # holding an RTSP/ffmpeg reader. Default URL is Spike's
+    # go2rtc frame endpoint on Felisha; editable, not hardcoded.
+    "snapshot_url": "http://10.0.0.3:1984/api/frame.jpeg?src=spikecam",
+    "http_jpeg_scan_interval": 2,
+    "http_jpeg_timeout_seconds": 5,
+    # Frozen HTTP-JPEG feed: identical image for this long is
+    # reported frozen, not fresh evidence (separate from the
+    # 600s frozen_frame_seconds used for RTSP/HA, where a
+    # still animal is common and a 2s poller would trip far
+    # sooner on a genuinely static terrarium picture).
+    "http_jpeg_frozen_seconds": 60,
     "scan_interval": 10,
     "analysis_width": 192,
     "motion_threshold": 25,
@@ -466,8 +479,8 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigError(AUTO_REMOVED_MESSAGE)
     if mode not in SOURCE_MODES:
         raise ConfigError(
-            "source_mode must be 'direct_rtsp' or "
-            "'home_assistant_camera', "
+            "source_mode must be 'direct_rtsp', "
+            "'home_assistant_camera' or 'http_jpeg', "
             f"got {mode!r}")
     cfg["source_mode"] = mode
     entity = str(cfg["camera_entity"]).strip()
@@ -536,6 +549,32 @@ def validate_config(cfg: dict) -> dict:
     # shape is validated in either mode (a leftover value
     # is still a value), but the URL is only READ in
     # direct_rtsp mode.
+    # HTTP-JPEG source: when selected, snapshot_url must be
+    # an http(s) URL; when set in any mode it must still be a
+    # well-formed http(s) URL (never an rtsp/file path here).
+    # The URL is shown exactly in Settings/diagnostics/report;
+    # only a credential inside it is redacted in log output
+    # (see http_jpeg_source.redact_url_credentials).
+    from http_jpeg_source import is_http_jpeg_url
+    cfg["snapshot_url"] = str(cfg.get("snapshot_url") or "").strip()
+    if cfg["snapshot_url"] and not is_http_jpeg_url(cfg["snapshot_url"]):
+        raise ConfigError(
+            "snapshot_url must be an http:// or https:// URL, "
+            f"got {cfg['snapshot_url']!r}")
+    if mode == "http_jpeg" and not cfg["snapshot_url"]:
+        raise ConfigError(
+            "snapshot_url is required when source_mode is "
+            "'http_jpeg' — paste the JPEG URL, e.g. "
+            "http://10.0.0.3:1984/api/frame.jpeg?src=spikecam")
+    if not 2 <= int(cfg.get("http_jpeg_scan_interval", 2)) <= 3600:
+        raise ConfigError(
+            "http_jpeg_scan_interval must be between 2 and 3600 seconds")
+    if not 1 <= int(cfg.get("http_jpeg_timeout_seconds", 5)) <= 60:
+        raise ConfigError(
+            "http_jpeg_timeout_seconds must be between 1 and 60 seconds")
+    if not 0 <= int(cfg.get("http_jpeg_frozen_seconds", 60)) <= 86400:
+        raise ConfigError(
+            "http_jpeg_frozen_seconds must be between 0 and 86400 seconds")
     from audio_listener import valid_rtsp_url
     cfg["live_stream_url"] = str(cfg["live_stream_url"]).strip()
     if not valid_rtsp_url(cfg["live_stream_url"]):
