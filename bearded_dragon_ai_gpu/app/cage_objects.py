@@ -7,15 +7,14 @@ different from zones:
 
 - A *cage object* is something the owner marks and names on a
   picture of the cage — e.g. "Water bowl", "Hide", "Branch",
-  "Heating lamp". The name is the owner's, free text, not a model
-  class. The model only knows ``bearded_dragon`` and
-  ``heating_lamp``; it cannot AI-identify a water bowl or a branch,
+  The name is the owner's, free text, not a model
+  class. It cannot AI-identify a water bowl or a branch,
   and this module never claims it can.
 - What the app remembers is the object's *box* (a rectangle on the
   picture) plus a small *baseline signature* of what that rectangle
   looked like when it was saved: the rectangle's mean colour,
   corrected for the whole frame's mean colour, so a uniform
-  brightness change (lamp on/off, day/night) does not by itself
+  brightness change (light on/off, day/night) does not by itself
   read as "moved".
 - On later scans the app compares the same rectangle with the new
   frame. Statuses, in plain words:

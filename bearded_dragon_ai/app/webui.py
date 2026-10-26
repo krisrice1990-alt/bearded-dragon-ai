@@ -304,12 +304,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 import cage_objects
+import camera_shift
 import object_suggest
 import feedback
 import learn
 from camera_resolve import AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE
 from config import (ConfigError, parse_zones_json,
-                    seed_zones_from_classics, sync_classic_zones)
+                    seed_zones_from_classics, sync_classic_zones,
+                    zones_json_dumps)
 from diagnostics import in_quiet_hours
 from hero_art import hero_jpeg
 from http_jpeg_source import redact_url_credentials
@@ -871,6 +873,9 @@ _PAGE_HTML = r"""
         background: #000; border: 1px solid var(--divider-color);
         touch-action: none; }
   .zonewrap img { width: 100%; display: block; }
+  .zonewrap img.drawing-full { width: 100%; height: auto; object-fit: contain; display: block; }
+  .zonewrap.drawing-enlarged { position: fixed; inset: 0; z-index: 9999; border-radius: 0; background: #000; }
+  .zonewrap.drawing-enlarged img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .zonebox { position: absolute; border: 3px solid; border-radius: 8px;
         pointer-events: none; }
   .zonebox .zonechip { position: absolute; top: 4px; left: 4px;
@@ -2210,6 +2215,7 @@ function render(s){
   renderActivityToggle(s);
   renderAiToggles(s);
   renderFeeding(s);
+  cameraShift = s.camera_shift || null;
   renderZones(s);
   renderCageObjects(s);
 }
@@ -3961,7 +3967,18 @@ const ZONE_DEFAULTS = {basking_zone: [0.55, 0.05, 0.95, 0.45],
 const ZONE_PALETTE = ["#f472b6", "#a78bfa", "#fb923c", "#22d3ee",
   "#e879f9", "#facc15", "#f87171", "#94a3b8"];
 let zonesKey = "", zonesList = null, zonesActiveId = null;
+// Camera-shift auto-move, phase 1: the latest server state
+// (proposal / message / reference / undo) from api/status,
+// refreshed on every tick by render().
+let cameraShift = null;
+function cameraShiftKey(cs){
+  if (!cs) return "none";
+  return JSON.stringify([cs.proposal ? [cs.proposal.dx_frac,
+    cs.proposal.dy_frac, cs.proposal.zones, cs.proposal.boxes]
+    : null, cs.message || "", !!cs.can_undo]);
+}
 let zonesMode = "rect", zonesDraft = null, zonesPending = null;
+let zonesAdvancedShow = false, zonesDrawingEnlarged = false;
 let zonesRectDraft = null, zonesDragging = false, zonesDirty = false;
 let zonesCanvasInfo = null, zonesNameDraft = "";
 // Zones manual picture update (v1.12.36): the Zones picture is a
@@ -4042,6 +4059,11 @@ async function updateZonesPicture(){
     if (msg){ msg.className = "ok";
       msg.textContent = "Picture updated — " + zonesPictureLabel(zonesCanvasInfo) +
         notMoved + draftNote; }
+    // Camera-shift trigger (phase 1): a fresh picture after a
+    // camera move is exactly when to check for a shift, so
+    // the owner gets a proposed view instead of only the
+    // "redraw everything" warning above.
+    if (typeof checkCameraShift === "function") checkCameraShift();
     return;
   }
   // 2. Snapshot fallback only for a genuinely different file.
@@ -4082,6 +4104,7 @@ async function updateZonesPicture(){
       msg.textContent = "Picture updated to the newest snapshot — " +
         zonesPictureLabel(zc) +
         " — but no fresh live frame was available." + notMoved + draftNote; }
+    if (typeof checkCameraShift === "function") checkCameraShift();
     return;
   }
   // 3. Honest failure: no rebuild, no relabelling, no false update.
@@ -4091,6 +4114,28 @@ async function updateZonesPicture(){
 function hideZonesCameraWarning(){
   zonesCameraMoved = false;
   buildZones();
+}
+// Camera-shift auto-move, phase 1: one POST helper for the
+// check / confirm / dismiss / undo endpoints. The server
+// answers with the new camera_shift state; tick() re-renders
+// both the Zones dashed view and the cage dashed boxes.
+async function cameraShiftPost(path){
+  const msg = $("zonesmsg");
+  if (msg){ msg.className = ""; msg.textContent = "Checking…"; }
+  try {
+    const r = await fetch(path, {method: "POST",
+      body: new URLSearchParams({token: FORM_TOKEN})});
+    const out = await r.json();
+    if (msg){ msg.className = out.ok ? "ok" : "err";
+      msg.textContent = out.message || ""; }
+  } catch (e) {
+    if (msg){ msg.className = "err";
+      msg.textContent = "The panel did not answer — nothing was moved."; }
+  }
+  tick();
+}
+async function checkCameraShift(){
+  await cameraShiftPost("api/camera-shift/check");
 }
 function zoneColor(z){
   const classic = ZONE_CLASSICS.find(c => c.classic === z.classic);
@@ -4127,6 +4172,20 @@ function paintZones(){
     chips += '<span class="zonelabel" style="background:' + color +
       ';left:' + (Math.min(...xs) * 100) + '%;top:' +
       (Math.min(...ys) * 100) + '%">' + esc(z.name) + '</span>';
+  }
+  // Camera-shift proposal (phase 1): dashed outlines of where
+  // the zones would move to. Nothing is saved until Confirm.
+  const prop = cameraShift && cameraShift.proposal;
+  if (prop && Array.isArray(prop.zones)){
+    for (const z of prop.zones){
+      const orig = (zonesList || []).find(x => x.id === z.id);
+      const color = zoneColor(orig || z);
+      const pts = z.shape === "rect"
+        ? zoneRectPoints([z.points[0][0], z.points[0][1],
+                          z.points[1][0], z.points[1][1]])
+        : z.points;
+      drawShape(pts, color, false, true);
+    }
   }
   if (zonesRectDraft){
     const r = normRect(zonesRectDraft);
@@ -4269,12 +4328,37 @@ function buildZones(){
     '<div class="zonecontrols">' +
     '<button type="button" class="savebtn" id="zoneupdatepic">' +
     'Update picture</button>' +
+    '<button type="button" class="zonemodebtn" id="zoneshiftcheck">' +
+    'Check if camera moved</button>' +
+    '<button type="button" class="zonemodebtn" id="zoneenlarge">' +
+    (zonesDrawingEnlarged ? "Close enlarged picture" : "Enlarge picture") + '</button>' +
     '<span class="hint">' + esc(zonesPictureLabel(zc)) + '</span></div>' +
+    '<div class="hint">Simple: tap a zone name, drag a rectangle on the picture, then Save zones. Advanced is tucked away below.</div>' +
+    '<div class="zonecontrols"><button type="button" class="zonemodebtn" id="zonesadvancedtoggle">' +
+    (zonesAdvancedShow ? "Hide advanced" : "Show advanced") + '</button></div>' +
     (zonesCameraMoved
       ? '<div class="hint"><strong>Camera moved?</strong> This new picture does not move your old zones or cage objects by itself. Your old zones and cage baselines were drawn on the old view and no longer line up. Tap a zone name, drag a new rectangle on this new picture, and Save zones — repeat for each zone. For cage objects, drag a new box first if it is now in the wrong place (re-baseline alone does not move a box), then re-baseline. ' +
         '<button type="button" class="zonemodebtn" id="zonerebaselineall">Re-baseline all cage objects</button>' +
         ' <button type="button" class="zonemodebtn" id="zonehidewarning">Hide warning</button></div>'
       : "") +
+    // Camera-shift proposal banner (phase 1): dashed outlines
+    // on the picture are the proposed new view; Confirm moves
+    // zones AND cage boxes together, Undo restores the old
+    // view. Nothing moves until Confirm is tapped.
+    (cameraShift && cameraShift.proposal
+      ? '<div class="hint"><strong>Camera moved — proposed new view.</strong> ' +
+        'The dashed outlines on the picture are where your zones (and, ' +
+        'below, your cage objects) would move to. ' +
+        esc(cameraShift.message || "") + ' ' +
+        '<button type="button" class="savebtn" id="zoneshiftconfirm">' +
+        'Confirm moved view</button>' +
+        ' <button type="button" class="zonemodebtn" id="zoneshiftdismiss">' +
+        'Not right — keep old</button></div>'
+      : (cameraShift && cameraShift.can_undo
+        ? '<div class="hint">Last moved view kept for Undo. ' +
+          '<button type="button" class="zonemodebtn" id="zoneshiftundo">' +
+          'Undo last auto-move</button></div>'
+        : "")) +
     '<div class="hint">' + esc(hint) + '</div>' +
     '<div class="hint">Basking, Hide and Feed are the ones the app ' +
     'tracks time in. Your other marks are labels on the picture — ' +
@@ -4285,7 +4369,7 @@ function buildZones(){
       '" data-zonechip="' + esc(z.id) + '">' +
       '<span class="dot" style="background:' + zoneColor(z) +
       '"></span>' + esc(z.name) + '</button>').join("") + '</div>' +
-    '<div class="zonewrap" id="zonewrap"><img src="' + src +
+    '<div class="zonewrap" id="zonewrap"><img class="drawing-full" src="' + src +
     '" alt="Picture for drawing the cage zones">' +
     '<svg class="zonesvg" id="zonesvg" viewBox="0 0 100 100" ' +
     'preserveAspectRatio="none" aria-hidden="true"></svg>' +
@@ -4299,6 +4383,7 @@ function buildZones(){
         ' <button type="button" class="zonemodebtn" id="zonecancelpending">' +
         'Cancel</button></div>'
       : "") +
+    '<div id="zonesadvanced"' + (zonesAdvancedShow ? "" : ' style="display:none"') + '>' +
     '<div class="zonecontrols">' +
     '<span class="hint">Draw:</span>' +
     '<button type="button" class="zonemodebtn' +
@@ -4332,9 +4417,21 @@ function buildZones(){
       '<button type="button" class="zonemodebtn" data-addclassic="' +
       c.classic + '">Add ' + c.name + '</button>').join("") +
     '</div>' +
+    '</div>' +
     '<button type="button" class="savebtn" id="zonessave">' +
     'Save zones</button>';
   paintZones();
+  const zw0 = $("zonewrap");
+  if (zw0 && zonesDrawingEnlarged) zw0.classList.add("drawing-enlarged");
+  const advT = $("zonesadvancedtoggle");
+  if (advT) advT.addEventListener("click", () => {
+    zonesAdvancedShow = !zonesAdvancedShow; buildZones(); });
+  const enlB = $("zoneenlarge");
+  if (enlB) enlB.addEventListener("click", () => {
+    zonesDrawingEnlarged = !zonesDrawingEnlarged;
+    const zw = $("zonewrap");
+    if (zw) zw.classList.toggle("drawing-enlarged", zonesDrawingEnlarged);
+    enlB.textContent = zonesDrawingEnlarged ? "Close enlarged picture" : "Enlarge picture"; });
   document.querySelectorAll("[data-zonechip]").forEach(btn => {
     btn.addEventListener("click", () => {
       zonesActiveId = btn.getAttribute("data-zonechip");
@@ -4426,6 +4523,26 @@ function buildZones(){
   const updatePicBtn = $("zoneupdatepic");
   if (updatePicBtn)
     updatePicBtn.addEventListener("click", updateZonesPicture);
+  const shiftCheckBtn = $("zoneshiftcheck");
+  if (shiftCheckBtn)
+    shiftCheckBtn.addEventListener("click", checkCameraShift);
+  const shiftConfirmBtn = $("zoneshiftconfirm");
+  if (shiftConfirmBtn)
+    shiftConfirmBtn.addEventListener("click", async () => {
+      await cameraShiftPost("api/camera-shift/confirm");
+      zonesDirty = false; zonesKey = ""; cageKey = ""; tick();
+    });
+  const shiftDismissBtn = $("zoneshiftdismiss");
+  if (shiftDismissBtn)
+    shiftDismissBtn.addEventListener("click", async () => {
+      await cameraShiftPost("api/camera-shift/dismiss");
+    });
+  const shiftUndoBtn = $("zoneshiftundo");
+  if (shiftUndoBtn)
+    shiftUndoBtn.addEventListener("click", async () => {
+      await cameraShiftPost("api/camera-shift/restore");
+      zonesDirty = false; zonesKey = ""; cageKey = ""; tick();
+    });
   const hideWarnBtn = $("zonehidewarning");
   if (hideWarnBtn)
     hideWarnBtn.addEventListener("click", hideZonesCameraWarning);
@@ -4438,7 +4555,8 @@ function renderZones(s){
   const zc = s.zones_canvas || {source: null, snapshot: null};
   const serverZones = Array.isArray(s.zones) ? s.zones : [];
   const key = (zc.source || "none") + "|" + (zc.snapshot || "") +
-    "|" + JSON.stringify(serverZones);
+    "|" + JSON.stringify(serverZones) + "|" +
+    cameraShiftKey(cameraShift);
   if (zonesDirty || zonesDraft || zonesPending){
     // Local work in progress wins over the 3-second refresh.
     if (!zonesCanvasInfo && zc.source){
@@ -4475,6 +4593,7 @@ function renderZones(s){
 // says so. Drawing here never touches zones: zones keep their
 // own drawer, own save, and own storage.
 let cageKey = "", cageDraft = null, cageDragging = false,
+  cageAdvancedShow = false, cageDrawingEnlarged = false,
   cageNameDraft = "";
 function cageStatusText(o){
   return o.status === "in_place" ? "In place"
@@ -4638,6 +4757,8 @@ async function updateCagePicture(){
       cagePicSource = "live";
       if (msg){ msg.className = "ok";
         msg.textContent = "Cage picture updated — a new still from the live view just now." + notMoved; }
+      // Camera-shift trigger (phase 1): same as the Zones picture tap.
+      if (typeof checkCameraShift === "function") checkCameraShift();
       return;
     }
   } catch (e) { /* no live frame: fall through to the scan check */ }
@@ -4669,10 +4790,52 @@ async function updateCagePicture(){
     cagePicSource = "frame";
     if (msg){ msg.className = "ok";
       msg.textContent = "Cage picture updated — a new still from the scan frame (" + s.frame_at + ")." + notMoved; }
+    if (typeof checkCameraShift === "function") checkCameraShift();
     return;
   }
   if (msg){ msg.className = "err";
     msg.textContent = "Cage picture has not changed — no live frame right now, and the scan frame is still from " + (cagePicFrameAt || "the picture on show") + ". Try Update picture again in a bit."; }
+}
+// Camera-shift proposal boxes on the cage picture (phase 1):
+// dashed white outlines, updated in place — never recreating
+// the cagewrap <img> or the name input (1.12.33 flash fix).
+// Built with DOM calls only: the cage-picture update test
+// pins that this slice never rebuilds DOM with HTML strings.
+function paintCageProposal(){
+  const wrap = $("cagewrap");
+  if (!wrap) return;
+  // Slice-safe (older JS-extraction tests run this function
+  // with stub DOMs): no createElement, no overlay at all.
+  if (typeof document === "undefined" ||
+      typeof document.createElement !== "function") return;
+  // cameraShift is declared with the Zones globals; a slice
+  // that extracts only the cage section must not throw on it.
+  const cs = (typeof cameraShift !== "undefined") ? cameraShift : null;
+  let ov = $("cageproposal");
+  if (!ov){
+    ov = document.createElement("div");
+    ov.id = "cageproposal";
+    ov.style.cssText = "position:absolute;inset:0;pointer-events:none;";
+    wrap.appendChild(ov);
+  }
+  while (ov.firstChild) ov.removeChild(ov.firstChild);
+  const prop = cs && cs.proposal;
+  if (!prop || !Array.isArray(prop.boxes)) return;
+  prop.boxes.forEach(b => {
+    const d = document.createElement("div");
+    d.style.cssText = "position:absolute;border:2px dashed #ffffff;" +
+      "border-radius:8px;left:" + (b.box[0] * 100) + "%;top:" +
+      (b.box[1] * 100) + "%;width:" + ((b.box[2] - b.box[0]) * 100) +
+      "%;height:" + ((b.box[3] - b.box[1]) * 100) + "%;";
+    const s = document.createElement("span");
+    s.style.cssText = "position:absolute;top:2px;left:4px;" +
+      "background:#ffffff;color:#08130c;font-size:11px;" +
+      "font-weight:700;padding:1px 6px;border-radius:999px;" +
+      "white-space:nowrap;";
+    s.textContent = b.name + (b.flagged ? " (mostly off picture)" : "");
+    d.appendChild(s);
+    ov.appendChild(d);
+  });
 }
 function renderCageObjects(s){
   if (cagePicFrameAt === null && s && s.frame_at)
@@ -4693,6 +4856,10 @@ function renderCageObjects(s){
       + 'the place you drew. A big light change can also read as moved; '
       + 're-baseline after you move something on purpose.</div>' +
       '<div id="cagelist"></div>' +
+      '<div class="hint">Simple: drag a box on the picture, name it, then Save object. Advanced is tucked away below.</div>' +
+      '<div class="zoneadd"><button type="button" class="zonemodebtn" id="cageadvancedtoggle">Show advanced</button>' +
+      '<button type="button" class="zonemodebtn" id="cageenlarge">Enlarge picture</button></div>' +
+      '<div id="cageadvanced" style="display:none">' +
       '<div class="hint">Object check (suggestion only): tap Check '
       + 'objects and the app runs a small bowl detector once on '
       + 'this picture. It can only suggest dishes (bowl) — rocks, '
@@ -4703,12 +4870,12 @@ function renderCageObjects(s){
       '<div id="objectsuggestions"></div>' +
       '<div class="zoneadd"><button type="button" class="savebtn" '
       + 'id="objectcheck">Check objects</button>'
-      + '<span class="sub" id="objectsuggestmsg"></span></div>'
+      + '<span class="sub" id="objectsuggestmsg"></span></div></div>'
       + '<div class="zoneadd"><button type="button" class="savebtn" '
       + 'id="cageupdatepic">Update picture</button>'
       + '<button type="button" class="zonemodebtn" '
       + 'id="cagerebaselineall">Re-baseline all cage objects</button></div>' +
-      '<div class="zonewrap" id="cagewrap"><img src="frame.jpg?t=' +
+      '<div class="zonewrap" id="cagewrap"><img class="drawing-full" src="frame.jpg?t=' +
       Date.now() + '" alt="Latest frame for marking cage objects">' +
       '<div class="zonebox" id="cagebox" style="display:none"></div></div>' +
       '<div class="hint">Drag a rectangle around an object on the '
@@ -4718,6 +4885,18 @@ function renderCageObjects(s){
       + esc(cageNameDraft) + '">'
       + '<button type="button" class="savebtn" id="cagesave">Save object</button>'
       + '<button type="button" class="zonemodebtn" id="cagecancel">Cancel</button></div>';
+    const cageAdvT = $("cageadvancedtoggle");
+    if (cageAdvT) cageAdvT.addEventListener("click", () => {
+      cageAdvancedShow = !cageAdvancedShow;
+      const adv = $("cageadvanced");
+      if (adv) adv.style.display = cageAdvancedShow ? "" : "none";
+      cageAdvT.textContent = cageAdvancedShow ? "Hide advanced" : "Show advanced"; });
+    const cageEnlB = $("cageenlarge");
+    if (cageEnlB) cageEnlB.addEventListener("click", () => {
+      cageDrawingEnlarged = !cageDrawingEnlarged;
+      const cw = $("cagewrap");
+      if (cw) cw.classList.toggle("drawing-enlarged", cageDrawingEnlarged);
+      cageEnlB.textContent = cageDrawingEnlarged ? "Close enlarged picture" : "Enlarge picture"; });
     const checkBtn = $("objectcheck");
     if (checkBtn) checkBtn.addEventListener("click", async () => {
       const msg = $("objectsuggestmsg");
@@ -4866,6 +5045,9 @@ function renderCageObjects(s){
   const imgEl = wrapEl ? wrapEl.querySelector("img") : null;
   if (imgEl && imgEl.complete && imgEl.naturalWidth === 0)
     imgEl.src = "frame.jpg?t=" + Date.now();
+  // Camera-shift dashed boxes: update even when the object
+  // list key is unchanged (a proposal is not a list change).
+  paintCageProposal();
   // Stable-key list/suggestion update only. A last_checked or
   // status_at change alone leaves cageKey unchanged, so this
   // block — and every DOM node it touches — is skipped.
@@ -5352,6 +5534,16 @@ class PanelState:
             cage_objects_path or cage_objects.DEFAULT_PATH)
         self._cage_objects = cage_objects.load(self._cage_objects_path)
         self._cage_pending: dict = {}
+        # Camera-shift auto-move, phase 1 (see app/camera_shift.py):
+        # the scene-reference dir is the cage objects file's dir
+        # (production: /share/animal_detector/). The proposal is
+        # in-memory only until Confirm; Undo survives the zones
+        # save's deferred restart because it lives on disk.
+        self._scene_reference_dir = os.path.dirname(
+            os.path.abspath(self._cage_objects_path))
+        self._camera_shift_proposal = None
+        self._camera_shift_message = None
+        self._camera_shift_kind = None
         # Object suggester (YOLOX-Nano, on-demand only): lazy session,
         # cached suggestions, 30 s minimum interval. Never called
         # from update()/status() — only from object_suggest(),
@@ -5702,6 +5894,14 @@ class PanelState:
         ok, message = self._on_save(submitted)
         if ok:
             self._apply_saved_settings(submitted)
+            # Camera-shift reference (phase 1): a zones save
+            # re-anchors the reference to the latest frame —
+            # the zones were just drawn/saved against this
+            # view. Never on a tick, never on a non-zones
+            # save. A failed capture never fails the save.
+            if "zones_json" in submitted:
+                with self._lock:
+                    self._capture_scene_reference_locked()
         return ok, message
 
     def _apply_saved_settings(self, submitted: dict) -> None:
@@ -5958,6 +6158,9 @@ class PanelState:
                 list(self._cage_objects), name, box, frame)
             self._cage_objects = objects
             self._cage_persist()
+            # Camera-shift reference: saving an object anchors
+            # it to this view (see _capture_scene_reference).
+            self._capture_scene_reference_locked()
         return True, f"Remembered “{obj['name']}” — watching its place."
 
     def cage_rebaseline(self, obj_id, box=None) -> tuple[bool, str]:
@@ -5976,6 +6179,9 @@ class PanelState:
             self._cage_objects = objects
             self._cage_pending.pop(str(obj_id), None)
             self._cage_persist()
+            # Camera-shift reference: re-baselining an object
+            # anchors it to this view (see _capture).
+            self._capture_scene_reference_locked()
         return True, (f"“{obj['name']}” re-remembered where it is now — "
                       "it will stop alerting on the new place.")
 
@@ -6014,6 +6220,9 @@ class PanelState:
                                "this picture — try again on the next frame.")
             self._cage_objects = objects
             self._cage_persist()
+            # Camera-shift reference: re-baselining anchors
+            # the view (see _capture_scene_reference).
+            self._capture_scene_reference_locked()
         message = (f"Re-remembered {len(done)} object(s) from the "
                    "latest frame — boxes did not move.")
         if skipped:
@@ -6031,6 +6240,257 @@ class PanelState:
                 return False, "That object is already gone."
             self._cage_persist()
         return True, "Object forgotten."
+
+    # -- Camera-shift auto-move, phase 1 -------------------------
+    # Camera pan only (app/camera_shift.py). Proposed + Confirm
+    # + Undo, never silent auto-adoption: a shift estimate is
+    # offered as dashed zones/boxes on the new picture, and
+    # nothing is saved until the owner taps Confirm. Zones and
+    # boxes shift together by the same (dx, dy); object-move
+    # (phase 2) is NOT built here.
+    def _capture_scene_reference_locked(self) -> None:
+        """Snapshot the reference from the latest frame.
+
+        Caller holds the lock. Never raises and never fails a
+        save: a missing frame just means no reference yet.
+        Called ONLY from owner Save zones, owner Save /
+        re-baseline of a cage object, and Confirm — never from
+        a tick, so the reference cannot drift onto a moved
+        view (the 1.12.37 cagePicFrameAt trap, by design).
+        """
+        try:
+            frame = cage_objects.jpeg_to_frame(self._frame)
+            if frame is None:
+                return
+            camera_shift.save_reference(
+                self._scene_reference_dir, frame, self._frame_at)
+        except Exception:
+            pass
+
+    def _camera_shift_view_locked(self) -> dict:
+        """Status-safe camera-shift state. Lock held."""
+        info = camera_shift.reference_info(
+            self._scene_reference_dir)
+        proposal = (dict(self._camera_shift_proposal)
+                    if self._camera_shift_proposal else None)
+        return {
+            "has_reference": info["has_reference"],
+            "reference_at": info["reference_at"],
+            "reference_mode": info["reference_mode"],
+            "proposal": proposal,
+            "message": self._camera_shift_message,
+            "message_kind": self._camera_shift_kind,
+            "can_undo": camera_shift.has_undo(
+                self._scene_reference_dir),
+        }
+
+    def camera_shift_view(self) -> dict:
+        """Status-safe camera-shift state for the panel."""
+        with self._lock:
+            return self._camera_shift_view_locked()
+
+    def _camera_shift_check_locked(self, frame_arr) -> tuple[bool, str]:
+        """Estimate + propose (or plainly fail). Lock held.
+
+        ``frame_arr`` is the current scan frame as a numpy RGB
+        array. Sets the proposal/message fields; returns
+        (ok, message) where ok means a proposal is on show.
+        """
+        ref_gray, ref_meta = camera_shift.load_reference(
+            self._scene_reference_dir)
+        if ref_gray is None or ref_meta is None:
+            self._camera_shift_proposal = None
+            self._camera_shift_message = (
+                "No reference picture yet — Save zones once on "
+                "the current view, then check again.")
+            self._camera_shift_kind = "cannot_follow"
+            return False, self._camera_shift_message
+        if frame_arr is None:
+            self._camera_shift_proposal = None
+            self._camera_shift_message = (
+                "No picture yet — wait for a frame, then check "
+                "again.")
+            self._camera_shift_kind = "cannot_follow"
+            return False, self._camera_shift_message
+        cur_gray = camera_shift.to_gray(frame_arr)
+        cur_mode = camera_shift.frame_mode(frame_arr)
+        spike_boxes = [d.get("box") for d in self._detections
+                       if d.get("box")]
+        result = camera_shift.check_shift(
+            ref_gray, cur_gray, cur_mode,
+            str(ref_meta.get("reference_mode") or cur_mode),
+            spike_boxes)
+        if not result["ok"]:
+            self._camera_shift_proposal = None
+            self._camera_shift_message = result["reason"]
+            self._camera_shift_kind = (
+                "no_move" if result["reason"].startswith(
+                    "No camera shift found") else "cannot_follow")
+            return False, result["reason"]
+        proposal = camera_shift.build_proposal(
+            self._resolved_zones(), list(self._cage_objects),
+            result["dx_frac"], result["dy_frac"], result["peak"],
+            result["residual_shifted"], result["residual_unshifted"],
+            self._frame_at)
+        if proposal is None:
+            self._camera_shift_proposal = None
+            self._camera_shift_message = (
+                "Too much of the old view left the frame to "
+                "follow the move — please redraw.")
+            self._camera_shift_kind = "cannot_follow"
+            return False, self._camera_shift_message
+        self._camera_shift_proposal = proposal
+        flagged = proposal["flagged"]
+        self._camera_shift_message = (
+            "Camera moved — the dashed outlines are the "
+            "proposed new view. Tap “Confirm moved view” to "
+            "move zones and cage objects there, or “Not right "
+            "— keep old” to leave everything where it is."
+            + (f" Warning: {', '.join(flagged)} would lose more "
+               f"than half its area off the picture."
+               if flagged else ""))
+        self._camera_shift_kind = "proposal"
+        return True, self._camera_shift_message
+
+    def camera_shift_check(self) -> tuple[bool, str]:
+        """Owner/manual check: run the shift estimate now."""
+        with self._lock:
+            frame_arr = cage_objects.jpeg_to_frame(self._frame)
+            return self._camera_shift_check_locked(frame_arr)
+
+    def camera_shift_dismiss(self) -> tuple[bool, str]:
+        """Drop a proposal; nothing is saved or moved."""
+        with self._lock:
+            if self._camera_shift_proposal is None:
+                return False, "No proposed moved view to dismiss."
+            self._camera_shift_proposal = None
+            self._camera_shift_message = (
+                "Kept the old zones and boxes.")
+            self._camera_shift_kind = "info"
+        return True, "Kept the old zones and boxes."
+
+    def camera_shift_confirm(self) -> tuple[bool, str]:
+        """Confirm a proposal: shift zones via the existing
+        zones_json save path, move + re-baseline cage boxes
+        from the current frame at their new boxes, replace
+        the reference, and keep the old state for Undo.
+
+        The zones save goes through save_settings (the same
+        on_save callback Save zones uses: Supervisor options
+        write + deferred restart), so a Confirm behaves like
+        any zones save. The undo snapshot is written to disk
+        BEFORE the zones save, so Undo survives that restart.
+        On any zones-save failure nothing else moves and the
+        undo snapshot is discarded.
+        """
+        with self._lock:
+            proposal = self._camera_shift_proposal
+            frame = self._frame
+            frame_at = self._frame_at
+            # Effective old zones (what the drawer was showing),
+            # not the raw string: a classic-seeded calibration
+            # has zones_json "" but real zones, and Undo must
+            # restore those, not an empty list.
+            old_zones_json = zones_json_dumps(
+                self._resolved_zones())
+            old_objects = [dict(o) for o in self._cage_objects]
+            ref_info = camera_shift.reference_info(
+                self._scene_reference_dir)
+        if proposal is None:
+            return False, ("No proposed moved view to confirm — "
+                           "check again first.")
+        if frame is None:
+            return False, ("No picture yet — wait for a frame, "
+                           "then confirm again.")
+        try:
+            shifted_zones = parse_zones_json(
+                json.dumps(proposal["zones"]))
+        except (ConfigError, ValueError, TypeError) as exc:
+            return False, f"Proposed zones are not valid: {exc}"
+        zones_json = json.dumps(shifted_zones)
+        if not camera_shift.save_undo(
+                self._scene_reference_dir, old_zones_json,
+                old_objects, ref_info["reference_at"],
+                ref_info["reference_mode"]):
+            return False, ("Could not keep the old view for "
+                           "Undo — nothing was moved.")
+        ok, save_message = self.save_settings(
+            {"zones_json": zones_json})
+        if not ok:
+            camera_shift.clear_undo(self._scene_reference_dir)
+            return False, save_message
+        frame_arr = cage_objects.jpeg_to_frame(frame)
+        with self._lock:
+            moved, skipped = [], []
+            if frame_arr is not None:
+                objects = list(self._cage_objects)
+                proposed_by_id = {
+                    b["id"]: b["box"]
+                    for b in proposal["boxes"]}
+                for obj in list(objects):
+                    new_box = proposed_by_id.get(
+                        str(obj.get("id", "")))
+                    if new_box is None:
+                        continue
+                    try:
+                        objects, _o = cage_objects.rebaseline(
+                            objects, str(obj.get("id", "")),
+                            frame_arr, new_box)
+                        moved.append(obj.get("name", ""))
+                    except (KeyError, ValueError):
+                        skipped.append(obj.get("name", ""))
+                self._cage_objects = objects
+                self._cage_persist()
+                camera_shift.save_reference(
+                    self._scene_reference_dir, frame_arr,
+                    frame_at)
+            self._camera_shift_proposal = None
+            self._camera_shift_message = (
+                "Moved view confirmed — zones and cage objects "
+                "shifted to the new view. The old view is kept "
+                "for one-tap Undo.")
+            self._camera_shift_kind = "info"
+        message = (f"Moved view confirmed — {len(shifted_zones)} "
+                   f"zone(s) and {len(moved)} object(s) shifted "
+                   f"to the new view. {save_message}")
+        if skipped:
+            message += (" Not re-baselined: " + ", ".join(skipped)
+                        + " — drag a new box for each, then "
+                        "re-baseline it.")
+        return True, message
+
+    def camera_shift_undo(self) -> tuple[bool, str]:
+        """Restore the pre-Confirm zones, boxes and reference.
+
+        One-tap, single use: the undo snapshot is consumed
+        whether the restore succeeds or not after the zones
+        save, so a second Undo cannot re-apply a stale view.
+        """
+        undo = camera_shift.load_undo(self._scene_reference_dir)
+        if undo is None:
+            return False, "No moved view to undo."
+        ok, save_message = self.save_settings(
+            {"zones_json": str(undo.get("zones_json") or "")})
+        if not ok:
+            return False, save_message
+        with self._lock:
+            try:
+                objects = undo.get("objects") or []
+                self._cage_objects = [dict(o) for o in objects]
+                self._cage_persist()
+            except Exception:
+                pass
+            camera_shift.restore_reference_from_undo(
+                self._scene_reference_dir)
+            camera_shift.clear_undo(self._scene_reference_dir)
+            self._camera_shift_proposal = None
+            self._camera_shift_message = (
+                "Undid the last moved view — the old zones, "
+                "boxes and reference are back.")
+            self._camera_shift_kind = "info"
+        return True, ("Undid the last moved view — the old "
+                      f"zones, boxes and reference are back. "
+                      f"{save_message}")
 
     # -- Object suggester -------------------------------------------
     # YOLOX-Nano, COCO bowl only, suggestion only. See
@@ -7048,6 +7508,31 @@ class PanelState:
                     self._cage_objects = new_objs
                     if changed:
                         self._cage_persist()
+                    # Camera-shift trigger (phase 1, trigger
+                    # only — never per frame): all/most
+                    # baselined objects flipping on the SAME
+                    # scan is camera-move-shaped, not
+                    # object-move-shaped (objects do not all
+                    # move at once). One attempt per flip
+                    # episode: after the flip, `changed` is
+                    # empty on later scans, so this does not
+                    # re-run until a new flip. A proposal
+                    # already on show is never overwritten
+                    # by a scan. Never breaks the frame
+                    # update: estimation errors are swallowed.
+                    baselined = [o for o in self._cage_objects
+                                 if (o.get("baseline") or {}
+                                     ).get("signature")]
+                    flipped = [c for c in changed
+                               if c.get("status")
+                               in ("moved", "not_seen")]
+                    if (len(baselined) >= 2 and len(flipped) >= 2
+                            and len(flipped) * 2 >= len(baselined)
+                            and self._camera_shift_proposal is None):
+                        try:
+                            self._camera_shift_check_locked(arr)
+                        except Exception:
+                            pass
         # Live-feed event log: transitions only, never a
         # per-scan dump. A new source-history entry, a
         # camera/stale flip, an ffmpeg respawn, or a new
@@ -7376,6 +7861,10 @@ class PanelState:
         base["zones"] = self._resolved_zones()
         base["cage_objects"] = [
             cage_objects.public_view(o) for o in list(self._cage_objects)]
+        # Camera-shift auto-move, phase 1: proposal / plain
+        # failure / reference state for the Zones drawer.
+        # status() holds the lock here, so the locked view.
+        base["camera_shift"] = self._camera_shift_view_locked()
         # Object suggestions are cached only — status() never
         # runs the model, so a 3 s tick can never trigger it.
         base["object_suggestions"] = self.object_suggestions_view()
@@ -9125,6 +9614,54 @@ def _make_handler(state: PanelState):
                 ok, message = state.cage_remove(form.get("id", ""))
                 self._send_json(200 if ok else 400,
                                 {"ok": ok, "message": message})
+            elif path == "/api/camera-shift/check":
+                # Camera-shift auto-move, phase 1: run the
+                # shift estimate on the latest frame now.
+                # Token-guarded. Proposes, never adopts.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.camera_shift_check()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message,
+                                 "camera_shift":
+                                     state.camera_shift_view()})
+            elif path == "/api/camera-shift/confirm":
+                # Camera-shift: owner confirms a proposal.
+                # Shifts zones via the zones_json save path,
+                # moves + re-baselines cage boxes, replaces
+                # the reference, keeps Undo. Token-guarded.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.camera_shift_confirm()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message,
+                                 "camera_shift":
+                                     state.camera_shift_view()})
+            elif path == "/api/camera-shift/dismiss":
+                # Camera-shift: owner rejects a proposal.
+                # Nothing is saved or moved. Token-guarded.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.camera_shift_dismiss()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message,
+                                 "camera_shift":
+                                     state.camera_shift_view()})
+            elif path == "/api/camera-shift/restore":
+                # Camera-shift: restore the pre-Confirm view
+                # (zones, boxes, reference). One-tap, single
+                # use. Token-guarded.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.camera_shift_undo()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message,
+                                 "camera_shift":
+                                     state.camera_shift_view()})
             elif path == "/api/learn/start":
                 # Learn cycle: trigger the worker's background
                 # cycle. Token-guarded; returns at once, the

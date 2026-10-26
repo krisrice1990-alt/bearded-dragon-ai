@@ -1,3 +1,14 @@
+## 1.12.41 — Combined Zones update: camera-shift auto-move, Zones simplification, full-size drawing, Zones lamp cleanup
+
+Zones scope only, built sequentially on one tree and pushed together on owner approval 2026-10-26 ~15:10 NDT ("push those projects when they're done").
+
+1. Camera-shift auto-move, Phase 1 (camera pan only): scene reference, FFT phase-correlation shift estimate with Spike masking and day/IR, peak/residual gates, trigger-only proposals (dashed shifted zones/boxes), Confirm moved view, Not right — keep old, Undo last auto-move, Check if camera moved. Nothing moves until Confirm. Object-move Phase 2 NOT built.
+2. Zones simplification (Zones part only): simple flow up front — tap a zone, drag a rectangle, Save zones; drag a cage box, name it, Save object — with advanced (Outline mode, Add a mark, Check objects, Re-baseline all) tucked behind a Show advanced toggle. No Zones/Cage function removed; Teach/Learn/hub/audio untouched.
+3. Full-size drawing picture (Zones drawer + Cage only, NOT Teach): drawing pictures use full-width, natural-aspect display (width 100%, height auto, object-fit contain — no cover crop, no inset shrinking for drawing), with an Enlarge picture toggle to a full-screen drawing view. Thumbnails stay thumbnails for browsing only, never for drawing.
+4. Lamp, Zones part only: lamp mentions/examples removed from Zones code (app/cage_objects.py docstring). This is a panel-text cleanup only — see the plain remainder below.
+
+PLAIN LAMP REMAINDER: true lamp removal from Learn training cannot be done in Zones scope. Learn is main scope, the running v1/v3 models are still 2-class (bearded_dragon + heating_lamp) with lamp detections filtered at detection time, and true removal needs a retrained dragon-only model. Do NOT read this version as "lamp removed from training" — only Zones panel mentions are gone.
+
 ## 1.12.40 — Hub paragraph shortened, cage drag stale message, Zones drawer Update picture
 
 Three already-built Zones fixes, pushed together on owner approval
