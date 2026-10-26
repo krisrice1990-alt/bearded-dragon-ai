@@ -4487,6 +4487,75 @@ function cancelOutline(){
   zonesDraft = null;
   buildZones();
 }
+
+// Zone object counts (2026-10-26, owner: "Can we have it showing
+// there? How many items the object in zone have in them?").
+// Panel-only, computed from the status data already on the page
+// (zones + cage objects) — no new server endpoint, no zone or
+// object change, no draft/flash-guard change. An object counts
+// for a zone only if its box CENTRE is inside that zone. A box
+// straddling two zones therefore counts once, in the zone its
+// centre is in — never double-counted. Objects whose centre is
+// in no zone are listed separately, so per-zone counts plus
+// "Not in a zone" always add up to the total.
+let zoneCageObjects = [];
+function zonePointInPolygon(x, y, pts){
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++){
+    const xi = pts[i][0], yi = pts[i][1], xj = pts[j][0], yj = pts[j][1];
+    if ((yi > y) !== (yj > y) &&
+        x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function zoneContainsPoint(z, cx, cy){
+  if (!z || !Array.isArray(z.points) || !z.points.length) return false;
+  if (z.shape === "rect" && z.points.length >= 2){
+    const xs = [z.points[0][0], z.points[1][0]];
+    const ys = [z.points[0][1], z.points[1][1]];
+    return cx >= Math.min(...xs) && cx <= Math.max(...xs) &&
+      cy >= Math.min(...ys) && cy <= Math.max(...ys);
+  }
+  return zonePointInPolygon(cx, cy, z.points);
+}
+function zoneObjectCounts(zones, objs){
+  const perZone = (zones || []).map(z => ({id: z.id, name: z.name, names: []}));
+  const unzoned = [];
+  for (const o of (objs || [])){
+    const box = Array.isArray(o.box) && o.box.length >= 4 ? o.box : null;
+    const name = String(o.name || "Unnamed");
+    if (!box){ unzoned.push(name); continue; }
+    const cx = (Number(box[0]) + Number(box[2])) / 2;
+    const cy = (Number(box[1]) + Number(box[3])) / 2;
+    let found = null;
+    for (const pz of perZone){
+      const z = (zones || []).find(zz => zz.id === pz.id);
+      if (z && zoneContainsPoint(z, cx, cy)){ found = pz; break; }
+    }
+    if (found) found.names.push(name); else unzoned.push(name);
+  }
+  return {perZone: perZone, unzoned: unzoned,
+    total: (objs || []).length};
+}
+function zoneObjectCountsHtml(zones, objs){
+  const c = zoneObjectCounts(zones, objs);
+  const lines = c.perZone.map(p =>
+    p.names.length
+      ? esc(p.name) + " \u2014 " + p.names.length + " object" +
+        (p.names.length === 1 ? "" : "s") + ": " +
+        p.names.map(n => esc(n)).join(", ")
+      : esc(p.name) + " \u2014 0 objects");
+  if (c.unzoned.length)
+    lines.push("Not in a zone \u2014 " + c.unzoned.length + " object" +
+      (c.unzoned.length === 1 ? "" : "s") + ": " +
+      c.unzoned.map(n => esc(n)).join(", "));
+  lines.push("Cage objects total: " + c.total);
+  return lines.join("<br>");
+}
+function updateZoneCountsEl(){
+  const el = $("zonecounts");
+  if (el) el.innerHTML = zoneObjectCountsHtml(zonesList, zoneCageObjects);
+}
 function buildZones(){
   const host = $("zones");
   if (!host || !zonesCanvasInfo || !zonesCanvasInfo.source) return;
@@ -4547,6 +4616,8 @@ function buildZones(){
       '" data-zonechip="' + esc(z.id) + '">' +
       '<span class="dot" style="background:' + zoneColor(z) +
       '"></span>' + esc(z.name) + '</button>').join("") + '</div>' +
+    '<div class="hint" id="zonecounts">' +
+    zoneObjectCountsHtml(zonesList, zoneCageObjects) + '</div>' +
     '<div class="zonewrap" id="zonewrap"><img class="drawing-full" src="' + src +
     '" alt="Picture for drawing the cage zones">' +
     '<svg class="zonesvg" id="zonesvg" viewBox="0 0 100 100" ' +
@@ -4737,6 +4808,8 @@ function buildZones(){
 }
 function renderZones(s){
   if (zonesDragging) return;  // never rebuild mid-drag
+  zoneCageObjects = Array.isArray(s.cage_objects) ? s.cage_objects : [];
+  if (typeof updateZoneCountsEl === "function") updateZoneCountsEl();
   const zc = s.zones_canvas || {source: null, snapshot: null};
   const serverZones = Array.isArray(s.zones) ? s.zones : [];
   // Pinned live picture (see Update picture): the tick

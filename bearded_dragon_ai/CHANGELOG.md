@@ -1,3 +1,9 @@
+## 1.12.46 — Zones: how many objects are in each zone
+
+Zones/Cage scope only, owner request 2026-10-26 ~19:39 NDT: "Can we have it showing there? How many items the object in zone have in them?"
+
+In the Zones drawer, under the zone names, the panel now shows for each zone how many cage objects are in it, e.g. "Basking — 2 objects: Rock, Stick", plus "Cage objects total: N". Panel-only counting from status data already on the page — no new server endpoint, no zone or object change, no draft/flash-guard change. An object counts for a zone only if its box CENTRE is inside that zone (rect zones: box from the two corners; outline zones: point-in-polygon). A box straddling two zones counts once, in the zone its centre is in — never double-counted. Objects whose centre is in no zone are listed separately as "Not in a zone", so per-zone counts plus not-in-a-zone always add up to the total. Only the counts line refreshes on ticks; the picture and inputs are never rebuilt by it.
+
 ## 1.12.45 — Zones: no alerts for cage objects, AI learns where stuff is
 
 Zones/Cage scope only, owner directive 2026-10-26 ~19:04 NDT: "We don't want alerts. Don't need alerts. I just want the AI to learn where stuff is so it can identify the stuff and then identify Spike so it learns."
