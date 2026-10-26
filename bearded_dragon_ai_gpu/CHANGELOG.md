@@ -1,3 +1,16 @@
+## 1.12.26 — Heating-lamp presence card removed (panel only)
+
+Owner request (2026-10-26): the Presence tab showed a heating_lamp card saying "Not seen" with a "Last seen" line, and the owner asked to get rid of it, clarifying "you have no way to put the settings in there so get rid of it" — i.e. no settings toggle for tracked classes, just remove the card.
+
+Verified first: there is no user-facing tracked-classes setting to use instead ("No classes tracked" in reports is just the status classes list being empty, not a setting), and no such setting was added.
+
+Fix, panel only, both builds: the Presence-tab card list now filters heating_lamp out before rendering, so only the bearded_dragon card remains — no heating_lamp "Not seen", no "Last seen" line for the lamp. heating_lamp stays a model class: detection, MQTT, presence logic, lamp-alone-never-asks, lessons and Learn are untouched, and the status feed still carries both classes (the filter lives only in the JS card renderer). Presence-change events history is untouched (history, not a card).
+
+Owner test: update to 1.12.26, Presence tab shows the bearded_dragon card only, heating_lamp Not seen / Last seen gone, detection/lessons/Learn unchanged.
+
+Tests: new test_presence_lamp_card.py in both builds (5 tests: card filter present, shipped filter expression run in node keeps only bearded_dragon, model still has heating_lamp, no tracked-classes setting added, status still emits both classes), plus full suites on the exact push tree.
+
+
 ## 1.12.25 — Learn cycle actually works + Learn bug report
 
 The Learn/Kaggle cycle that sends learning pictures off to Kaggle could not complete a normal Prepare -> Start run, even with a seeded private dataset. Root cause (D, the first-cycle blocker): run_train_cycle overwrote learn state status to "training" BEFORE checking whether a panel-prepared package existed, so the prepared check (status == "prepared") was always False — every Prepare -> Start cycle re-merged, found zero new lessons because the watermark had already advanced, and failed "no new lessons to train on". The panel then showed only the generic "The last cycle failed — check the status and try again.", while the real reason sat in learn state last_error, which nothing rendered, and the worker discarded the cycle result, so a normal failure was silent in the log too.

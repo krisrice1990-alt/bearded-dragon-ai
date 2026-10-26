@@ -2007,7 +2007,13 @@ function render(s){
   renderHeroChips(s);
   renderToday(s);
   renderAudio(s);
-  $("cards").innerHTML = s.classes.map(c =>
+  // v1.12.26: the heating_lamp presence card is removed from the
+  // panel only, at the owner's request ("get rid of that" card).
+  // heating_lamp stays a model class: detection, MQTT, presence
+  // logic, lamp-alone-never-asks, lessons and Learn are untouched
+  // — only this Presence-tab card list hides it. No settings
+  // toggle was added, per the owner's clarification.
+  $("cards").innerHTML = s.classes.filter(c => c.name !== "heating_lamp").map(c =>
     '<div class="card"><div class="name">' + esc(c.name.replace(/_/g, " ")) + '</div>' +
     '<div class="verdict ' + (c.present ? "present" : "absent") + '">' +
     (c.present === null ? "—" : c.present ? "Present" : "Not seen") + '</div>' +
