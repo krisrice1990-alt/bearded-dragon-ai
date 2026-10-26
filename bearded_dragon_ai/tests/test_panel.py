@@ -750,7 +750,11 @@ class TestPanelSystemSettings(PanelStateCase):
             settings={"scan_interval": 10, "mqtt_password": "set"},
             sampler=FakeSampler())
         status = state.status()
-        self.assertEqual(status["system"], FakeSampler.DATA)
+        # v1.12.43: the add-on process CPU rides in the same
+        # System dict, None until the worker hands one in.
+        self.assertEqual(status["system"],
+                         dict(FakeSampler.DATA,
+                              process_cpu_percent=None))
         self.assertEqual(status["settings"]["scan_interval"], 10)
         self.assertEqual(status["settings"]["mqtt_password"], "set")
 
@@ -759,7 +763,7 @@ class TestPanelSystemSettings(PanelStateCase):
         self.assertEqual(
             set(status["system"]),
             {"cpu_percent", "cpu_temp_c", "mem_percent",
-             "load1", "gpu_percent"})
+             "load1", "gpu_percent", "process_cpu_percent"})
         # A fresh sampler has no previous CPU read: percent is None,
         # never an invented number.
         self.assertIsNone(status["system"]["cpu_percent"])

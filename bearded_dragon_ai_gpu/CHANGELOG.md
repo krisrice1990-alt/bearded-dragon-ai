@@ -1,3 +1,14 @@
+## 1.12.43 — CPU logger in the add-on log (main-chat scope)
+
+Owner directive 2026-10-26 ~17:55 NDT: put a CPU logger in the app now. The HA Info page showed the add-on at 68.9% CPU, but the add-on log itself logged no CPU number at all, so a spike like that could not be diagnosed from the log.
+
+1. New app/cpu_logger.py, standard library only, no psutil, no new dependency: reads the add-on process CPU from /proc/self/stat (utime + stime), normalised to host capacity (process seconds / wall seconds / cores, so it reads the same way HA's Info page does — one busy core on Felisha's 2-core box logs ~50%, and the core count is in the line).
+2. Log cadence, throttled on purpose: one line at startup ("CPU logger started..."), at most one periodic line every 60 seconds ("CPU: 68.9% (add-on process, 2 cores)"), plus one line per spike crossing at/above 80% ("CPU spike: ..."). Never logged every scan cycle (10 s, or 2 s in HTTP-JPEG mode) — a logger that spams the log is worse than none.
+3. Latest value surfaced in status(): system.process_cpu_percent, beside the existing host PC CPU number in the same System data — no new panel section, no new buttons, no bar/graph.
+4. Wiring: Worker.run_forever starts the logger and ticks it once per cycle (one cheap /proc read; the logger throttles writes itself); Worker._panel_state hands the latest value to PanelState.update().
+
+Unchanged: detection, source mode, video, audio, Zones, Teach/Learn, hub, MQTT. Nothing here acts on the number — no throttling, no pausing, no control. This is logging only, to diagnose CPU spikes; it is NOT a fix for high CPU. The existing host CPU sampler (app/sysstats.py, /proc/stat) is untouched — host PC CPU and add-on process CPU are different numbers, and both are now visible.
+
 ## 1.12.42 — Zones: Save-zones token retry, new-picture knowing, camera-shift scale/reshaping, object-move Phase 2, enlarged Back bar
 
 Zones scope only, pushed on owner approval 2026-10-26 17:04 NDT ("Push it it done"), merged sequentially from two tested trees on v1.12.41, no feature dropped.

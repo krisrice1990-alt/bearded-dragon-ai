@@ -94,6 +94,7 @@ from camera_resolve import (  # noqa: E402
     resolve_camera_entity,
 )
 from config import ConfigError, load_config  # noqa: E402
+from cpu_logger import CpuLogger  # noqa: E402
 from detector import cpu_features, make_detector, model_provenance  # noqa: E402
 from diagnostics import AlertDedup, in_quiet_hours, run_checks  # noqa: E402
 from handling import HandlingCorrelator  # noqa: E402
@@ -261,6 +262,7 @@ class Worker:
 
     def __init__(self, config: dict, ha, detector, publisher, collector,
                  tracker=None, panel=None, rtsp_source=None,
+                 cpu_logger=None,
                  ha_stream=_AUTO_HA_STREAM, correlator=None,
                  http_jpeg_source=None,
                  rtsp_audio_source=None):
@@ -281,6 +283,9 @@ class Worker:
         self.collector = collector
         self.tracker = tracker
         self.panel = panel
+        # CPU logger (v1.12.43): stdlib /proc process sampler,
+        # throttled to 60 s + spikes; never raises, never acts.
+        self.cpu_logger = cpu_logger if cpu_logger is not None else CpuLogger()
         # Inference source (v1.12.0, explicit choice): exactly
         # ONE source runs, chosen by source_mode — never both,
         # never a silent fallback. "direct_rtsp" (the default)
@@ -647,6 +652,15 @@ class Worker:
             "rtsp_reconnects": (
                 int(getattr(self.rtsp_source, "reconnects", 0))
                 if self.rtsp_source is not None else 0),
+            # CPU logger (v1.12.43): latest sampled add-on
+            # process CPU percent (host-capacity normalised),
+            # or None before the first sample. The panel stores
+            # it via PanelState.update(); it is not a new
+            # control, only the logged number surfaced.
+            "process_cpu_percent": (
+                getattr(self.cpu_logger, "last_pct", None)
+                if getattr(self, "cpu_logger", None) is not None
+                else None),
         }
 
     def _http_jpeg_transient_failure(self) -> bool:
@@ -1947,6 +1961,10 @@ class Worker:
             self.classes,
             interval,
         )
+        try:
+            self.cpu_logger.startup()
+        except Exception:
+            pass
         while True:
             started = time.time()
             try:
@@ -1954,6 +1972,13 @@ class Worker:
             except Exception:  # keep the worker alive across surprises
                 log.exception("poll cycle failed")
             self._learn_trigger_check()
+            # CPU logger (v1.12.43): one cheap /proc read per
+            # cycle; the logger itself throttles writes to
+            # 60 s + spike crossings, so this never spams.
+            try:
+                self.cpu_logger.tick()
+            except Exception:
+                pass
             elapsed = time.time() - started
             # Back off while the RTSP stream keeps failing (v1.9.5):
             # the wait grows with consecutive failures instead

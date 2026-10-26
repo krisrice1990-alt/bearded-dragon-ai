@@ -5897,6 +5897,11 @@ class PanelState:
         # failed and fell back to CPU.
         self._hwaccel = "cpu"
         self._vaapi_fallback = False
+        # CPU logger (v1.12.43): latest sampled add-on process
+        # CPU percent, handed in by the worker via update().
+        # None until the first sample; shown only inside the
+        # existing System section's data, never a new section.
+        self._process_cpu_percent = None
         self._stale = False
         self._failures_today = 0
         self._meta: dict = {}
@@ -7761,6 +7766,7 @@ class PanelState:
                audio_error=_AUDIO_UNSET,
                hwaccel=_CAMERA_UNSET,
                vaapi_fallback=_CAMERA_UNSET,
+               process_cpu_percent=_CAMERA_UNSET,
                source_history=None,
                inference_reused=None,
                inference_runs=None,
@@ -7889,6 +7895,10 @@ class PanelState:
                 self._hwaccel = str(hwaccel or "cpu")
             if vaapi_fallback is not PanelState._CAMERA_UNSET:
                 self._vaapi_fallback = bool(vaapi_fallback)
+            if process_cpu_percent is not PanelState._CAMERA_UNSET:
+                self._process_cpu_percent = (
+                    None if process_cpu_percent is None
+                    else float(process_cpu_percent))
             det_passed = detections is not PanelState._DETECTIONS_UNSET
             cand_passed = candidate is not PanelState._CANDIDATE_UNSET
             if det_passed:
@@ -8203,6 +8213,13 @@ class PanelState:
                 "cpu_percent": None, "cpu_temp_c": None,
                 "mem_percent": None, "load1": None, "gpu_percent": None,
             }
+        # CPU logger (v1.12.43): the add-on process number
+        # sits beside the host PC number in the same System
+        # data — same dict, no new panel section, no new UI.
+        # Host cpu_percent is the whole PC; this one is the
+        # detector process alone, which is what the HA Info
+        # page's 68.9% was measuring.
+        base["system"]["process_cpu_percent"] = self._process_cpu_percent
         # Camera status (v1.11.0 RTSP, v1.12.0 choice):
         # detection_source is the worker's source label when
         # it has one (RTSP host only, never the full URL; HA
