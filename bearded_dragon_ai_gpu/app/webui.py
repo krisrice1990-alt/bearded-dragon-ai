@@ -304,6 +304,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 import cage_objects
+import object_suggest
 import feedback
 import learn
 from camera_resolve import AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE
@@ -4028,7 +4029,7 @@ function renderCageObjects(s){
   const host = $("cageobjects");
   if (!host) return;
   const objs = Array.isArray(s.cage_objects) ? s.cage_objects : [];
-  const key = JSON.stringify(objs);
+  const key = JSON.stringify(objs) + "|" + JSON.stringify(s.object_suggestions || []);
   if (cageDraft || cageDragging) return;  // never yank a drag
   if (key === cageKey && host.dataset.built) return;
   cageKey = key; host.dataset.built = "1";
@@ -4060,6 +4061,26 @@ function renderCageObjects(s){
     + 'the place you drew. A big light change can also read as moved; '
     + 're-baseline after you move something on purpose.</div>' +
     list +
+    '<div class="hint">Object check (suggestion only): tap Check '
+    + 'objects and the app runs a small bowl detector once on '
+    + 'this picture. It can only suggest dishes (bowl) — rocks, '
+    + 'basket, branch and cinder blocks have no AI class here and '
+    + 'stay drawn-baseline only. A suggestion never renames or '
+    + 'moves your object, and bowl detection is unproven on a '
+    + 'real cage frame until you test it here.</div>' +
+    '<div id="objectsuggestions">' +
+    (Array.isArray(s.object_suggestions) && s.object_suggestions.length
+      ? s.object_suggestions.map(g =>
+        '<div class="card"><div class="name">' + esc(g.object_name) + '</div>' +
+        '<div class="meta">Suggestion only — not confirmed: may be '
+        + esc(g.suggested_name) + ' (bowl, ' +
+        Math.round(g.score * 100) + '%)</div>' +
+        '<div class="meta">It did not rename or move your object.</div></div>').join("")
+      : '<div class="sub">No object suggestions yet — tap Check objects.</div>') +
+    '</div>' +
+    '<div class="zoneadd"><button type="button" class="savebtn" '
+    + 'id="objectcheck">Check objects</button>'
+    + '<span class="sub" id="objectsuggestmsg"></span></div>' +
     '<div class="zonewrap" id="cagewrap"><img src="frame.jpg?t=' +
     Date.now() + '" alt="Latest frame for marking cage objects">' +
     '<div class="zonebox" id="cagebox" style="display:none"></div></div>' +
@@ -4070,6 +4091,22 @@ function renderCageObjects(s){
     esc(cageNameDraft) + '">' +
     '<button type="button" class="savebtn" id="cagesave">Save object</button>' +
     '<button type="button" class="zonemodebtn" id="cagecancel">Cancel</button></div>';
+  const checkBtn = $("objectcheck");
+  if (checkBtn) checkBtn.addEventListener("click", async () => {
+    const msg = $("objectsuggestmsg");
+    if (msg){ msg.className = ""; msg.textContent = "Checking…"; }
+    try {
+      const r = await fetch("/api/object-suggest/check", {method: "POST",
+        body: new URLSearchParams({token: FORM_TOKEN})});
+      const out = await r.json();
+      if (msg){ msg.className = out.ok ? "ok" : "err";
+        msg.textContent = out.message || ""; }
+      if (out.ok){ cageKey = ""; tick(); }
+    } catch (e) {
+      if (msg){ msg.className = "err";
+        msg.textContent = "Check failed — try again."; }
+    }
+  });
   const nameInput = $("cagename");
   if (nameInput) nameInput.addEventListener("input", () => {
     cageNameDraft = nameInput.value;
@@ -4398,7 +4435,8 @@ class PanelState:
                  crash_log_dir: str = "", activity_summary=None,
                  tracker=None, diagnostics_provider=None,
                  test_connection=None, learn_state_path: str = "", cage_objects_path: str = "",
-                 learn_test_runner=None, learn_cycle_starter=None):
+                 learn_test_runner=None, learn_cycle_starter=None,
+                 object_suggest_model_path: str = "", object_suggest_session=None):
         # "What to look for" chooser (v1.5.3): the folder the panel
         # scans, display-only, for model files the owner can pick
         # as model_path (main.py passes /share/animal_detector).
@@ -4447,6 +4485,17 @@ class PanelState:
             cage_objects_path or cage_objects.DEFAULT_PATH)
         self._cage_objects = cage_objects.load(self._cage_objects_path)
         self._cage_pending: dict = {}
+        # Object suggester (YOLOX-Nano, on-demand only): lazy session,
+        # cached suggestions, 30 s minimum interval. Never called
+        # from update()/status() — only from object_suggest(),
+        # which is only reached via POST /api/object-suggest/check.
+        self._object_suggest_model_path = object_suggest_model_path or ""
+        self._object_suggest_session = object_suggest_session
+        self._object_suggest_last: float = 0.0
+        self._object_suggest_cache: list = []
+        self._object_suggest_message = ("Never checked yet — tap "
+                                        "Check objects in Zones.")
+        self._object_suggest_runs: int = 0
         self._learn_test_runner = learn_test_runner
         self._learn_cycle_starter = learn_cycle_starter
         self._diagnostics_last: dict | None = None
@@ -5073,6 +5122,68 @@ class PanelState:
                 return False, "That object is already gone."
             self._cage_persist()
         return True, "Object forgotten."
+
+    # -- Object suggester -------------------------------------------
+    # YOLOX-Nano, COCO bowl only, suggestion only. See
+    # app/object_suggest.py for the full contract. This method
+    # never renames, moves, deletes or re-baselines an object,
+    # never touches dragon detection/presence/MQTT, and never
+    # runs from update()/status() — only on an explicit tap.
+    def object_suggestions_view(self) -> list:
+        with self._lock:
+            return [dict(s) for s in self._object_suggest_cache]
+
+    def object_suggest(self, now: float | None = None) -> tuple[bool, str]:
+        import time as _time
+        now = _time.monotonic() if now is None else float(now)
+        with self._lock:
+            if (self._object_suggest_last
+                    and now - self._object_suggest_last
+                    < object_suggest.MIN_RUN_INTERVAL_S):
+                return True, ("Checked recently — showing the last "
+                              "suggestions. Wait 30 seconds to check again.")
+            frame = self._frame
+            objects = list(self._cage_objects)
+        if frame is None:
+            return False, ("No picture yet — wait for a frame, "
+                           "then tap Check objects again.")
+        arr = cage_objects.jpeg_to_frame(frame)
+        if arr is None:
+            return False, ("That picture could not be read — "
+                           "try again on the next frame.")
+        session = self._object_suggest_session
+        if session is None:
+            try:
+                session = object_suggest.load_session(
+                    self._object_suggest_model_path)
+            except RuntimeError as exc:
+                with self._lock:
+                    self._object_suggest_message = str(exc)
+                return False, str(exc)
+            with self._lock:
+                self._object_suggest_session = session
+        try:
+            detections = object_suggest.run_session(session, arr)
+        except Exception as exc:
+            return False, f"Object check failed: {exc}"
+        suggestions = object_suggest.suggest_for_objects(detections, objects)
+        if suggestions:
+            message = ("Suggestion only — not confirmed. "
+                       f"{len(suggestions)} object(s) may be dishes "
+                       "(bowl). Nothing was renamed or moved, and "
+                       "bowl detection is unproven on a real cage "
+                       "frame until you test it here.")
+        else:
+            message = ("No bowl suggestion in any drawn object. "
+                       "Rocks, basket, branch and cinder blocks "
+                       "have no AI class here and stay "
+                       "drawn-baseline only.")
+        with self._lock:
+            self._object_suggest_cache = suggestions
+            self._object_suggest_last = now
+            self._object_suggest_runs += 1
+            self._object_suggest_message = message
+        return True, message
 
     def learn_prepare(self) -> tuple[bool, str]:
         state = learn.load_state(self._learn_state_path)
@@ -5929,6 +6040,17 @@ class PanelState:
         base["zones"] = self._resolved_zones()
         base["cage_objects"] = [
             cage_objects.public_view(o) for o in list(self._cage_objects)]
+        # Object suggestions are cached only — status() never
+        # runs the model, so a 3 s tick can never trigger it.
+        base["object_suggestions"] = self.object_suggestions_view()
+        base["object_suggest"] = {
+            "message": self._object_suggest_message,
+            "runs": self._object_suggest_runs,
+            "model_available": bool(
+                self._object_suggest_session is not None
+                or object_suggest.resolve_model_path(
+                    self._object_suggest_model_path)),
+        }
         # Zones drawer canvas (v1.6.0): a frozen live frame when
         # the live view is actually delivering frames, else the
         # newest snapshot, else nothing — the page says which,
@@ -7557,6 +7679,17 @@ def _make_handler(state: PanelState):
                     form.get("id", ""), rbox)
                 self._send_json(200 if ok else 400,
                                 {"ok": ok, "message": message})
+            elif path == "/api/object-suggest/check":
+                # Object suggester: on-demand only, token-guarded.
+                # Never called by the tick, never per frame.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.object_suggest()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message,
+                                 "suggestions":
+                                     state.object_suggestions_view()})
             elif path == "/api/cage-objects/remove":
                 # Cage objects: forget one object. Token-guarded.
                 form = self._read_form()

@@ -1,3 +1,40 @@
+## 1.12.30 — Zones: on-demand object suggester (YOLOX-Nano, bowl only)
+
+Separate Object AI update, as the owner directed (not in 1.12.29).
+Zones -> Cage objects gains a "Check objects" button. Tapping it runs
+a small YOLOX-Nano COCO model ONCE on the latest frame — never per
+frame, never from the panel tick, never from update()/status(), and
+at most once per 30 seconds (a second tap inside 30 s returns the
+cached result).
+
+- Suggestion only: it can only suggest dishes (COCO bowl, index 45)
+  for a drawn object whose box contains a bowl detection centre.
+  It never renames, moves, deletes or re-baselines a user-drawn
+  object — the owner's drawn name stays authoritative.
+- Rocks, basket, branch and cinder blocks have NO COCO class and
+  are never suggested; they stay drawn-baseline only.
+- Bowl detection is UNPROVEN on a real cage frame (a museum-bowl
+  studio photo did not detect at >=0.30) — every suggestion is
+  labelled "Suggestion only — not confirmed" until the owner
+  tests it on a real cage frame.
+- Critical preprocessing: this ONNX export expects raw 0-255 float
+  input, NOT 0-1 — feeding /255 silently kills it. Preprocessing
+  is pinned by test and never divides by 255.
+- Model: YOLOX-Nano, Apache-2.0 (Megvii), 416x416, 0.91M params,
+  1.08 GFLOPs, shipped as app/yolox_nano.onnx in both builds,
+  SHA-256 c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d.
+  Legacy load verified under onnxruntime 1.17.3 + numpy 1.26.4 on
+  VM; real Felisha hardware test is still owed, and on armv7
+  (no onnxruntime wheel) the button reports "not available"
+  instead of breaking the panel.
+- Dragon detection, cage baselines, Zones, AI toggles, dragon-only,
+  Learn/Live/Teach and MQTT discovery are untouched. No new MQTT
+  entity in this release.
+
+Tests: new test_object_suggest.py in both builds (12 tests), plus
+full suites on the exact push tree.
+
+
 ## 1.12.29 — Zones: cage objects (baseline memory, no object AI yet)
 
 Owner request (2026-10-26): Zones should remember the objects in the cage, so if one gets moved the app knows it was moved / what the object is. Built on top of the existing Zones tab (basking/hide/feed rectangles + activity, untouched).
