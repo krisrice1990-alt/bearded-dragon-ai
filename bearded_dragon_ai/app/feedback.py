@@ -257,7 +257,8 @@ def record_verdict(frame_path: str, verdict: str,
 
     remove_source=False files the lesson as a copy and leaves
     the original where it is (the snapshot-ask path: the
-    snapshot gallery keeps its picture).
+    snapshot file stays on disk (the Teach gallery
+    queue excludes it once taught, v1.12.19)).
 
     ONLY after both the copy and the index line have succeeded is
     the original removed from the uncertain directory, so a frame

@@ -61,7 +61,9 @@ TABS = ["live", "presence", "teach", "zones", "settings"]
 # Every content id the old scrolling page had, and the tab it
 # must live under now. Live keeps the live/status sections
 # (they have no tab of their own): the hero, camera status,
-# Audio & handling, Snapshots, System, Diagnostics. Presence
+# Audio & handling, System, Diagnostics. Snapshots was
+# removed from Live in v1.12.19 — it lives in Teach only.
+# Presence
 # holds the presence cards PLUS the sections that already
 # had a matching tab (v1.12.3, owner's "main page ain't so
 # congested"): Today at a glance, Events, Behaviour history,
@@ -71,7 +73,7 @@ TABS = ["live", "presence", "teach", "zones", "settings"]
 # test_settings_not_on_the_front_page) — its pane is built on
 # demand, and the node test proves it.
 PANE_CONTENT = {
-    "live": ["hero", "audio", "snaps", "system", "diagnostics"],
+    "live": ["hero", "audio", "system", "diagnostics"],
     "presence": ["cards", "today", "events", "behaviour", "feeding"],
     "teach": ["teachlive", "askspot", "teachlist", "lessons",
               "teach", "teachsnaps", "learning"],

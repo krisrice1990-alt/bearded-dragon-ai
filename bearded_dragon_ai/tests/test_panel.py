@@ -554,7 +554,8 @@ class TestPanelHaRedesign(PanelStateCase):
         found = re.findall(r"<h2[^>]*>([^<]+)</h2>", text)
         # v1.12.2: the headings are grouped into tab panes, so
         # DOM order follows tab order — Live's sections first
-        # (Audio, Snapshots, System, Diagnostics), then
+        # (Audio, System, Diagnostics — Snapshots was removed
+        # from Live in v1.12.19, it lives in Teach only), then
         # Presence (its cards, then Today, Events, Behaviour,
         # Feeding — v1.12.3, owner's "main page ain't so
         # congested": the sections that already had a matching
@@ -564,22 +565,23 @@ class TestPanelHaRedesign(PanelStateCase):
         # as its own view behind the Settings tab. No other
         # heading is added, removed or renamed — only grouped.
         self.assertEqual(found, [
-            "Audio & handling", "Snapshots",
+            "Audio & handling",
             "System", "Diagnostics",
             "Presence", "Today at a glance", "Events",
             "Behaviour history", "Feeding",
             # v1.12.8: the Snapshots gallery also lives in the
             # Teach tab (teachsnaps), right after Teach the AI,
             # so snapshots can be taught on without going back
-            # to Live. The Live gallery stays where it was.
+            # to Live. v1.12.19: the Live gallery is gone — Teach
+            # is now the only gallery, and it is a to-teach queue.
             "Teach the AI", "Snapshots", "Learning progress",
             # In-app Kaggle login section, in the Teach tab
             # after Learning progress, before Zones.
             "Sign in to Kaggle", "Zones"])
-        # The Audio & handling section sits first on Live,
-        # before Snapshots; System sits before Diagnostics.
-        self.assertLess(text.index(">Audio & handling</h2>"),
-                        text.index(">Snapshots</h2>"))
+        # The Audio & handling section sits first on Live;
+        # System sits before Diagnostics. The only Snapshots
+        # heading left is Teach's.
+        self.assertEqual(text.count(">Snapshots</h2>"), 1)
         self.assertLess(text.index("<h2>System</h2>"),
                         text.index("<h2>Diagnostics</h2>"))
         # The moved sections sit under Presence, after its

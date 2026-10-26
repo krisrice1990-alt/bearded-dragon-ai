@@ -168,7 +168,7 @@ module exists, in the narrowest shape that delivers it:
   button that focuses the same ask on that snapshot; the
   lesson is filed as a COPY through the same /answer path
   (source "snapshot", so verdicts.jsonl's source_frame marks
-  it) and the snapshot itself stays in the gallery.
+  it) and the snapshot itself stays on disk but leaves the Teach gallery queue (v1.12.19).
 - Lessons list (v1.9.0). Under the teach list, a read-only
   "Lessons you've given" list: the newest lessons from
   app/feedback.py's list_lessons (verdicts.jsonl + the filed
@@ -206,7 +206,7 @@ module exists, in the narrowest shape that delivers it:
   box (class 0, centre/size fractions). A plain "No" files
   an empty label file beside the picture, so negatives are
   training-ready too. Snapshot lessons are COPIES — the
-  snapshot itself stays in the gallery. Training data
+  snapshot itself stays on disk but leaves the Teach gallery queue (v1.12.19). Training data
   only, exactly like Yes/No: nothing here reaches live
   detection.
 - Show the detection (v1.7.1). The panel HOME hero picture
@@ -656,7 +656,7 @@ _PAGE_HTML = r"""
            gap: 12px; }
   .snap img { width: 100%; height: 96px; object-fit: cover; border-radius: 12px;
               display: block; border: 1px solid var(--divider-color); }
-  .snap .cap { font-size: 12px; color: var(--secondary-text-color); margin-top: 5px; }
+  .snap .cap { font-size: 12px; font-weight: 700; color: var(--primary-text-color); margin-top: 5px; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
            gap: 12px; }
   .tile { background: var(--card-background-color);
@@ -904,9 +904,6 @@ _PAGE_HTML = r"""
     <p class="sub">The detector only measures how loud the room is — no audio is recorded or stored. A loud noise plus Spike appearing or disappearing is logged as a possible handling, never a certainty: sound alone cannot prove what made the noise.</p>
   </div>
 
-  <h2>Snapshots</h2>
-  <div class="snaps" id="snaps"><span class="sub">None yet.</span></div>
-
   <h2>System</h2>
   <div class="tiles" id="system"></div>
   <div class="reportrow"><button id="copyreport" type="button" class="savebtn outline">Copy full report</button><span class="sub" id="reportmsg"></span></div>
@@ -954,7 +951,7 @@ _PAGE_HTML = r"""
 
   <h2>Snapshots</h2>
   <div class="snaps" id="teachsnaps"><span class="sub">None yet.</span></div>
-  <p class="sub">The same motion snapshots as the Live tab — tap Teach on any picture to teach on it right here, without going back to Live.</p>
+  <p class="sub">Motion snapshots to teach, newest first — tap Teach on any picture to teach on it right here. A picture you have taught leaves this list to make room for new ones, so everything here is still to teach. The pictures look alike because it is the same fixed camera and terrarium — check the timestamp under each picture: that is when it was taken, and it is what tells a new picture from an old one.</p>
 
   <h2>Learning progress</h2>
   <div class="panelbox">
@@ -2016,23 +2013,24 @@ function render(s){
   const key = s.snapshots.join(",");
   if (key !== lastSnaps){
     lastSnaps = key;
-    // v1.12.8: the same gallery renders in the Teach tab too
-    // (teachsnaps), so snapshots can be taught on without
-    // going back to Live. One HTML string feeds both
-    // containers; the Teach-button binding below is
-    // document-wide, so it picks up both galleries' buttons.
+    // v1.12.19: the Snapshots gallery lives in the Teach tab
+    // only (teachsnaps) — it was removed from the Live tab
+    // at the owner's request, since it already lives in a
+    // training spot. The Teach-button binding below is
+    // document-wide, so it picks up the Teach gallery's
+    // buttons. Snapshot saving itself is untouched.
     const snapsHtml = s.snapshots.length ? s.snapshots.map(n =>
       '<div class="snap"><img src="snapshots/' + encodeURIComponent(n) + '" alt="">' +
       '<div class="cap">' + esc(snapCaption(n)) + '</div>' +
       '<button type="button" class="teachbtn" data-snapteach="' +
       esc(n) + '">Teach</button></div>').join("")
       : '<span class="sub">None yet.</span>';
-    $("snaps").innerHTML = snapsHtml;
     const teachSnaps = $("teachsnaps");
     if (teachSnaps) teachSnaps.innerHTML = snapsHtml;
     // Teach from ANY snapshot (v1.9.0): every snapshot's Teach
     // button focuses the same ask on that snapshot — the
-    // lesson files as a copy, the snapshot stays.
+    // lesson files as a copy, the snapshot file stays on disk
+    // but leaves this gallery queue once taught (v1.12.19).
     document.querySelectorAll("[data-snapteach]").forEach(btn => {
       btn.addEventListener("click", () => {
         focusedAsk = {kind: "snapshot",
@@ -5039,8 +5037,23 @@ class PanelState:
                 "events": events,
             }
         all_snaps = self._all_snapshots()
-        base["snapshots"] = all_snaps[:24]
-        base["snapshot_count"] = len(all_snaps)
+        # v1.12.19: the Teach gallery is a to-teach queue, not an
+        # archive. Snapshots already taught (a lesson filed from
+        # them, yes/no/boxed — see _taught_snapshot_names) leave
+        # this list to make room for new motion snapshots, which
+        # keep arriving normally. The files themselves stay on
+        # disk (snapshot saving is untouched); only the gallery
+        # list excludes them, so a taught picture disappears on
+        # the next status tick after its lesson is saved, and
+        # stays gone on reload — including pictures taught
+        # before this fix, which match the same verdicts index.
+        taught_snaps = self._taught_snapshot_names()
+        untaught_snaps = [n for n in all_snaps if n not in taught_snaps]
+        base["snapshots"] = untaught_snaps[:24]
+        base["snapshot_count"] = len(untaught_snaps)
+        base["snapshot_total"] = len(all_snaps)
+        base["taught_snapshot_count"] = len(
+            [n for n in all_snaps if n in taught_snaps])
         # Teach list count parity (v1.9.0): the "Frames to
         # label" tile and the teach list are the SAME number
         # from the SAME source — ask_status()'s awaiting count,
@@ -5718,7 +5731,12 @@ class PanelState:
             line(text)
 
         section("Counts")
-        line(f"Snapshots kept: {st.get('snapshot_count')}")
+        _snap_total = st.get('snapshot_total')
+        _snap_total = _snap_total if isinstance(_snap_total, int) \
+            else st.get('snapshot_count')
+        line(f"Snapshots kept: {_snap_total} "
+             f"({st.get('snapshot_count')} to teach, "
+             f"{st.get('taught_snapshot_count') or 0} already taught)")
         line("Frames waiting for an answer: "
              f"{st.get('uncertain_waiting')}")
         line(f"Lessons given: {st.get('lessons_total')}")
@@ -5980,8 +5998,58 @@ class PanelState:
         names.sort(reverse=True)
         return names
 
+    def _taught_snapshot_names(self) -> set[str]:
+        """Snapshot basenames already taught (v1.12.19).
+
+        Read from the lessons index (feedback/verdicts.jsonl):
+        every lesson whose recorded source_frame is a snapshot
+        basename (yes/no/boxed — the verdict a snapshot lesson
+        is filed as) counts as taught, whatever the verdict.
+        Uncertain-frame and live-frame lessons never match a
+        snapshot basename, so they never hide a snapshot. A
+        lesson whose source cannot be matched (corrupt index
+        line, missing source_frame, or a snapshot file renamed
+        or deleted since) simply does not exclude anything —
+        that snapshot stays in the queue, and is never deleted
+        on the strength of a guess. A broken/missing index
+        degrades to an empty set, never a broken status call.
+        """
+        taught: set[str] = set()
+        try:
+            index_path = os.path.join(self.feedback_root, "verdicts.jsonl")
+            with open(index_path, encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+        except OSError:
+            return taught
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            if str(record.get("verdict", "")).strip().lower() not in (
+                    "yes", "no", "boxed"):
+                continue
+            source = record.get("source_frame")
+            if not isinstance(source, str) or not source:
+                continue
+            taught.add(os.path.basename(source))
+        return taught
+
+    def _untaught_snapshots(self) -> list[str]:
+        """All snapshots minus already-taught ones, newest first."""
+        taught = self._taught_snapshot_names()
+        return [n for n in self._all_snapshots() if n not in taught]
+
     def snapshots(self, limit: int = 8) -> list[str]:
-        return self._all_snapshots()[:limit]
+        # The gallery list: untaught only (v1.12.19). The full
+        # on-disk list is still _all_snapshots(), used for
+        # serving and Zones-canvas fallback / membership checks.
+        return self._untaught_snapshots()[:limit]
 
     def _uncertain_count(self) -> int:
         if not self.uncertain_dir:
