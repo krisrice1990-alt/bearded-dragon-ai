@@ -200,7 +200,14 @@ module exists, in the narrowest shape that delivers it:
   frame and its freeze id; the save must present the same
   id, so a lesson can never be filed against a different
   moment than the one drawn on), for a still the photo
-  itself. The owner drags a rectangle (mouse or touch),
+  itself.
+  Live AI ask (v1.12.21): when the live AI spots Spike — a threshold-passing
+  bearded_dragon detection, or an unsure-band live candidate — the Teach ask
+  spot asks "Is this Spike?" about the live view right now, with That's Spike /
+  No / He's there — draw the box. It does not wait for an uncertain still.
+  One ask per live moment: answering a live ask suppresses it until Spike
+  leaves the live view and returns, so a continuing presence never spams
+  an ask every scan tick. The owner drags a rectangle (mouse or touch),
   can redraw, then saves; app/feedback.py files the picture
   under feedback/boxed/ with a YOLO label file holding the
   box (class 0, centre/size fractions). A plain "No" files
@@ -2984,11 +2991,28 @@ function renderTeachLive(s){
 // box: renders must not rebuild under the drawing.
 let focusedAsk = null;  // {kind, filename} | null
 let drawState = null;   // {target, box, freezeId} while drawing
+// Live AI ask suppression (v1.12.21): answering a live ask sets this, and
+// it clears only when the live view stops showing Spike (no sure dragon
+// detection and no unsure candidate). One ask per live moment, never an
+// ask every 3s tick for a presence that has already been answered.
+let liveAskSuppressed = false;
 function liveTarget(s){
   const cand = s.live_candidate;
-  if (s.live && cand && cand.uncertain){
+  const dets = Array.isArray(s.detections) ? s.detections : [];
+  const sure = dets.find(d => d.label === "bearded_dragon");
+  const hasLive = !!(sure || (cand && cand.uncertain));
+  if (!s.live || !hasLive){
+    liveAskSuppressed = false;
+    return null;
+  }
+  if (liveAskSuppressed) return null;
+  if (cand && cand.uncertain){
     return {kind: "live", filename: "live", timestamp: null,
-            confidence: cand.confidence, label: cand.label};
+            confidence: cand.confidence, label: cand.label, sure: false};
+  }
+  if (sure){
+    return {kind: "live", filename: "live", timestamp: null,
+            confidence: sure.confidence, label: sure.label, sure: true};
   }
   return null;
 }
@@ -3054,7 +3078,8 @@ function renderAsk(s){
     // question and answers work the same either way: answers
     // save as lessons for the next training.
     key = (ai.ai_on ? "ask:" : "ask-motion:") + target.kind +
-      ":" + target.filename;
+      ":" + target.filename + ":" +
+      (target.kind === "live" ? (target.sure ? "sure" : "unsure") : "");
     const meta = [];
     let imgHtml = "";
     if (target.kind === "uncertain"){
@@ -3072,7 +3097,12 @@ function renderAsk(s){
     } else {
       meta.push("In the live view right now");
     }
-    if (ai.ai_on){
+    if (target.kind === "live" && target.sure){
+      meta.push("the AI thinks this is Spike — is that right?");
+      if (target.confidence !== null && target.confidence !== undefined)
+        meta.push("the AI was " + Math.round(target.confidence * 100) +
+                  "% sure");
+    } else if (ai.ai_on){
       if (target.confidence !== null && target.confidence !== undefined)
         meta.push("the AI was " + Math.round(target.confidence * 100) +
                   "% sure — not sure enough");
@@ -3392,6 +3422,7 @@ async function answerAsk(target, verdict, box, freezeId){
       body: new URLSearchParams(params)});
     const out = await r.json();
     if (out.ok){
+      if (target.kind === "live") liveAskSuppressed = true;
       drawState = null; focusedAsk = null; askKey = "";
       tick();  // pull the next question (or the empty state) now
     } else if (msg){
