@@ -1,3 +1,48 @@
+## 1.12.33 — Cage objects: picture no longer flashes in/out
+
+Owner video 2026-10-26 ~03:33 NDT: Zones -> Cage objects, with a saved
+object ("Stick"), the cage picture flashed in/out and the page jumped
+every ~3s tick, and it stopped when the saved objects were removed.
+
+Root cause: renderCageObjects() keyed its rebuild on
+JSON.stringify(cage_objects), and public_view() includes last_checked,
+which check_all() stamps on EVERY scan even when the status is
+unchanged. So the key changed on every tick, host.innerHTML was
+rebuilt wholesale, the cagewrap img was destroyed and recreated with
+a fresh frame.jpg?t= timestamp, it loaded blank then expanded, the
+page jumped, and the name input was recreated losing focus/cursor.
+The cageDraft/cageDragging guard only protected a drag already drawn,
+not typing a name before drawing or the state after a save cleared
+the draft. The Zones drawer did not flash because its key excludes
+timestamps.
+
+Proper fix, not a height mask or tick throttle: (1) the cage key now
+uses ONLY fields the list actually displays — id, name, box, status,
+moved_to, has_baseline, plus the displayed suggestion fields — never
+last_checked or status_at; and (2) the cage section is built ONCE,
+as separate persistent containers for the object list, suggestions,
+canvas, and name input, so a list/status change updates only the
+list/suggestion text in place and NEVER recreates the cage picture
+or the name input. The cage picture is therefore a stable drawing
+frame (like the Zones frozen frame), created once per page load and
+retried only while it has never loaded at all, never refreshed once
+it has. The Zones-pending hint is its own small container and no
+longer rebuilds the section either.
+
+Unchanged: cage baseline logic, save/rebaseline/remove/suggest
+handlers, cagePost()/recoverCageSave(), dragon detection, AI toggles,
+dragon-only, MQTT, suggester behaviour, Diagnostics & downloads hub.
+
+Tests: new test_cage_flash_fix.py in both builds (3 tests, shipped
+JS extracted from _PAGE_HTML): a last_checked/status_at-only change
+does not rebuild the host or replace the picture/input nodes; a real
+status flip updates the status text without replacing picture/input;
+typing in the name box survives a tick with node, value, and focus
+intact. Plus full suites on the exact push tree. Fakes only, no
+GPU/HA/camera/broker, no real Kaggle. Not verified here: real
+Supervisor install, real phone/browser panel, or a saved object
+sitting through several ticks on Felisha.
+
 ## 1.12.32 — Diagnostics & downloads hub (one place for all reports)
 
 Live had two separate diagnostic areas (System > Copy full report, and

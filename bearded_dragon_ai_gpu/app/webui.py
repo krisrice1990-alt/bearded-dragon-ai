@@ -4116,15 +4116,37 @@ function cageStatusClass(o){
     : o.status === "moved" ? "warn"
     : o.status === "not_seen" ? "err" : "";
 }
-function renderCageObjects(s){
-  const host = $("cageobjects");
-  if (!host) return;
-  const objs = Array.isArray(s.cage_objects) ? s.cage_objects : [];
-  const key = JSON.stringify(objs) + "|" + JSON.stringify(s.object_suggestions || []);
-  if (cageDraft || cageDragging) return;  // never yank a drag
-  if (key === cageKey && host.dataset.built) return;
-  cageKey = key; host.dataset.built = "1";
-  const list = objs.length ? objs.map(o =>
+// v1.12.33 cage-flash fix: the cage section used to rebuild its whole
+// host.innerHTML on every 3-second tick. Its key was
+// JSON.stringify(cage_objects), and public_view() includes last_checked,
+// which check_all() stamps on EVERY scan even when the status is
+// unchanged — so the key changed on every tick, the cagewrap <img>
+// was destroyed and recreated with a fresh frame.jpg?t= timestamp,
+// it loaded blank then expanded (no reserved height), the page
+// jumped, and the name input was recreated losing focus/cursor.
+// The guard below only protected a drag already drawn, not typing
+// a name before drawing or the state after a save cleared the draft.
+// This is the root-cause fix, not a height mask or tick throttle:
+// (1) the key uses ONLY fields the list actually displays — id,
+// name, box, status, moved_to, has_baseline, plus the suggestion
+// fields displayed — never last_checked or status_at; and
+// (2) the section is built ONCE, as separate persistent containers,
+// so a list/status change updates only the list/suggestion text
+// in place and NEVER recreates the cagewrap img or the cagename
+// input. The cage picture is therefore a stable drawing frame
+// (like the Zones frozen frame), not a reloading still: it is
+// created once per page load and only retried while it has never
+// loaded at all (naturalWidth 0), never refreshed once it has.
+function cageStableKey(objs, suggs){
+  return JSON.stringify(objs.map(o => [
+    o.id || "", o.name || "", o.box || [], o.status || "",
+    o.moved_to || null, !!o.has_baseline])) + "|" +
+    JSON.stringify((suggs || []).map(g => [
+      g.object_name || "", g.suggested_name || "",
+      typeof g.score === "number" ? g.score : null]));
+}
+function cageListHtml(objs){
+  return objs.length ? objs.map(o =>
     '<div class="card"><div class="name">' + esc(o.name) + '</div>' +
     '<div class="verdict ' + cageStatusClass(o) + '">' +
     esc(cageStatusText(o)) + '</div>' +
@@ -4144,81 +4166,18 @@ function renderCageObjects(s){
     esc(o.id) + '">Remove</button></div></div>').join("")
     : '<div class="sub">No cage objects yet — drag a rectangle '
     + 'around something in the cage below, name it, and save it.</div>';
-  const zonesPendingName = (typeof zonesPending !== "undefined" && zonesPending)
-    ? zonesPending.name : "";
-  host.innerHTML =
-    (zonesPendingName
-      ? '<div class="hint">Note: you also have a Zones mark pending named "'
-        + esc(zonesPendingName) + '" above — that is separate from cage '
-        + 'objects. Save zones or Cancel it there, so you do not end up '
-        + 'with two "' + esc(zonesPendingName) + '"s.</div>'
-      : "") +
-    '<div class="hint">Cage objects remember where things are, so '
-    + 'the app can tell you when one moved. This only works because '
-    + 'the camera stays in one fixed place. The AI does not recognise '
-    + 'these objects by name — you name them, and the app watches '
-    + 'the place you drew. A big light change can also read as moved; '
-    + 're-baseline after you move something on purpose.</div>' +
-    list +
-    '<div class="hint">Object check (suggestion only): tap Check '
-    + 'objects and the app runs a small bowl detector once on '
-    + 'this picture. It can only suggest dishes (bowl) — rocks, '
-    + 'basket, branch and cinder blocks have no AI class here and '
-    + 'stay drawn-baseline only. A suggestion never renames or '
-    + 'moves your object, and bowl detection is unproven on a '
-    + 'real cage frame until you test it here.</div>' +
-    '<div id="objectsuggestions">' +
-    (Array.isArray(s.object_suggestions) && s.object_suggestions.length
-      ? s.object_suggestions.map(g =>
-        '<div class="card"><div class="name">' + esc(g.object_name) + '</div>' +
-        '<div class="meta">Suggestion only — not confirmed: may be '
-        + esc(g.suggested_name) + ' (bowl, ' +
-        Math.round(g.score * 100) + '%)</div>' +
-        '<div class="meta">It did not rename or move your object.</div></div>').join("")
-      : '<div class="sub">No object suggestions yet — tap Check objects.</div>') +
-    '</div>' +
-    '<div class="zoneadd"><button type="button" class="savebtn" '
-    + 'id="objectcheck">Check objects</button>'
-    + '<span class="sub" id="objectsuggestmsg"></span></div>' +
-    '<div class="zonewrap" id="cagewrap"><img src="frame.jpg?t=' +
-    Date.now() + '" alt="Latest frame for marking cage objects">' +
-    '<div class="zonebox" id="cagebox" style="display:none"></div></div>' +
-    '<div class="hint">Drag a rectangle around an object on the '
-    + 'picture, then name it and save it.</div>' +
-    '<div class="zoneadd"><input type="text" id="cagename" maxlength="60" '
-    + 'placeholder="Name it — Water bowl, Hide, Branch…" value="' +
-    esc(cageNameDraft) + '">' +
-    '<button type="button" class="savebtn" id="cagesave">Save object</button>' +
-    '<button type="button" class="zonemodebtn" id="cagecancel">Cancel</button></div>';
-  const checkBtn = $("objectcheck");
-  if (checkBtn) checkBtn.addEventListener("click", async () => {
-    const msg = $("objectsuggestmsg");
-    if (msg){ msg.className = ""; msg.textContent = "Checking…"; }
-    try {
-      const r = await fetch("api/object-suggest/check", {method: "POST",
-        body: new URLSearchParams({token: FORM_TOKEN})});
-      const out = await r.text().then(x => { try { return JSON.parse(x); }
-        catch (e) { return {ok: false,
-          message: "Check failed: server did not return JSON (HTTP " + r.status + ")."}; } });
-      if (msg){ msg.className = out.ok ? "ok" : "err";
-        msg.textContent = out.message || ""; }
-      if (out.ok){ cageKey = ""; tick(); }
-    } catch (e) {
-      if (msg){ msg.className = "err";
-        msg.textContent = "Check failed — try again."; }
-    }
-  });
-  const nameInput = $("cagename");
-  if (nameInput) nameInput.addEventListener("input", () => {
-    cageNameDraft = nameInput.value;
-  });
-  const saveBtn = $("cagesave");
-  if (saveBtn) saveBtn.addEventListener("click", saveCageObject);
-  const cancelBtn = $("cagecancel");
-  if (cancelBtn) cancelBtn.addEventListener("click", () => {
-    cageDraft = null; const b = $("cagebox");
-    if (b) b.style.display = "none"; cageKey = "";
-  });
+}
+function cageSuggestionsHtml(suggs){
+  return (Array.isArray(suggs) && suggs.length
+    ? suggs.map(g =>
+      '<div class="card"><div class="name">' + esc(g.object_name) + '</div>' +
+      '<div class="meta">Suggestion only — not confirmed: may be ' +
+      esc(g.suggested_name) + ' (bowl, ' +
+      Math.round(g.score * 100) + '%)</div>' +
+      '<div class="meta">It did not rename or move your object.</div></div>').join("")
+    : '<div class="sub">No object suggestions yet — tap Check objects.</div>');
+}
+function bindCageListButtons(){
   document.querySelectorAll("[data-cage-rebaseline]").forEach(btn => {
     btn.addEventListener("click", async () => {
       const msg = $("cageobjectsmsg");
@@ -4255,46 +4214,159 @@ function renderCageObjects(s){
       if (out.ok){ cageKey = ""; tick(); }
     });
   });
-  const wrap = $("cagewrap");
-  if (wrap){
-    let dragStart = null;
-    wrap.addEventListener("pointerdown", ev => {
-      ev.preventDefault();
-      dragStart = wrapFrac(wrap, ev);
-      cageDragging = true;
-      const b = $("cagebox");
-      if (b){ b.style.display = "block";
-        b.style.left = (dragStart[0] * 100) + "%";
-        b.style.top = (dragStart[1] * 100) + "%";
-        b.style.width = "0%"; b.style.height = "0%"; }
-      try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
-    });
-    wrap.addEventListener("pointermove", ev => {
-      if (!dragStart) return;
-      const p = wrapFrac(wrap, ev);
-      const r = normRect([dragStart[0], dragStart[1], p[0], p[1]]);
-      const b = $("cagebox");
-      if (b){ b.style.left = (r[0] * 100) + "%";
-        b.style.top = (r[1] * 100) + "%";
-        b.style.width = ((r[2] - r[0]) * 100) + "%";
-        b.style.height = ((r[3] - r[1]) * 100) + "%"; }
-    });
-    wrap.addEventListener("pointerup", ev => {
-      if (!dragStart) return;
-      const p = wrapFrac(wrap, ev);
-      const r = normRect([dragStart[0], dragStart[1], p[0], p[1]]);
-      dragStart = null; cageDragging = false;
-      const msg = $("cageobjectsmsg");
-      if (r[2] - r[0] < 0.01 || r[3] - r[1] < 0.01){
-        if (msg){ msg.className = "err";
-          msg.textContent = "That rectangle is too small — drag a bigger one."; }
-        const b = $("cagebox"); if (b) b.style.display = "none";
-        return;
-      }
-      cageDraft = r;
-    });
-  }
 }
+function renderCageObjects(s){
+  const host = $("cageobjects");
+  if (!host) return;
+  if (cageDraft || cageDragging) return;  // never yank a drag
+  const objs = Array.isArray(s.cage_objects) ? s.cage_objects : [];
+  const suggs = Array.isArray(s.object_suggestions) ? s.object_suggestions : [];
+  if (!host.dataset.built){
+    host.dataset.built = "1"; cageKey = "";
+    host.innerHTML =
+      '<div id="cagependinghint"></div>' +
+      '<div class="hint">Cage objects remember where things are, so '
+      + 'the app can tell you when one moved. This only works because '
+      + 'the camera stays in one fixed place. The AI does not recognise '
+      + 'these objects by name — you name them, and the app watches '
+      + 'the place you drew. A big light change can also read as moved; '
+      + 're-baseline after you move something on purpose.</div>' +
+      '<div id="cagelist"></div>' +
+      '<div class="hint">Object check (suggestion only): tap Check '
+      + 'objects and the app runs a small bowl detector once on '
+      + 'this picture. It can only suggest dishes (bowl) — rocks, '
+      + 'basket, branch and cinder blocks have no AI class here and '
+      + 'stay drawn-baseline only. A suggestion never renames or '
+      + 'moves your object, and bowl detection is unproven on a '
+      + 'real cage frame until you test it here.</div>' +
+      '<div id="objectsuggestions"></div>' +
+      '<div class="zoneadd"><button type="button" class="savebtn" '
+      + 'id="objectcheck">Check objects</button>'
+      + '<span class="sub" id="objectsuggestmsg"></span></div>' +
+      '<div class="zonewrap" id="cagewrap"><img src="frame.jpg?t=' +
+      Date.now() + '" alt="Latest frame for marking cage objects">' +
+      '<div class="zonebox" id="cagebox" style="display:none"></div></div>' +
+      '<div class="hint">Drag a rectangle around an object on the '
+      + 'picture, then name it and save it.</div>' +
+      '<div class="zoneadd"><input type="text" id="cagename" maxlength="60" '
+      + 'placeholder="Name it — Water bowl, Hide, Branch…" value="'
+      + esc(cageNameDraft) + '">'
+      + '<button type="button" class="savebtn" id="cagesave">Save object</button>'
+      + '<button type="button" class="zonemodebtn" id="cagecancel">Cancel</button></div>';
+    const checkBtn = $("objectcheck");
+    if (checkBtn) checkBtn.addEventListener("click", async () => {
+      const msg = $("objectsuggestmsg");
+      if (msg){ msg.className = ""; msg.textContent = "Checking…"; }
+      try {
+        const r = await fetch("api/object-suggest/check", {method: "POST",
+          body: new URLSearchParams({token: FORM_TOKEN})});
+        const out = await r.text().then(x => { try { return JSON.parse(x); }
+          catch (e) { return {ok: false,
+            message: "Check failed: server did not return JSON (HTTP " + r.status + ")."}; } });
+        if (msg){ msg.className = out.ok ? "ok" : "err";
+          msg.textContent = out.message || ""; }
+        if (out.ok){ cageKey = ""; tick(); }
+      } catch (e) {
+        if (msg){ msg.className = "err";
+          msg.textContent = "Check failed — try again."; }
+      }
+    });
+    const nameInput = $("cagename");
+    if (nameInput) nameInput.addEventListener("input", () => {
+      cageNameDraft = nameInput.value;
+    });
+    const saveBtn = $("cagesave");
+    if (saveBtn) saveBtn.addEventListener("click", saveCageObject);
+    const cancelBtn = $("cagecancel");
+    if (cancelBtn) cancelBtn.addEventListener("click", () => {
+      cageDraft = null; const b = $("cagebox");
+      if (b) b.style.display = "none"; cageKey = "";
+    });
+    const wrap = $("cagewrap");
+    if (wrap){
+      let dragStart = null;
+      wrap.addEventListener("pointerdown", ev => {
+        ev.preventDefault();
+        dragStart = wrapFrac(wrap, ev);
+        cageDragging = true;
+        const b = $("cagebox");
+        if (b){ b.style.display = "block";
+          b.style.left = (dragStart[0] * 100) + "%";
+          b.style.top = (dragStart[1] * 100) + "%";
+          b.style.width = "0%"; b.style.height = "0%"; }
+        try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
+      });
+      wrap.addEventListener("pointermove", ev => {
+        if (!dragStart) return;
+        const p = wrapFrac(wrap, ev);
+        const r = normRect([dragStart[0], dragStart[1], p[0], p[1]]);
+        const b = $("cagebox");
+        if (b){ b.style.left = (r[0] * 100) + "%";
+          b.style.top = (r[1] * 100) + "%";
+          b.style.width = ((r[2] - r[0]) * 100) + "%";
+          b.style.height = ((r[3] - r[1]) * 100) + "%"; }
+      });
+      wrap.addEventListener("pointerup", ev => {
+        if (!dragStart) return;
+        const p = wrapFrac(wrap, ev);
+        const r = normRect([dragStart[0], dragStart[1], p[0], p[1]]);
+        dragStart = null; cageDragging = false;
+        const msg = $("cageobjectsmsg");
+        if (r[2] - r[0] < 0.01 || r[3] - r[1] < 0.01){
+          if (msg){ msg.className = "err";
+            msg.textContent = "That rectangle is too small — drag a bigger one."; }
+          const b = $("cagebox"); if (b) b.style.display = "none";
+          return;
+        }
+        cageDraft = r;
+      });
+    }
+  }
+  // Zones-pending hint: its own small container only, never the
+  // picture or the input. It changes when zonesPending changes,
+  // which previously rebuilt the whole cage section too.
+  const hintEl = $("cagependinghint");
+  if (hintEl){
+    const zonesPendingName = (typeof zonesPending !== "undefined" && zonesPending)
+      ? zonesPending.name : "";
+    hintEl.innerHTML = zonesPendingName
+      ? '<div class="hint">Note: you also have a Zones mark pending named "'
+        + esc(zonesPendingName) + '" above — that is separate from cage '
+        + 'objects. Save zones or Cancel it there, so you do not end up '
+        + 'with two "' + esc(zonesPendingName) + '"s.</div>'
+      : "";
+  }
+  // Draft cleared (save/cancel/rebaseline): hide the drawn box.
+  // A live drag never reaches here — render returns early above.
+  const boxEl = $("cagebox");
+  if (boxEl && !cageDraft) boxEl.style.display = "none";
+  // Name input: sync only when the user is not typing in it, so
+  // a save/cancel clearing cageNameDraft clears the box, while a
+  // tick never steals focus, cursor, or typed text.
+  const nameEl = $("cagename");
+  if (nameEl && document.activeElement !== nameEl && nameEl.value !== cageNameDraft)
+    nameEl.value = cageNameDraft;
+  // Picture retry, only while it has never loaded: a failed first
+  // frame (no frame yet at page load) retries on the next tick,
+  // exactly as before. A loaded picture is never refreshed here.
+  const wrapEl = $("cagewrap");
+  const imgEl = wrapEl ? wrapEl.querySelector("img") : null;
+  if (imgEl && imgEl.complete && imgEl.naturalWidth === 0)
+    imgEl.src = "frame.jpg?t=" + Date.now();
+  // Stable-key list/suggestion update only. A last_checked or
+  // status_at change alone leaves cageKey unchanged, so this
+  // block — and every DOM node it touches — is skipped.
+  const key = cageStableKey(objs, suggs);
+  if (key === cageKey) return;
+  cageKey = key;
+  const listEl = $("cagelist");
+  if (listEl) listEl.innerHTML = cageListHtml(objs);
+  const suggEl = $("objectsuggestions");
+  if (suggEl) suggEl.innerHTML = cageSuggestionsHtml(suggs);
+  bindCageListButtons();
+}
+
+
 // Cage POST helper (v1.12.31 fix): relative paths only (see Ingress note
 // above), JSON-safe parsing, and one token-stale retry. A non-JSON reply
 // or a dropped connection used to land in a generic catch that hid the
