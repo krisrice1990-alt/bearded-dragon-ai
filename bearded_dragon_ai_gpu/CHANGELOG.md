@@ -1,3 +1,12 @@
+## 1.12.15 (2026-10-25) — same audit fixes as CPU 1.12.15, GPU runtime intact
+
+- Same as CPU 1.12.15: blank-camera MQTT fallback to
+  "direct_rtsp", Kaggle dataset title rename (slug unchanged),
+  and conditional watchdog wording in main.py. GPU runtime
+  (render-node enumeration, vainfo H.264 probe, codec gate,
+  once-only CPU fallback, diagnostics) is unchanged.
+- Rollback: reinstall the CPU build 1.12.15.
+
 ## 1.12.14 (2026-10-25) — GPU build only (rebased onto 1.12.13)
 
 New add-on entry bearded_dragon_ai_gpu, same app code as 1.12.13

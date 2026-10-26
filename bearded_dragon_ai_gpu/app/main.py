@@ -55,7 +55,12 @@ directory (default /share/animal_detector/logs, kept across restarts)
 before the process exits; on the next start the newest report is
 surfaced in the log and, if a notify service is configured with the
 `crash` event enabled, sent as a Home Assistant notification. The
-Supervisor watchdog (config.yaml) restarts the add-on after a crash.
+Supervisor watchdog (config.yaml, /health on port 8099) restarts
+the add-on after a crash ONLY if the owner switches Watchdog on
+on the add-on's Info page AND the panel is on (panel_enabled,
+default on): with the panel off nothing listens on 8099 and the
+probe would fail permanently. If either is off, a crash stays
+stopped until the add-on is started by hand.
 
 Run as ``python3 -u /app/main.py`` (see run.sh).
 """

@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.12.15 (2026-10-25) — audit fixes: blank-camera MQTT, README rename/docs, watchdog wording
+
+- MQTT (audit H2, was still broken in 1.12.14): in default direct_rtsp mode
+  camera_entity is blank, and MqttPublisher used to build node="" ->
+  device_id "animal_detector_", topics "animal_detector//bearded_dragon/state"
+  (empty topic level) and discovery "homeassistant/binary_sensor/
+  _bearded_dragon/config", with a device name ending in a space. Now a
+  blank/whitespace-only entity falls back to node "direct_rtsp":
+  device_id "animal_detector_direct_rtsp", topics
+  "animal_detector/direct_rtsp/<class>/state", device name
+  "Bearded Dragon Detector (Direct RTSP)". A real entity id is
+  unchanged. Note: an install that already created the broken
+  entities will get new well-formed ones; remove the old orphans
+  from HA's MQTT integration by hand.
+- README (audit H3/H5, was still stale in 1.12.14): title, sidebar
+  and install step renamed Animal Detector -> Bearded Dragon
+  Detector; How it works now says detection reads the RTSP stream
+  directly by default (HA camera is the alternative), not
+  Home Assistant camera_proxy as the default, and not an RTSP
+  live-view-only override; removed broken docs/ links
+  (INSTALL_AND_LIVE_TEST.md, ACTIVITY_AND_DASHBOARD.md are not
+  in this tree) and the stale "99 tests" count claim; security
+  section now states the RTSP URL is held in direct mode and no
+  camera credentials are held in HA camera mode.
+- Rename (audit H5): Kaggle dataset title/README in
+  app/kaggle_cycle.py renamed Animal Detector Dataset ->
+  Bearded Dragon Detector Dataset, so test_no_animal_detector_
+  display_name_left passes. The Kaggle dataset slug
+  "animal-detector-dataset" is deliberately UNCHANGED — it is the
+  dataset identifier the cycle syncs against, not a display name.
+- Watchdog wording (audit H1, code already fixed in 1.12.10+):
+  config.yaml already has watchdog /health and the panel already
+  serves /health, but main.py and the README still claimed a
+  crash "restarts itself" unconditionally. Both now say plainly:
+  auto-restart only if Watchdog is switched on on the add-on's
+  Info page AND the panel is on (panel_enabled, default on).
+  If either is off, a crash stays stopped until started by hand.
+- Honest limits: no real VA-API/Supervisor test in this push;
+  GPU build gets the same three code fixes (see its changelog).
+
+
 ## 1.12.13 (UNRELEASED — live stays live, snaps stay separate)
 
 Owner correction: the 1.12.12 stills fallback trades permanent

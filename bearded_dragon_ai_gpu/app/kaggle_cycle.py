@@ -227,11 +227,11 @@ def _write_dataset_files(staging_dir: str, ref: str) -> str:
         fh.write(yaml_text)
     with open(os.path.join(staging_dir, "dataset-metadata.json"), "w",
               encoding="utf-8") as fh:
-        json.dump({"title": "Animal Detector Dataset", "id": ref,
+        json.dump({"title": "Bearded Dragon Detector Dataset", "id": ref,
                    "licenses": [{"name": "other"}]}, fh, indent=2)
     with open(os.path.join(staging_dir, "README.md"), "w",
               encoding="utf-8") as fh:
-        fh.write("# Animal Detector Dataset\n\nPRIVATE — photos from "
+        fh.write("# Bearded Dragon Detector Dataset\n\nPRIVATE — photos from "
                  "the owner's own camera. Do not make public.\n")
     return learn._sha256(os.path.join(staging_dir, "data.yaml"))
 

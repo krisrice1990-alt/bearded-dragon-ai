@@ -122,7 +122,18 @@ class MqttPublisher:
     ):
         self.settings = settings
         self.camera_entity = camera_entity
-        self.node = slugify(camera_entity)
+        # Blank camera name (the default in direct_rtsp mode, where
+        # camera_entity is ignored) must NOT produce an empty node:
+        # that used to give device_id "animal_detector_", topics
+        # "animal_detector//bearded_dragon/state" (empty topic
+        # level) and discovery "homeassistant/binary_sensor/
+        # _bearded_dragon/config". Fall back to the source mode
+        # name, so topics/discovery are always well-formed.
+        # Note: a blank-name install that already created the
+        # broken entities will get NEW, well-formed entities
+        # from this version; the old orphan entities should be
+        # removed from HA's MQTT integration by the owner.
+        self.node = slugify(camera_entity) or "direct_rtsp"
         self.device_id = f"animal_detector_{self.node}"
         self.class_names = list(class_names)
         self.prefix = discovery_prefix.strip("/")
@@ -155,9 +166,12 @@ class MqttPublisher:
         return f"animal_detector/{self.node}/diagnostics/{sensor_key}"
 
     def _device_block(self) -> dict:
+        entity = str(self.camera_entity or "").strip()
+        name = (f"Bearded Dragon Detector {entity}" if entity
+                else "Bearded Dragon Detector (Direct RTSP)")
         return {
             "identifiers": [self.device_id],
-            "name": f"Bearded Dragon Detector {self.camera_entity}",
+            "name": name,
             "manufacturer": "Bearded Dragon Detector",
             "model": "Generic camera animal detector",
         }

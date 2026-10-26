@@ -81,7 +81,7 @@ class TestVaapiToggleConfig(unittest.TestCase):
                 os.path.dirname(__file__), "..", "config.yaml"),
                 encoding="utf-8") as fh:
             doc = yaml.safe_load(fh)
-        self.assertEqual(doc["version"], "1.12.14")
+        self.assertEqual(doc["version"], "1.12.15")
         self.assertIs(doc["options"]["use_vaapi"], True)  # GPU build only
         self.assertEqual(doc["schema"]["use_vaapi"], "bool")
         self.assertEqual(len(doc["options"]), 51)

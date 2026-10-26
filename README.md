@@ -1,4 +1,4 @@
-# Animal Detector — Train-Your-Own Animal Detector for Home Assistant
+# Bearded Dragon Detector — Train-Your-Own Detector for Home Assistant
 
 A Home Assistant add-on (plus a standalone camera recognizer) that you
 train on photos from **your own camera** to detect **your own animal**.
@@ -22,8 +22,11 @@ and the same software recognizes that instead.
    photos never leave your machine) and export YOLO `.txt` labels.
 2. **Train** YOLOv8n on Kaggle's free GPU with the notebook in
    `training/kaggle/` (100 epochs, ONNX export, SHA-256 recorded).
-3. **Detect**: every scan interval (default 10 seconds) the add-on pulls one frame through
-   Home Assistant's authenticated `camera_proxy`, runs the **full
+3. **Detect**: every scan interval (default 10 seconds) the add-on reads the camera's
+   RTSP stream directly by default (`source_mode: direct_rtsp`, `live_stream_url` —
+   the RTSP URL you paste in Settings; it is the detection source, not a live-view-only
+   override). The alternative is Home Assistant camera mode (`source_mode:
+   home_assistant_camera`, type one exact camera entity id). It runs the **full
    frame** through your ONNX model on CPU (no motion gate — a
    motionless basking animal is still seen), and publishes presence
    via MQTT discovery:
@@ -37,12 +40,12 @@ and the same software recognizes that instead.
    how long the animal spends in basking and hide zones you draw on
    the frame, and publishes activity sensors (current zone, basking
    minutes/visits today, hide, active and rest minutes) alongside
-   presence — see `docs/ACTIVITY_AND_DASHBOARD.md`.
+   presence. Activity tracking is off by default.
 
 ## Sidebar panel
 
 Once the add-on is running, it appears in Home Assistant's sidebar
-as **Animal Detector**. The page is served through Home Assistant
+as **Bearded Dragon Detector**. The page is served through Home Assistant
 Ingress — you must already be logged in to Home Assistant to see
 it, and no port is published on the host or the network for it.
 It displays what the detector sees, and — since 1.5.2 — its one
@@ -55,20 +58,11 @@ control edits this add-on's own settings (below). It shows:
   box when it nearly saw him but isn't sure enough to count
   it, and no box when it sees nothing. A box is only ever
   drawn on the picture it was worked out from.
-- Live video, no address to type: the live view uses the camera
-  the app already watches through Home Assistant, over the same
-  authenticated access the app already uses to fetch its check
-  pictures, so it just works out of the box. The stream runs
-  only while someone is viewing the page. If the camera's
-  stream doesn't answer, the page falls back to the newest
+- Live video: the live view uses the same stream detection reads
+  (direct RTSP by default, Home Assistant camera in camera mode).
+  If the camera's stream doesn't answer, the page falls back to the newest
   check pictures and labels them "Snapshots" instead of faking
-  a feed. For a smoother picture there is an advanced override:
-  paste an RTSP stream URL from your camera app into the
-  `live_stream_url` option (stored masked) and that stream is
-  used instead. Either stream is used only for this view —
-  detection is unchanged — and the RTSP override is not
-  available on armv7, where the through-Home-Assistant view
-  and the frame view are used instead.
+  a feed.
 - Presence for each class, with confidence and last-seen time.
 - An Events list: each appearance and disappearance, with the
   snapshot saved at the moment of the change.
@@ -164,8 +158,8 @@ summaries and, after a week or two, a "usual routine" baseline and
 an optional unusual-pattern notification. These are zone-time
 estimates from one camera, not behaviour recognition or health
 monitoring. It is off by default and changes nothing about presence
-detection. Setup and an example Home Assistant dashboard:
-`docs/ACTIVITY_AND_DASHBOARD.md`.
+detection. Setup is in the panel's Settings and Zones sections; activity
+  tracking is off by default.
 
 ## What it runs on
 
@@ -179,7 +173,7 @@ detection. Setup and an example Home Assistant dashboard:
 
 1. In HA: Settings → Add-ons → Add-on Store → ⋮ → Repositories, add
    `https://github.com/krisrice1990-alt/bearded-dragon-ai`
-2. Install the **Animal Detector** add-on and the official
+2. Install the **Bearded Dragon Detector** add-on and the official
    **Mosquitto broker** add-on (with a username/password).
 3. Copy the profile model + labelmap to `/share/animal_detector/`
    (see `examples/profile_01_bearded_dragon/`) and set the add-on
@@ -192,8 +186,9 @@ it, and your settings and the model in `/share` are kept. Or turn on
 the add-on's **Auto-update** toggle and updates install themselves.
 What changed in each version is in `bearded_dragon_ai/CHANGELOG.md`.
 
-Full step-by-step guide, expected entities, live-test checklist, and
-troubleshooting: [`docs/INSTALL_AND_LIVE_TEST.md`](docs/INSTALL_AND_LIVE_TEST.md).
+What changed in each version is in `bearded_dragon_ai/CHANGELOG.md`.
+  The GPU build (separate add-on entry for hosts with a GPU) is
+  documented in `docs/GPU_DECODE.md`.
 
 ## Standalone recognizer (no Home Assistant)
 
@@ -230,13 +225,16 @@ python3 simulated_live_test.py --photo <a photo of your animal>
   profile-#1 model. It holds no other control and cannot touch
   anything else in the home. It can be turned off with the
   `panel_enabled` option.
-  Everything else is outbound only: frames in via the
-  Supervisor-authenticated camera proxy; presence out via MQTT.
+  Everything else is outbound only: frames in via the camera's
+  RTSP stream (direct_rtsp, default) or Home Assistant camera
+  (home_assistant_camera mode); presence out via MQTT.
 - **Authenticated everywhere**: Supervisor token for the HA API;
   MQTT with username/password (TLS supported) — anonymous is a
   configuration error, not a default.
-- The add-on never holds camera credentials (HA's camera integration
-  does), and no secret is ever logged.
+- In Home Assistant camera mode the add-on holds no camera
+  credentials (HA's camera integration does). In direct RTSP mode
+  it holds only the RTSP URL you paste (a password-type setting,
+  never logged or shown back), and no secret is ever logged.
 - Model integrity: the ONNX file's SHA-256 is verified on every load.
 
 ## Profile #1 — bearded dragon (included model)
@@ -268,13 +266,18 @@ camera's photos — see `dataset/LABELING_GUIDE.md`.
 - `docs/` — install + live-test guide.
 
 Tests: `python3 -m unittest discover -s bearded_dragon_ai/tests`
-(99 tests; the suite is self-contained and needs no private photos).
+(the suite is self-contained and needs no private photos; run it with the command above and count the result, do not trust a stale count here).
 
 ## Problems?
 
 - **Crash?** The add-on saves a crash report to
-  `/share/animal_detector/logs/` and restarts itself (watchdog). The
-  newest report says exactly what failed.
+  `/share/animal_detector/logs/`. It restarts itself only if
+  Watchdog is switched on on the add-on's Info page in Home
+  Assistant AND the panel is on (`panel_enabled`, default on,
+  because the watchdog probes the panel's `/health` endpoint on
+  port 8099). If either is off, a crash stays stopped until you
+  start the add-on by hand. The newest report says exactly what
+  failed.
 - **Something not working?** Open a
   [GitHub issue](https://github.com/krisrice1990-alt/bearded-dragon-ai/issues)
   — the bug-report form asks for the few things that make a fix
