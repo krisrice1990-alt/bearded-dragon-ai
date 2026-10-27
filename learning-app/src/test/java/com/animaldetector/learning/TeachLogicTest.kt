@@ -129,15 +129,15 @@ class TeachLogicTest {
     }
 
     @Test fun confidenceWording() {
-        val withPct = TeachLogic.confidenceText(0.31, "Spike")
+        val withPct = TeachLogic.confidenceText(0.31, "Biscuit")
         assertTrue(withPct.contains("wasn't sure"))
         assertTrue(withPct.contains("31%"))
-        assertTrue(withPct.contains("Spike"))
-        val noPct = TeachLogic.confidenceText(null, "Spike")
+        assertTrue(withPct.contains("Biscuit"))
+        val noPct = TeachLogic.confidenceText(null, "Biscuit")
         assertTrue(noPct.contains("wasn't sure"))
         assertFalse(noPct.contains("%"))
-        assertTrue(TeachLogic.confidenceText(0.0, "Spike").contains("0%"))
-        assertTrue(TeachLogic.confidenceText(1.0, "Spike").contains("100%"))
+        assertTrue(TeachLogic.confidenceText(0.0, "Biscuit").contains("0%"))
+        assertTrue(TeachLogic.confidenceText(1.0, "Biscuit").contains("100%"))
     }
 
     @Test fun displayTimeFormatting() {
