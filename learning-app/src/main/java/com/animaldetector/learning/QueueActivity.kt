@@ -102,6 +102,12 @@ class QueueActivity : Activity() {
                 db.delete(rec.id)
                 db.close()
                 File(rec.imagePath).delete()
+                // Deleting the lesson frees its picture for a fresh
+                // send (same rule as a permanent failure releasing it).
+                val hashFile = File(filesDir, PhotoDedupe.FILE_NAME)
+                val hashes = PhotoDedupe.load(hashFile)
+                hashes.releaseForEvent(rec.id)
+                hashes.save(hashFile)
                 render()
             }
             .show()
