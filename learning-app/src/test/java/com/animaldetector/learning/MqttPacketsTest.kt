@@ -63,6 +63,54 @@ class MqttPacketsTest {
         assertArrayEquals(byteArrayOf(0xE0.toByte(), 0), MqttPackets.buildDisconnect())
     }
 
+    @Test fun subscribePacketShape() {
+        val p = MqttPackets.buildSubscribe("a/b", packetId = 0x1234, qos = 1)
+        // SUBSCRIBE fixed header is 0x82 (type 8, reserved flags 0010)
+        assertEquals(0x82, p[0].toInt() and 0xFF)
+        val bodyStart = 1 + MqttPackets.decodeRemainingLength(p, 1).second
+        // packet id first
+        assertEquals(0x12, p[bodyStart].toInt()); assertEquals(0x34, p[bodyStart + 1].toInt())
+        // topic length-prefixed, then the requested QoS byte
+        assertEquals(0, p[bodyStart + 2].toInt()); assertEquals(3, p[bodyStart + 3].toInt())
+        assertEquals('a'.code, p[bodyStart + 4].toInt())
+        assertEquals(1, p[p.size - 1].toInt())
+    }
+
+    @Test fun subAckParsing() {
+        assertEquals(0x1234, MqttPackets.subAckPacketId(byteArrayOf(0x12, 0x34, 0x01)))
+        assertEquals(1, MqttPackets.subAckGranted(byteArrayOf(0x12, 0x34, 0x01)))
+        assertEquals(0x80, MqttPackets.subAckGranted(byteArrayOf(0x12, 0x34, 0x80.toByte())))
+        assertEquals(MqttPackets.SUBACK, MqttPackets.packetType(0x90))
+    }
+
+    @Test fun pubAckBuilderShape() {
+        val p = MqttPackets.buildPubAck(0x1234)
+        assertArrayEquals(byteArrayOf(0x40, 0x02, 0x12, 0x34), p)
+    }
+
+    @Test fun incomingPublishParseQos1() {
+        // Build a server→client style PUBLISH (QoS 1) and parse it back.
+        val wire = MqttPackets.buildPublish("x/y/ack", "filed".toByteArray(), packetId = 0x00AB, qos = 1)
+        val first = wire[0].toInt()
+        val (len, used) = MqttPackets.decodeRemainingLength(wire, 1)
+        val body = wire.copyOfRange(1 + used, 1 + used + len)
+        val msg = MqttPackets.parsePublish(first, body)
+        assertEquals("x/y/ack", msg.topic)
+        assertEquals(0x00AB, msg.packetId)
+        assertEquals("filed", String(msg.payload, Charsets.UTF_8))
+    }
+
+    @Test fun incomingPublishParseQos0() {
+        val wire = MqttPackets.buildPublish("t", byteArrayOf(9, 8, 7), packetId = 0, qos = 0)
+        val first = wire[0].toInt()
+        val (len, used) = MqttPackets.decodeRemainingLength(wire, 1)
+        val body = wire.copyOfRange(1 + used, 1 + used + len)
+        val msg = MqttPackets.parsePublish(first, body)
+        assertEquals("t", msg.topic)
+        assertEquals(null, msg.packetId)
+        assertArrayEquals(byteArrayOf(9, 8, 7), msg.payload)
+    }
+
     @Test fun pubAckParsing() {
         assertEquals(0x1234, MqttPackets.pubAckPacketId(byteArrayOf(0x12, 0x34)))
         assertEquals(MqttPackets.PUBACK, MqttPackets.packetType(0x40))
