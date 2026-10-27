@@ -4,8 +4,9 @@ import java.io.ByteArrayOutputStream
 
 /**
  * Minimal MQTT 3.1.1 packet encoding — pure Kotlin (no Android, no sockets)
- * so the wire format is JVM-unit-testable. Publish-only client needs:
- * CONNECT, PUBLISH (QoS 1), PINGREQ, DISCONNECT, and parsing CONNACK/PUBACK.
+ * so the wire format is JVM-unit-testable. The client needs: CONNECT,
+ * PUBLISH (QoS 1), SUBSCRIBE, PINGREQ, DISCONNECT, and parsing
+ * CONNACK/PUBACK/SUBACK/incoming PUBLISH (for the contract-v2 ack wait).
  */
 object MqttPackets {
 
@@ -101,13 +102,69 @@ object MqttPackets {
     fun buildPingReq(): ByteArray = byteArrayOf(0xC0.toByte(), 0x00)
     fun buildDisconnect(): ByteArray = byteArrayOf(0xE0.toByte(), 0x00)
 
+    /** SUBSCRIBE for a single topic filter at the requested QoS. */
+    fun buildSubscribe(topic: String, packetId: Int, qos: Int = 1): ByteArray {
+        require(packetId in 1..0xFFFF) { "packet id out of range" }
+        require(qos in 0..1) { "only QoS 0/1 supported" }
+        val body = ByteArrayOutputStream().apply {
+            write((packetId shr 8) and 0xFF)
+            write(packetId and 0xFF)
+            write(utf8(topic))
+            write(qos)
+        }.toByteArray()
+        return packet(0x82, body) // SUBSCRIBE with reserved flags 0010
+    }
+
+    /** PUBACK for a QoS 1 PUBLISH we received. */
+    fun buildPubAck(packetId: Int): ByteArray {
+        require(packetId in 1..0xFFFF) { "packet id out of range" }
+        return byteArrayOf(0x40, 0x02, (packetId shr 8).toByte(), (packetId and 0xFF).toByte())
+    }
+
     /** Packet type = high nibble of the fixed header's first byte. */
     fun packetType(firstByte: Int): Int = (firstByte shr 4) and 0x0F
+
+    /** QoS bits of a fixed header's first byte (PUBLISH). */
+    fun packetQos(firstByte: Int): Int = (firstByte shr 1) and 0x03
 
     const val CONNACK = 2
     const val PUBLISH = 3
     const val PUBACK = 4
+    const val SUBACK = 9
     const val PINGRESP = 13
+
+    /** A parsed incoming PUBLISH: topic, payload, and its packet id (QoS>0). */
+    data class IncomingPublish(val topic: String, val payload: ByteArray, val packetId: Int?)
+
+    /**
+     * Parse a PUBLISH packet body (the bytes after the fixed header).
+     * [firstByte] supplies the QoS bits, which decide whether a packet
+     * identifier sits between the topic and the payload.
+     */
+    fun parsePublish(firstByte: Int, body: ByteArray): IncomingPublish {
+        require(packetType(firstByte) == PUBLISH) { "not a PUBLISH packet" }
+        require(body.size >= 2) { "PUBLISH too short" }
+        val topicLen = ((body[0].toInt() and 0xFF) shl 8) or (body[1].toInt() and 0xFF)
+        require(body.size >= 2 + topicLen) { "PUBLISH topic truncated" }
+        val topic = String(body, 2, topicLen, Charsets.UTF_8)
+        var offset = 2 + topicLen
+        val packetId = if (packetQos(firstByte) > 0) {
+            require(body.size >= offset + 2) { "PUBLISH packet id truncated" }
+            val id = ((body[offset].toInt() and 0xFF) shl 8) or (body[offset + 1].toInt() and 0xFF)
+            offset += 2
+            id
+        } else null
+        return IncomingPublish(topic, body.copyOfRange(offset, body.size), packetId)
+    }
+
+    /** Packet identifier from a SUBACK body (2 bytes, big-endian, same shape as PUBACK). */
+    fun subAckPacketId(body: ByteArray): Int = pubAckPacketId(body)
+
+    /** Granted-QoS / failure byte of a SUBACK body (0x80 = failure). */
+    fun subAckGranted(body: ByteArray): Int {
+        require(body.size >= 3) { "SUBACK too short" }
+        return body[2].toInt() and 0xFF
+    }
 
     /** CONNACK return code: body byte 1 (0 = accepted). Input = full packet after fixed header byte 0 handling is caller's job; here: the CONNACK body bytes. */
     fun connAckReturnCode(body: ByteArray): Int {
