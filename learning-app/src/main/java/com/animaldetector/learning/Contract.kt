@@ -5,22 +5,26 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-/** One learning example. Contract fields first, then phone-local fields. Pure Kotlin. */
+/**
+ * One queued lesson. DB-backed fields first (the learning.db schema is
+ * unchanged from v0.1.x — columns v2 no longer uses simply stop being
+ * written), then phone-local send state.
+ */
 data class Example(
     val id: String,                                  // event_id (uuid4), dedupe key
     val capturedAt: String,                          // ISO-8601 UTC
     val confirmedLabel: String,                      // bearded_dragon | no_dragon
     val behaviourTag: String? = null,
     val box: YoloBox? = null,                        // null iff no_dragon
-    val border: YoloBox? = null,                     // enclosure border (local-only, v0.1.6)
-    val cameraId: String = "camera.terrarium",
+    val border: YoloBox? = null,                     // legacy only (v0.1.6); v2 never writes it
+    val cameraId: String = "phone_camera",
     val modelName: String? = null,
     val modelVersion: String? = null,
     val aiPrediction: String? = null,
     val aiConfidence: Float? = null,
-    val verification: String = Labels.UNCONFIRMED,   // confirmed|corrected|unconfirmed
+    val verification: String = Labels.CONFIRMED,     // confirmed|corrected|unconfirmed
     val notes: String = "",
-    // local-only fields (never in the contract JSON except via metadata.csv)
+    // local-only fields
     val imagePath: String = "",
     val exported: Boolean = false,
     val syncState: String = SYNC_PENDING,            // pending|sent|acked|failed
@@ -64,47 +68,94 @@ fun jsonFloat(f: Float?): String = when {
     else -> String.format(Locale.US, "%.6f", f).trimEnd('0').trimEnd('.').ifEmpty { "0" }
 }
 
-/** Builds the exact contract JSON for one learning example. Implements docs/LEARNING_CONTRACT.md. */
-object ContractJson {
+/** Tiny hand-rolled JSON field readers (same style as Updater's). Pure Kotlin. */
+object JsonRead {
+    fun strField(json: String, key: String): String? =
+        Regex("\"$key\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").find(json)
+            ?.groupValues?.get(1)
+            ?.replace("\\n", "\n")?.replace("\\\"", "\"")?.replace("\\\\", "\\")
 
-    fun exampleJson(e: Example): String {
-        require(e.confirmedLabel in Labels.CONFIRMED_LABELS) { "bad confirmed_label" }
-        require(Labels.isValidBehaviourTag(e.behaviourTag)) { "bad behaviour_tag" }
-        require(e.verification in Labels.VERIFICATIONS) { "bad verification" }
-        // Box is null iff no_dragon; a dragon record without a box sends null too.
-        val box = if (e.confirmedLabel == Labels.NO_DRAGON) null else e.box
-        if (box != null) require(box.isValid()) { "box out of range" }
-        if (e.aiConfidence != null) require(e.aiConfidence in 0f..1f) { "confidence out of range" }
+    fun intField(json: String, key: String): Long? =
+        Regex("\"$key\"\\s*:\\s*(-?[0-9]+)").find(json)?.groupValues?.get(1)?.toLongOrNull()
 
-        val boxJson = if (box == null) "null" else
-            "{\"x\":${jsonFloat(box.x)},\"y\":${jsonFloat(box.y)},\"w\":${jsonFloat(box.w)},\"h\":${jsonFloat(box.h)}}"
+    fun boolField(json: String, key: String): Boolean? =
+        Regex("\"$key\"\\s*:\\s*(true|false)").find(json)?.groupValues?.get(1)?.toBoolean()
+}
 
+/**
+ * MQTT contract v2 (DESIGN.md §1). A lesson travels as two publishes on
+ * the broker the add-on already uses:
+ *   1. frame topic — the binary JPEG,
+ *   2. meta topic — small JSON; its arrival is the commit point.
+ * The add-on files the pair into its feedback/boxed lessons and answers
+ * on the ack topic with a TRUE filing ack (filed|duplicate|error) —
+ * never a mere broker PUBACK.
+ */
+object ContractV2 {
+    const val CAMERA_ID = "phone_camera"
+    const val SOURCE_OUT_OF_CAGE = "out_of_cage"
+    const val SOURCE_CAGE = "cage"
+    const val SOURCE_LEGACY = "legacy"
+
+    fun frameTopic(node: String, eventId: String) =
+        "animal_detector/$node/learning/v2/frame/$eventId"
+
+    fun metaTopic(node: String, eventId: String) =
+        "animal_detector/$node/learning/v2/meta/$eventId"
+
+    fun ackTopic(node: String, eventId: String) =
+        "animal_detector/$node/learning/v2/ack/$eventId"
+
+    /** Where a queued row came from, for the meta message. Rows the v2
+     *  app itself creates carry camera_id "phone_camera"; anything older
+     *  (migrated from the v0.1.x library) is "legacy". */
+    fun sourceFor(e: Example): String =
+        if (e.cameraId == CAMERA_ID) SOURCE_OUT_OF_CAGE else SOURCE_LEGACY
+
+    /**
+     * Meta JSON for one lesson. The box stays in the phone's native
+     * top-left + size frame fractions (the YoloBox shape); the add-on
+     * converts to corners when filing.
+     */
+    fun metaJson(pairingToken: String, e: Example, source: String = sourceFor(e)): String {
+        val box = e.box
+        require(box != null && box.isValid()) { "a lesson needs a valid box" }
+        require(source in listOf(SOURCE_OUT_OF_CAGE, SOURCE_CAGE, SOURCE_LEGACY)) { "bad source" }
         return buildString {
             append("{")
             append("\"event_id\":${jsonStr(e.id)},")
-            append("\"type\":\"learning_example\",")
-            append("\"version\":1,")
+            append("\"type\":\"phone_lesson\",")
+            append("\"version\":2,")
+            append("\"pairing_token\":${jsonStr(pairingToken)},")
             append("\"captured_at\":${jsonStr(e.capturedAt)},")
-            append("\"confirmed_label\":${jsonStr(e.confirmedLabel)},")
-            append("\"behaviour_tag\":${jsonStr(e.behaviourTag)},")
-            append("\"box\":$boxJson,")
-            append("\"camera_id\":${jsonStr(e.cameraId)},")
-            append("\"model_name\":${jsonStr(e.modelName)},")
-            append("\"model_version\":${jsonStr(e.modelVersion)},")
-            append("\"ai_prediction\":${jsonStr(e.aiPrediction)},")
-            append("\"ai_confidence\":${jsonFloat(e.aiConfidence)},")
-            append("\"verification\":${jsonStr(e.verification)},")
-            append("\"notes\":${jsonStr(e.notes)},")
-            append("\"image_included\":false")
+            append("\"box\":{\"x\":${jsonFloat(box.x)},\"y\":${jsonFloat(box.y)}," +
+                "\"w\":${jsonFloat(box.w)},\"h\":${jsonFloat(box.h)}},")
+            append("\"camera_id\":${jsonStr(CAMERA_ID)},")
+            append("\"source\":${jsonStr(source)}")
             append("}")
         }
     }
 
-    fun statusJson(totalExamples: Int, pendingUploads: Int, lastSyncAt: String?, appVersion: String): String =
-        "{\"type\":\"learning_status\",\"version\":1,\"app_device\":\"learning_app\"," +
-            "\"total_examples\":$totalExamples,\"pending_uploads\":$pendingUploads," +
-            "\"last_sync_at\":${jsonStr(lastSyncAt)},\"app_version\":${jsonStr(appVersion)}}"
+    /** Pairing-verification meta: token check only, box null, files nothing. */
+    fun testMetaJson(pairingToken: String, eventId: String, capturedAt: String): String =
+        "{\"event_id\":${jsonStr(eventId)},\"type\":\"phone_lesson\",\"version\":2," +
+            "\"pairing_token\":${jsonStr(pairingToken)}," +
+            "\"captured_at\":${jsonStr(capturedAt)},\"box\":null," +
+            "\"camera_id\":${jsonStr(CAMERA_ID)},\"source\":${jsonStr(SOURCE_OUT_OF_CAGE)}," +
+            "\"test\":true}"
 
-    fun inboxTopic(cameraEntity: String) = "animal_detector/${nodeSlug(cameraEntity)}/learning/inbox"
-    fun statusTopic(cameraEntity: String) = "animal_detector/${nodeSlug(cameraEntity)}/learning/status"
+    /** The add-on's filing ack, parsed tolerantly. */
+    data class Ack(
+        val status: String?,          // filed | duplicate | error (lesson acks)
+        val reason: String? = null,
+        val filed: Boolean? = null,   // test acks answer filed:false, test:"ok"
+        val testOk: Boolean = false
+    )
+
+    fun parseAck(json: String): Ack = Ack(
+        status = JsonRead.strField(json, "status"),
+        reason = JsonRead.strField(json, "reason"),
+        filed = JsonRead.boolField(json, "filed"),
+        testOk = JsonRead.strField(json, "test") == "ok"
+    )
 }
