@@ -522,5 +522,120 @@ class TestRequirementsWheels(unittest.TestCase):
             )
 
 
+# Owner identifiers that must never ship as an add-on default
+# (v1.12.55, owner's public-defaults rule: a fresh install shows
+# NONE of the owner's information — shipped defaults are
+# blank/generic; what a user enters is saved on their own HA
+# only). Lower-case; matched case-insensitively.
+OWNER_IDENTIFIERS = (
+    "spikecam", "spikesroom", "spike", "terrarium",
+    "kris", "reidstead", "felisha",
+)
+PRIVATE_IP_RE = re.compile(
+    r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
+    r"|192\.168\.\d{1,3}\.\d{1,3}"
+    r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b"
+)
+URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://([^/\s\"']+)", re.IGNORECASE)
+
+BOTH_CONFIG_YAMLS = (
+    os.path.join(REPO, "bearded_dragon_ai", "config.yaml"),
+    os.path.join(REPO, "bearded_dragon_ai_gpu", "config.yaml"),
+)
+BOTH_ADDON_DIRS = (
+    os.path.join(REPO, "bearded_dragon_ai"),
+    os.path.join(REPO, "bearded_dragon_ai_gpu"),
+)
+
+
+def _options_block_text(path):
+    """The raw options: block of a config.yaml (up to schema:).
+
+    Scanning the block text (not just parsed values) also catches
+    a default written in a form the minimal parser would miss.
+    """
+    text = _read(path)
+    match = re.search(r"(?ms)^options:\s*\n(.*?)(?=^schema:)", text)
+    if not match:
+        raise AssertionError(f"no options block found in {path}")
+    return match.group(1)
+
+
+class TestShippedDefaultsAreGeneric(unittest.TestCase):
+    """(e) v1.12.55: shipped defaults carry none of the owner's info.
+
+    Regression guard for the snapshot_url default that shipped the
+    owner's LAN address, go2rtc port and camera name in a public
+    repo. Both variants are checked from either variant's suite.
+    """
+
+    def test_config_yaml_files_exist(self):
+        for path in BOTH_CONFIG_YAMLS:
+            self.assertTrue(os.path.isfile(path), f"missing {path}")
+
+    def test_options_defaults_have_no_private_ip(self):
+        for path in BOTH_CONFIG_YAMLS:
+            block = _options_block_text(path)
+            hits = PRIVATE_IP_RE.findall(block)
+            self.assertEqual(
+                hits, [],
+                f"{path} options defaults contain private-range "
+                f"IP address(es) {hits} — a fresh install must not "
+                "ship the owner's LAN addresses",
+            )
+
+    def test_options_defaults_have_no_non_example_url(self):
+        for path in BOTH_CONFIG_YAMLS:
+            block = _options_block_text(path)
+            for host in URL_RE.findall(block):
+                hostname = host.rsplit("@", 1)[-1].split(":")[0]
+                self.assertTrue(
+                    hostname == "" or "example" in hostname.lower(),
+                    f"{path} options defaults contain URL host "
+                    f"{hostname!r} — shipped URL defaults must be "
+                    "blank or a clearly marked example",
+                )
+
+    def test_options_defaults_have_no_owner_identifiers(self):
+        for path in BOTH_CONFIG_YAMLS:
+            block = _options_block_text(path).lower()
+            for ident in OWNER_IDENTIFIERS:
+                self.assertNotIn(
+                    ident, block,
+                    f"{path} options defaults contain owner "
+                    f"identifier {ident!r} — shipped defaults must "
+                    "be blank/generic",
+                )
+
+    def test_snapshot_url_default_is_blank_everywhere(self):
+        # config.yaml options (checked above as text) AND the
+        # in-code defaults that back them, in BOTH variants.
+        for addon in BOTH_ADDON_DIRS:
+            cfg_text = _read(os.path.join(addon, "config.yaml"))
+            self.assertRegex(
+                cfg_text, r'(?m)^\s*snapshot_url:\s*""\s*$',
+                f"{addon}/config.yaml snapshot_url default is not blank",
+            )
+            config_py = _read(os.path.join(addon, "app", "config.py"))
+            match = re.search(
+                r'"snapshot_url":\s*"([^"]*)"', config_py)
+            self.assertIsNotNone(match, f"{addon}/app/config.py DEFAULTS")
+            self.assertEqual(
+                match.group(1), "",
+                f"{addon}/app/config.py DEFAULTS snapshot_url is "
+                f"{match.group(1)!r}, not blank",
+            )
+            hj = _read(os.path.join(addon, "app", "http_jpeg_source.py"))
+            match = re.search(
+                r'DEFAULT_SNAPSHOT_URL\s*=\s*\(?\s*"([^"]*)"', hj)
+            self.assertIsNotNone(match, f"{addon}/app/http_jpeg_source.py")
+            self.assertEqual(
+                match.group(1), "",
+                f"{addon}/app/http_jpeg_source.py "
+                f"DEFAULT_SNAPSHOT_URL is {match.group(1)!r}, not blank",
+            )
+
+
+
 if __name__ == "__main__":
     unittest.main()

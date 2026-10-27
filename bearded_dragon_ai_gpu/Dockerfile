@@ -97,6 +97,9 @@ COPY app /app
 RUN chmod a+x /run.sh
 
 WORKDIR /app
-# Headless worker: no EXPOSE, no published ports, no server of any kind —
-# the add-on only makes outbound connections.
+# No EXPOSE and no published host ports. The one server in the
+# image is the sidebar panel's HTTP server (app/webui.py),
+# reachable only through Home Assistant's authenticated
+# Ingress proxy; every other connection the add-on makes is
+# outbound.
 CMD [ "/run.sh" ]

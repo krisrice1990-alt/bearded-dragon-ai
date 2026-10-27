@@ -196,7 +196,7 @@ class TestConfigAudioJpeg(unittest.TestCase):
     def test_audio_allowed_in_http_jpeg_mode(self):
         cfg = validate_config(dict(
             DEFAULTS, source_mode="http_jpeg", audio_enabled=True,
-            live_stream_url=RTSP_URL))
+            snapshot_url=GO2RTC_URL, live_stream_url=RTSP_URL))
         self.assertTrue(cfg["audio_enabled"])
 
     def test_audio_still_rejected_in_ha_mode(self):
@@ -215,7 +215,7 @@ class TestConfigAudioJpeg(unittest.TestCase):
         with self.assertRaises(ConfigError):
             validate_config(dict(
                 DEFAULTS, source_mode="http_jpeg", audio_enabled=True,
-                live_stream_url=""))
+                snapshot_url=GO2RTC_URL, live_stream_url=""))
 
 
 class TestRtspAudioSource(unittest.TestCase):

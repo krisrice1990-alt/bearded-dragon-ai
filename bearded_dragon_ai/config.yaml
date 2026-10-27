@@ -5,8 +5,11 @@ description: >-
   animal in the camera feed and publishes presence to Home Assistant
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
-  any switching. Local only, no cloud, no subscriptions.
-version: "1.12.54"
+  any switching. Detection and monitoring run locally. The optional
+  Learn feature (off by default) sends your answered lesson photos to
+  Kaggle for training only when you enable it, and models are
+  downloaded from GitHub releases. No subscriptions.
+version: "1.12.55"
 slug: bearded_dragon_ai
 init: false
 arch:
@@ -64,7 +67,7 @@ options:
   snapshot_on_event: true
   panel_enabled: true
   source_mode: direct_rtsp
-  snapshot_url: "http://10.0.0.3:1984/api/frame.jpeg?src=spikecam"
+  snapshot_url: ""
   http_jpeg_scan_interval: 2
   http_jpeg_timeout_seconds: 5
   http_jpeg_frozen_seconds: 60

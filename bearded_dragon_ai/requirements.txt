@@ -11,8 +11,10 @@
 #                  (the detector backend in app/detector.py). Wheels are
 #                  manylinux (glibc) for amd64/aarch64 ONLY: there is no
 #                  musllinux wheel (the Dockerfile therefore uses a Debian
-#                  base, not Alpine) and no armv7 wheel (armv7 is not a
-#                  supported arch in config.yaml / build.yaml).
+#                  base, not Alpine) and no armv7 wheel (armv7 IS a
+#                  declared arch in config.yaml / build.yaml, but it
+#                  runs the NCNN engine from requirements-armv7.txt
+#                  instead — see that file).
 #
 # torch / ultralytics are deliberately NOT here: training happens on Kaggle's
 # free GPU (see training/), the add-on only runs the exported ONNX.
@@ -21,13 +23,12 @@
 #                  future Learn cycles in app/learn.py). Pinned at
 #                  2.2.5: pure-Python wheel (Python >= 3.11), so it
 #                  installs on amd64/aarch64 and on x86_64 without
-#                  AVX2 alike. It is NOT in requirements-armv7.txt:
-#                  one transitive dependency (PyYAML) ships no
-#                  armv7l wheel and no pure-Python wheel, so pip on
-#                  armv7 would need a compiler the image does not
-#                  carry — armv7 keeps reporting "Kaggle CLI not
-#                  found in this image" until a different validation
-#                  path exists for that architecture.
+#                  AVX2 alike. It IS also in requirements-armv7.txt
+#                  (v1.12.9 correction): PyYAML, its one transitive
+#                  dependency without an armv7l wheel, installs
+#                  pure-Python from its sdist when libyaml headers
+#                  are absent, so no compiler is needed there —
+#                  see requirements-armv7.txt for the full note.
 paho-mqtt==2.1.0
 Pillow==11.1.0
 numpy==2.2.4

@@ -14,8 +14,15 @@ module exists, in the narrowest shape that delivers it:
   v1.5.4). The page shows what the detector sees and has seen:
   the latest frame, presence per class, the event list, saved
   snapshots, and health counters. The writes it accepts are
-  exactly THREE, all fenced by the per-boot form token the page
-  itself was served with (anything else, any verb, gets 403/405).
+  the POST routes implemented in the handler below (the
+  original three — /settings, /answer and /model/download —
+  plus the token-guarded additions listed further down and
+  added since: diagnostics, feeding, Learn, cage-object,
+  camera-shift, object-move and check-now routes), all
+  fenced by the per-boot form token the page itself was
+  served with (anything else, any verb, gets 403/405). No
+  route count is stated here on purpose: the handler's
+  do_POST dispatch is the authoritative list.
   Since v1.5.5 the status JSON also carries the current token —
   the same Ingress-authenticated channel as the page — because
   the token dies at every restart (and every settings save

@@ -161,9 +161,12 @@ def load_with(options):
 
 
 class TestHttpJpegSourceUnit(unittest.TestCase):
-    def test_default_url_is_exact_go2rtc(self):
-        self.assertEqual(DEFAULT_SNAPSHOT_URL, GO2RTC_URL)
-        self.assertEqual(DEFAULTS["snapshot_url"], GO2RTC_URL)
+    def test_default_snapshot_url_is_blank(self):
+        # v1.12.55 (owner's public-defaults rule): no camera
+        # address ships with the add-on. GO2RTC_URL above stays
+        # only as a fake fetcher fixture in this file.
+        self.assertEqual(DEFAULT_SNAPSHOT_URL, "")
+        self.assertEqual(DEFAULTS["snapshot_url"], "")
 
     def test_is_http_jpeg_url(self):
         self.assertTrue(is_http_jpeg_url(GO2RTC_URL))
@@ -336,11 +339,20 @@ class TestHttpJpegConfig(unittest.TestCase):
         self.assertEqual(by_key["source_mode"]["choices"],
                          list(SOURCE_MODES))
 
-    def test_config_accepts_http_jpeg_with_default_url(self):
-        cfg = load_with({"source_mode": "http_jpeg"})
+    def test_config_accepts_http_jpeg_with_explicit_url(self):
+        cfg = load_with({"source_mode": "http_jpeg",
+                         "snapshot_url": GO2RTC_URL})
         self.assertEqual(cfg["source_mode"], "http_jpeg")
         self.assertEqual(cfg["snapshot_url"], GO2RTC_URL)
         self.assertEqual(cfg["http_jpeg_scan_interval"], 2)
+
+    def test_config_http_jpeg_with_no_url_at_all_is_refused(self):
+        # v1.12.55: the shipped default is blank, so selecting
+        # http_jpeg without pasting a URL must refuse plainly
+        # (ConfigError) — never fall back to another source or
+        # to some built-in camera address, and never crash.
+        with self.assertRaises(ConfigError):
+            load_with({"source_mode": "http_jpeg"})
 
     def test_config_rejects_bad_or_missing_url(self):
         with self.assertRaises(ConfigError):

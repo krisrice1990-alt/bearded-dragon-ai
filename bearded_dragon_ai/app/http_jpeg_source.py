@@ -32,13 +32,13 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-#: Spike on Felisha (go2rtc): the default snapshot_url. It is a
-#: DEFAULT, not a hardcoded-only source — the owner may edit it
-#: in Settings. The URL carries no credentials, so it is shown
-#: exactly everywhere (Settings, diagnostics, full report).
-DEFAULT_SNAPSHOT_URL = (
-    "http://10.0.0.3:1984/api/frame.jpeg?src=spikecam"
-)
+#: The default snapshot_url: blank (v1.12.55). No camera
+#: address ships with the add-on — the user pastes their own
+#: JPEG URL (e.g. a go2rtc frame endpoint) in Settings. This
+#: constant is kept only so existing imports keep working;
+#: nothing falls back to it as a source (a blank URL is an
+#: error in HttpJpegSource.fetch / validate_config).
+DEFAULT_SNAPSHOT_URL = ""
 
 #: Bounded body: a JPEG frame from go2rtc is far below this;
 #: anything larger is not a single frame and is rejected rather

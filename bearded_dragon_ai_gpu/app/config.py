@@ -65,9 +65,12 @@ DEFAULTS = {
     "source_mode": "direct_rtsp",
     # HTTP-JPEG source (feature): poll snapshot_url every
     # http_jpeg_scan_interval seconds (default 2s) instead of
-    # holding an RTSP/ffmpeg reader. Default URL is Spike's
-    # go2rtc frame endpoint on Felisha; editable, not hardcoded.
-    "snapshot_url": "http://10.0.0.3:1984/api/frame.jpeg?src=spikecam",
+    # holding an RTSP/ffmpeg reader. Blank by default
+    # (v1.12.55): no camera address ships with the add-on —
+    # the user pastes their own JPEG URL in Settings, and
+    # http_jpeg mode with a blank URL is refused plainly
+    # (see validate_config), never silently filled in.
+    "snapshot_url": "",
     "http_jpeg_scan_interval": 2,
     "http_jpeg_timeout_seconds": 5,
     # Frozen HTTP-JPEG feed: identical image for this long is
@@ -581,7 +584,7 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigError(
             "snapshot_url is required when source_mode is "
             "'http_jpeg' — paste the JPEG URL, e.g. "
-            "http://10.0.0.3:1984/api/frame.jpeg?src=spikecam")
+            "http://camera-host.example/api/frame.jpeg?src=camera")
     if not 2 <= int(cfg.get("http_jpeg_scan_interval", 2)) <= 3600:
         raise ConfigError(
             "http_jpeg_scan_interval must be between 2 and 3600 seconds")
