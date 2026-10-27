@@ -67,10 +67,30 @@ object LessonSender {
     }
 
     /** Send every queued lesson once. Broker/add-on down ⇒ the queue is
-     *  left untouched (rows keep their state) and the error is reported. */
-    fun sendAll(pairing: Pairing, db: LearningDb, settings: SettingsStore): RunResult {
+     *  left untouched (rows keep their state) and the error is reported.
+     *  [hashFile] carries the same-picture guard's state along the run:
+     *  a settled lesson's hash becomes FILED (blocked forever); a
+     *  permanent failure releases its hash (a deliberate retry of the
+     *  same picture stays possible). Unconfirmed changes nothing. */
+    fun sendAll(
+        pairing: Pairing,
+        db: LearningDb,
+        settings: SettingsStore,
+        hashFile: File? = null
+    ): RunResult {
         val pending = db.pendingSync()
         if (pending.isEmpty()) return RunResult()
+        val hashes = hashFile?.let { PhotoDedupe.load(it) }
+        fun persistHashes() {
+            if (hashes != null && hashFile != null) {
+                try {
+                    hashes.save(hashFile)
+                } catch (e: Exception) {
+                    // Hash state is a guard, not the lesson itself;
+                    // a failed save must never fail a send run.
+                }
+            }
+        }
         var settled = 0
         var unconfirmed = 0
         var failed = 0
@@ -83,6 +103,8 @@ object LessonSender {
                         db.update(rec.copy(
                             syncState = Example.SYNC_FAILED,
                             lastError = "the photo file is gone from this phone"))
+                        hashes?.releaseForEvent(rec.id)
+                        persistHashes()
                         failed++
                         continue
                     }
@@ -90,6 +112,8 @@ object LessonSender {
                         db.update(rec.copy(
                             syncState = Example.SYNC_FAILED,
                             lastError = "the photo is too big to send, even squeezed"))
+                        hashes?.releaseForEvent(rec.id)
+                        persistHashes()
                         failed++
                         continue
                     }
@@ -112,10 +136,16 @@ object LessonSender {
                         when (outcome) {
                             is QueueLogic.Outcome.Settled -> {
                                 settled++
+                                hashes?.markFiledForEvent(rec.id)
+                                persistHashes()
                                 file.delete() // the lesson lives in HA now
                                 settings.lastSyncAt = IsoTime.nowIso()
                             }
-                            is QueueLogic.Outcome.Failed -> failed++
+                            is QueueLogic.Outcome.Failed -> {
+                                failed++
+                                hashes?.releaseForEvent(rec.id)
+                                persistHashes()
+                            }
                             is QueueLogic.Outcome.Unconfirmed -> unconfirmed++
                         }
                     } catch (e: Exception) {
@@ -168,7 +198,9 @@ object SendRunner {
             try {
                 val db = LearningDb(activity)
                 try {
-                    LessonSender.sendAll(pairing, db, settings)
+                    LessonSender.sendAll(
+                        pairing, db, settings,
+                        File(activity.filesDir, PhotoDedupe.FILE_NAME))
                 } finally {
                     db.close()
                 }
