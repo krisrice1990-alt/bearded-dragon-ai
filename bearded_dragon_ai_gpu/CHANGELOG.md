@@ -1,3 +1,16 @@
+## 1.12.50 — Audio round 2: near-silent floor, unrounded RMS, verifiable audio
+
+Owner directive: audio broken, doesn't hear anything, original task 2026-10-26 20:45 NDT. Live evidence on 1.12.48 (bundle 21:48 NDT): status "listening" + RMS 0.00 after a full minute, no handling, even though the 1.12.48 silent rule should have flipped it after 30 s.
+
+Root cause found in code (re-verified on the 1.12.49 tree): the silent rule only counted a window when RMS was exactly 0.0, but the panel showed RMS to 2 decimals — a real 0.001-0.004 displayed as 0.00 yet reset the silent counter forever, so near-silent chunks never reached 60 windows, never flipped to silent, and never reached the 0.08 spike threshold either. The bar was also flat for those values (round(0.004*100) = 0%).
+
+1. Near-silent floor: a window counts as silent when RMS < 0.005, not only exactly 0.0. 0.005 covers the whole displayed-0.00 range and is 16x below the 0.08 spike threshold, so it can never create a handling spike by itself. 30 s (60 windows) of near-silence while chunks keep arriving -> "silent", distinct from no_track (no_audio) and ffmpeg error (error), never claiming the mic is muted. A non-silent window (>= 0.005) resets the counter and returns silent -> listening; the bar then shows at least 1% (round(0.005*100)).
+2. Unrounded RMS: panel Last noise level and full report now show RMS to 4 decimals, so the owner can see tiny (0.0030) vs truly zero (0.0000). Silent wording updated to "RMS below 0.005".
+3. Spike threshold NOT lowered: kept at 0.08, test-pinned. No live evidence shows a real cage noise peaking below 0.08, and lowering it to 0.01 would false-trigger on noise floor. If live peaks stay below 0.01 after this, that is a mic-gain/track problem, not a threshold problem — the new diagnostics fields are how that is proved next.
+4. Diagnostics verifiability: full report and diagnostics report now show audio windows measured, audio ffmpeg alive (yes/no), and last RMS to 4 decimals, plumbed from the audio sources through PanelState (both HTTP-JPEG audio-only listener and shared direct-RTSP source share the same LoudnessMeter, so the floor applies to both).
+
+Unchanged: detection thresholds, Learn/Kaggle, Teach, Zones, hub, MQTT, model files, no recording (samples still measured and discarded). Not verified here: real Supervisor install, real Felisha cage noise, real post-install diagnostics bundle.
+
 ## 1.12.49 — Teach both-ways: AI asks you AND you tell it
 
 Owner directive 2026-10-26 21:00-21:01 NDT, Teach section ONLY (not Live, not Zones).

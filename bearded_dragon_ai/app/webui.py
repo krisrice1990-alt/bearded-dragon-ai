@@ -1992,7 +1992,7 @@ function renderAudio(s){
     }
   } else if (st === "silent"){
     audioNoiseHistory = [];
-    html = "Audio is silent — the app is receiving silence (RMS 0.00), not live mic sound. Check the camera mic is on and the RTSP audio track is the mic track, not a silent track. This is not a missing track and not an ffmpeg error.";
+    html = "Audio is silent — the app is receiving near-silence (RMS below 0.005), not live mic sound. Check the camera mic is on and the RTSP audio track is the mic track, not a silent track. This is not a missing track and not an ffmpeg error.";
   } else if (st === "no_audio"){
     audioNoiseHistory = [];
     html = "The stream has no audio track, so no live noise can be heard.";
@@ -2005,7 +2005,7 @@ function renderAudio(s){
   }
   if (a.last_rms !== null && a.last_rms !== undefined)
     html += ' <div class="meta">Last noise level: RMS ' +
-      Number(a.last_rms).toFixed(2) + '</div>';
+      Number(a.last_rms).toFixed(4) + '</div>';
   if (a.last_spike_at)
     html += ' <div class="meta">Last loud noise: ' +
       fmtTime(a.last_spike_at) + '</div>';
@@ -6241,6 +6241,8 @@ class PanelState:
         # the last audio error. Plain data only — never audio.
         self._audio_enabled = False
         self._audio_status = "off"
+        self._audio_windows = 0
+        self._audio_ffmpeg_alive = False
         self._audio_last_rms: float | None = None
         self._audio_last_spike_at: str | None = None
         self._audio_last_handling: dict | None = None
@@ -8090,6 +8092,9 @@ class PanelState:
         out.append("Audio & handling: listening "
                    + ("on" if audio.get("enabled") else "off")
                    + ", status " + str(audio.get("status") or "off")
+                   + (", last RMS " + format(float(audio.get("last_rms")), ".4f") if audio.get("last_rms") is not None else ", no RMS yet")
+                   + ", windows " + str(audio.get("windows") if audio.get("windows") is not None else "unknown")
+                   + ", ffmpeg alive " + ("yes" if audio.get("ffmpeg_alive") else "no")
                    + " — no audio is recorded or stored.")
         out.append("")
         out.append("Frame source history:")
@@ -8503,6 +8508,8 @@ class PanelState:
                audio_last_spike_at=_AUDIO_UNSET,
                audio_last_handling=_AUDIO_UNSET,
                audio_error=_AUDIO_UNSET,
+               audio_windows=_AUDIO_UNSET,
+               audio_ffmpeg_alive=_AUDIO_UNSET,
                hwaccel=_CAMERA_UNSET,
                vaapi_fallback=_CAMERA_UNSET,
                process_cpu_percent=_CAMERA_UNSET,
@@ -8630,6 +8637,10 @@ class PanelState:
                 self._audio_last_handling = audio_last_handling
             if audio_error is not PanelState._AUDIO_UNSET:
                 self._audio_error = audio_error or None
+            if audio_windows is not PanelState._AUDIO_UNSET:
+                self._audio_windows = int(audio_windows or 0)
+            if audio_ffmpeg_alive is not PanelState._AUDIO_UNSET:
+                self._audio_ffmpeg_alive = bool(audio_ffmpeg_alive)
             if hwaccel is not PanelState._CAMERA_UNSET:
                 self._hwaccel = str(hwaccel or "cpu")
             if vaapi_fallback is not PanelState._CAMERA_UNSET:
@@ -8998,6 +9009,8 @@ class PanelState:
             "last_spike_at": self._audio_last_spike_at,
             "last_handling": self._audio_last_handling,
             "error": self._audio_error,
+            "windows": self._audio_windows,
+            "ffmpeg_alive": self._audio_ffmpeg_alive,
         }
         base["source_history"] = list(self._source_history)
         base["diagnostics"] = self._diagnostics_last
@@ -9436,7 +9449,9 @@ class PanelState:
              "detector only measures how loud the room is, "
              "then discards the samples.")
         if audio.get("last_rms") is not None:
-            line(f"Last noise level: RMS {audio.get('last_rms'):.2f}")
+            line(f"Last noise level: RMS {audio.get('last_rms'):.4f}")
+            line("Audio windows measured: " + str(audio.get("windows") if audio.get("windows") is not None else "unknown"))
+            line("Audio ffmpeg alive: " + ("yes" if audio.get("ffmpeg_alive") else "no"))
         if audio.get("last_spike_at"):
             line("Last loud noise: " + str(audio["last_spike_at"]))
         handling = audio.get("last_handling") or {}

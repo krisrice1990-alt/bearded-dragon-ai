@@ -117,6 +117,20 @@ class RtspAudioSource:
     def last_spike_at(self):
         return self._meter.last_spike_at
 
+    @property
+    def audio_windows(self):
+        return int(getattr(self._meter, "windows_total", 0))
+
+    @property
+    def ffmpeg_alive(self):
+        proc = self._proc
+        if proc is None:
+            return False
+        try:
+            return proc.poll() is None
+        except Exception:
+            return False
+
     def poll_audio(self) -> list[dict]:
         """Loudness spikes since the last poll (drained)."""
         if not self.audio_enabled:
@@ -269,7 +283,7 @@ class RtspAudioSource:
                     if (self.audio_status == "listening"
                             and self._meter.silent_windows >= 60):
                         self.audio_status = "silent"
-                        log.warning("rtsp audio silent: 30s of zero RMS while chunks keep arriving (proc alive, reconnects=%s, no_track=%s, last_error=%s)", self.reconnects, self._no_track, self.last_error)
+                        log.warning("rtsp audio silent: 30s of near-silent RMS (< 0.005) while chunks keep arriving (proc alive, reconnects=%s, no_track=%s, last_error=%s)", self.reconnects, self._no_track, self.last_error)
                     self._stop.wait(0.5)
             finally:
                 self._kill_proc(proc)

@@ -522,6 +522,20 @@ class RtspSource:
         return self._meter.last_spike_at
 
     @property
+    def audio_windows(self):
+        return int(getattr(self._meter, "windows_total", 0))
+
+    @property
+    def ffmpeg_alive(self):
+        proc = self._proc
+        if proc is None:
+            return False
+        try:
+            return proc.poll() is None
+        except Exception:
+            return False
+
+    @property
     def hwaccel(self) -> str:
         """Which decode is in use: "vaapi" (GPU) or "cpu"."""
         return "vaapi" if self._use_vaapi else "cpu"

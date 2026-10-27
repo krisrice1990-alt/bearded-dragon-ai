@@ -551,6 +551,8 @@ class Worker:
         audio_last_rms = None
         audio_last_spike_at = None
         audio_error = None
+        audio_windows = 0
+        audio_ffmpeg_alive = False
         source = self._audio_source_obj()
         if source is not None:
             audio_status = (
@@ -562,6 +564,8 @@ class Worker:
             audio_last_rms = getattr(source, "last_rms", None)
             audio_last_spike_at = getattr(source, "last_spike_at", None)
             audio_error = getattr(source, "last_error", None)
+            audio_windows = int(getattr(source, "audio_windows", 0) or 0)
+            audio_ffmpeg_alive = bool(getattr(source, "ffmpeg_alive", False))
         return {
             "camera_status": self.camera_status(),
             "last_frame_at": self._last_frame_at,
@@ -603,6 +607,8 @@ class Worker:
             "audio_last_spike_at": audio_last_spike_at,
             "audio_last_handling": self._last_handling,
             "audio_error": audio_error,
+            "audio_windows": audio_windows,
+            "audio_ffmpeg_alive": audio_ffmpeg_alive,
             # Video decode (v1.11.0, old hardware): which
             # decode the RTSP source is using, and whether
             # the VA-API attempt failed and fell back to CPU.
@@ -868,6 +874,19 @@ class Worker:
             "audio_error": (
                 getattr(self._audio_source_obj(), "last_error", None)
                 if self._audio_source_obj() is not None else None),
+            # Audio verifiability (v1.12.50): last RMS unrounded,
+            # windows measured, and whether the ffmpeg process is
+            # alive — so a live bundle can prove deaf vs
+            # silent-track vs no-track, not just "listening".
+            "audio_last_rms": (
+                getattr(self._audio_source_obj(), "last_rms", None)
+                if self._audio_source_obj() is not None else None),
+            "audio_windows": (
+                int(getattr(self._audio_source_obj(), "audio_windows", 0) or 0)
+                if self._audio_source_obj() is not None else 0),
+            "audio_ffmpeg_alive": (
+                bool(getattr(self._audio_source_obj(), "ffmpeg_alive", False))
+                if self._audio_source_obj() is not None else False),
             # Video decode (v1.11.0, old hardware): VA-API
             # (GPU) or CPU, and whether VA-API failed and
             # fell back to CPU.

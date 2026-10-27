@@ -39,6 +39,14 @@ from collections import deque
 from datetime import datetime, timezone
 
 SAMPLE_RATE = 16000
+# Near-silent floor (v1.12.50): a window counts as silent when
+# RMS < 0.005, not only when RMS is exactly 0.0. The panel used
+# to show RMS to 2 decimals, so a real 0.001-0.004 displayed as
+# 0.00 yet reset the exact-zero silent counter forever, so a
+# near-silent track never reached 60 silent windows and never
+# flipped listening -> silent. 0.005 is 16x below the 0.08 spike
+# threshold, so it can never create a handling spike by itself.
+SILENT_RMS_FLOOR = 0.005
 WINDOW_SECONDS = 0.5
 WINDOW_SAMPLES = int(SAMPLE_RATE * WINDOW_SECONDS)
 WINDOW_BYTES = WINDOW_SAMPLES * 4  # float32 mono
@@ -108,6 +116,7 @@ class LoudnessMeter:
         self.threshold = float(threshold)
         self.last_rms: float | None = None
         self.silent_windows: int = 0
+        self.windows_total: int = 0
         self.last_spike_at: str | None = None
         self._pending_audio = bytearray()
         self._spikes: deque = deque(maxlen=200)
@@ -127,7 +136,8 @@ class LoudnessMeter:
             del self._pending_audio[:WINDOW_BYTES]
             rms = rms_level(window)
             self.last_rms = rms
-            self.silent_windows = (self.silent_windows + 1 if rms == 0.0 else 0)
+            self.windows_total += 1
+            self.silent_windows = (self.silent_windows + 1 if rms < SILENT_RMS_FLOOR else 0)
             if rms >= self.threshold:
                 spike = {"at": datetime.now(timezone.utc), "rms": rms}
                 self._spikes.append(spike)
