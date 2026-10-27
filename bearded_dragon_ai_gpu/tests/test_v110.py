@@ -171,16 +171,12 @@ class TestFeedingPossible(unittest.TestCase):
         finally:
             tracker.close()
 
-    def test_manual_log_and_confirm_correct(self):
+    def test_confirm_correct_records_the_verdict(self):
         tracker = make_tracker()
         try:
-            entry_id = tracker.log_feeding(
-                base_time(8, 0), source="manual", note="5 crickets")
-            self.assertIsNotNone(entry_id)
-            log = tracker.list_feeding_log()
-            self.assertEqual(len(log), 1)
-            self.assertEqual(log[0]["note"], "5 crickets")
-            # Confirm / correct a possible-feeding event.
+            # Confirm / correct a possible-feeding event (the
+            # manual feeding log was removed in v1.12.65 — the
+            # verdict on the event is the whole record now).
             tracker.observe(base_time(12, 0), CLS, FEED, confidence=0.9)
             tracker.observe(base_time(12, 1, 5), CLS, FEED, confidence=0.9)
             event = [e for e in tracker.timeline(CLS)
@@ -532,9 +528,10 @@ class TestSafetyV110(unittest.TestCase):
         try:
             state = PanelState("camera.terrarium", "model", "/tmp",
                                tracker=tracker)
-            ok, _msg = state.log_feeding("5 crickets at noon")
-            self.assertTrue(ok)
-            self.assertEqual(len(state.behaviour_history()["feeding_log"]), 1)
+            # v1.12.65: the manual feeding log is gone from the
+            # panel's behaviour payload; the AI's feeding section
+            # (possible events) stays.
+            self.assertNotIn("feeding_log", state.behaviour_history())
             report = state.diagnostics_report()
             self.assertIn("diagnostics report", report.lower())
             self.assertIn("not a veterinary diagnosis", report)

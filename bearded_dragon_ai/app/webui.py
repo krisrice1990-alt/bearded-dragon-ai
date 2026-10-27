@@ -1097,7 +1097,7 @@ _PAGE_HTML = r"""
   <h2>Feeding</h2>
   <div class="panelbox">
     <div id="feeding"><span class="sub">…</span></div>
-    <div class="reportrow"><input id="feednote" type="text" placeholder="Fed __PET_NAME__ — e.g. 5 crickets" style="flex:1"><button id="logfeed" type="button" class="savebtn">Log feeding</button><span class="sub" id="feedmsg"></span></div>
+    <p class="sub" id="feedmsg"></p>
   </div>
   </section>
 
@@ -2454,18 +2454,40 @@ function renderBehaviour(s){
     el.innerHTML = '<span class="sub">No behaviour history yet — activity tracking records it once __PET_NAME__ is seen.</span>';
     return;
   }
+  // v1.12.65 honest display: a zone column appears only when
+  // that zone is actually drawn — an undefined zone is named
+  // once in words instead of printing a fake 0.0 forever — and
+  // the counters that hold most real days (elsewhere / unknown /
+  // rest) are shown instead of hidden.
+  const zd = b.zones_defined || {basking: true, hide: true, feed: true};
+  const zoneDefs = [["basking", "Basking"], ["hide", "Hide"], ["feed", "Feed"]];
+  const shownZones = zoneDefs.filter(z => zd[z[0]]);
+  const missingZones = zoneDefs.filter(z => !zd[z[0]]);
+  const zoneHead = shownZones.map(z => z[0]).join(" / ");
+  const zoneVals = (row) => shownZones.map(z =>
+    z[0] + " " + (row[z[0] + "_s"] / 60).toFixed(1)).join(", ");
   let html = "";
+  if (missingZones.length){
+    html += missingZones.map(z => '<div class="sub">No ' + z[1] +
+      ' zone drawn — ' + z[0] + ' time is not tracked.</div>').join("");
+  }
   if (hourly.length){
-    html += '<div class="sub">Today by hour (minutes basking / hide / feed):</div>' +
-      hourly.map(h => '<div>' + String(h.hour).padStart(2, "0") + ':00 — basking ' +
-        (h.basking_s / 60).toFixed(1) + ', hide ' + (h.hide_s / 60).toFixed(1) +
-        ', feed ' + (h.feed_s / 60).toFixed(1) + '</div>').join("");
+    html += '<div class="sub">Today by hour (minutes' +
+      (zoneHead ? " " + zoneHead : "") + ' / elsewhere / unknown):</div>' +
+      hourly.map(h => '<div>' + String(h.hour).padStart(2, "0") + ':00 — ' +
+        (shownZones.length ? zoneVals(h) + ', ' : '') +
+        'elsewhere ' + (h.elsewhere_s / 60).toFixed(1) +
+        ', unknown ' + (h.unknown_s / 60).toFixed(1) + '</div>').join("");
   }
   if (trend.length){
-    html += '<div class="sub">Last ' + trend.length + ' days (minutes basking / hide / feed / active):</div>' +
-      trend.map(d => '<div>' + esc(d.date) + ' — basking ' + (d.basking_s / 60).toFixed(1) +
-        ', hide ' + (d.hide_s / 60).toFixed(1) + ', feed ' + (d.feed_s / 60).toFixed(1) +
-        ', active ' + (d.active_s / 60).toFixed(1) + '</div>').join("");
+    html += '<div class="sub">Last ' + trend.length + ' days (minutes' +
+      (zoneHead ? " " + zoneHead : "") + ' / elsewhere / unknown / active / rest):</div>' +
+      trend.map(d => '<div>' + esc(d.date) + ' — ' +
+        (shownZones.length ? zoneVals(d) + ', ' : '') +
+        'elsewhere ' + (d.elsewhere_s / 60).toFixed(1) +
+        ', unknown ' + (d.unknown_s / 60).toFixed(1) +
+        ', active ' + (d.active_s / 60).toFixed(1) +
+        ', rest ' + (d.rest_s / 60).toFixed(1) + '</div>').join("");
   }
   if (timeline.length){
     html += '<div class="sub">Timeline (newest first):</div>' +
@@ -2492,7 +2514,6 @@ function renderFeeding(s){
   const el = $("feeding");
   if (!el) return;
   const f = s.feeding || {};
-  const log = f.log || [];
   const events = f.events || [];
   let html = "";
   if (events.length){
@@ -2504,12 +2525,6 @@ function renderFeeding(s){
         ' <button type="button" class="askbtn no" data-feed-no="' + e.id + '">No, not feeding</button></div>').join("");
   } else {
     html += '<div class="sub">No possible feeding events yet.</div>';
-  }
-  if (log.length){
-    html += '<div class="sub">Feeding log:</div>' +
-      log.map(l => '<div>' + esc(l.ts || "") + ' — ' + esc(l.source || "") + ' — ' + esc(l.note || "") + '</div>').join("");
-  } else {
-    html += '<div class="sub">No manual feeding entries yet.</div>';
   }
   el.innerHTML = html;
   el.querySelectorAll("[data-feed-yes]").forEach(b => b.addEventListener("click", () => confirmFeeding(b.getAttribute("data-feed-yes"), "yes")));
@@ -2574,16 +2589,7 @@ async function confirmFeeding(id, verdict){
   } catch (e) { if (msg) msg.textContent = "Could not save."; }
   tick();
 }
-async function logFeeding(){
-  const msg = $("feedmsg");
-  const note = ($("feednote") || {}).value || "";
-  try {
-    const out = await postForm("feeding/log", {note});
-    if (msg) msg.textContent = out.ok ? "Logged." : (out.message || "Could not log.");
-    if (out.ok && $("feednote")) $("feednote").value = "";
-  } catch (e) { if (msg) msg.textContent = "Could not log."; }
-  tick();
-}
+
 // Per-report copy buttons removed in the single-section hub
 // (v1.12.34): all reports are copied via Copy everything, which
 // uses the same diagnostics_bundle assembler as Download
@@ -6230,8 +6236,6 @@ if (checkNowBtn) checkNowBtn.addEventListener("click", async () => {
   }
   tick();
 });
-const feedBtn = $("logfeed");
-if (feedBtn) feedBtn.addEventListener("click", logFeeding);
 // Sign in to Kaggle (Learn on its own): the login section lives
 // in the Teach tab. Status is loaded on page load and after
 // every learn action — not on the 3-second tick, so a test or
@@ -8730,19 +8734,6 @@ class PanelState:
             return self._pet_name
         return "Your pet" if cap else "your pet"
 
-    def log_feeding(self, note: str) -> tuple[bool, str]:
-        """v1.10.0: one manual feeding-log entry via the tracker."""
-        if self._tracker is None:
-            return False, "Feeding log is not available — activity tracking is off."
-        note = str(note or "").strip()
-        if not note:
-            return False, "Write what " + self.pet_display() + " was fed first."
-        entry_id = self._tracker.log_feeding(
-            datetime.now().astimezone(), source="manual", note=note)
-        if entry_id is None:
-            return False, "Could not save the feeding entry."
-        return True, "Feeding logged."
-
     def confirm_feeding(self, event_id, verdict: str) -> tuple[bool, str]:
         """v1.10.0: confirm/correct a possible-feeding event."""
         if self._tracker is None:
@@ -8760,8 +8751,9 @@ class PanelState:
         """v1.10.0: hourly + trend + timeline for the panel/report."""
         if self._tracker is None:
             return {"hourly": [], "trend": [], "timeline": [],
-                    "feeding_log": [], "feeding_events": [],
-                    "handling_events": []}
+                    "feeding_events": [], "handling_events": [],
+                    "zones_defined": {"basking": False, "hide": False,
+                                      "feed": False}}
         try:
             cls = "bearded_dragon"
             timeline = self._tracker.timeline(cls, limit=20)
@@ -8769,7 +8761,15 @@ class PanelState:
                 "hourly": self._tracker.hourly_summary(cls),
                 "trend": self._tracker.daily_trend(cls, days=7),
                 "timeline": timeline,
-                "feeding_log": self._tracker.list_feeding_log(limit=20),
+                # v1.12.65: which classic zones actually exist on
+                # this install, so the displays can show a column
+                # only for a defined zone and name an undefined
+                # one in words instead of printing a fake 0.0.
+                "zones_defined": {
+                    "basking": self._tracker.basking_zone is not None,
+                    "hide": self._tracker.hide_zone is not None,
+                    "feed": self._tracker.feed_zone is not None,
+                },
                 "feeding_events": [
                     e for e in self._tracker.timeline(cls, limit=50)
                     if e.get("type") == "feeding_possible"][:10],
@@ -8782,8 +8782,9 @@ class PanelState:
             }
         except Exception:
             return {"hourly": [], "trend": [], "timeline": [],
-                    "feeding_log": [], "feeding_events": [],
-                    "handling_events": []}
+                    "feeding_events": [], "handling_events": [],
+                    "zones_defined": {"basking": False, "hide": False,
+                                      "feed": False}}
 
     def diagnostics_report(self) -> str:
         """Plain-text diagnostics report (v1.10.0)."""
@@ -9970,8 +9971,8 @@ class PanelState:
             base["quiet_hours_active"] = False
         behaviour = self.behaviour_history()
         base["behaviour"] = behaviour
-        base["feeding"] = {"log": behaviour.get("feeding_log") or [],
-                           "events": behaviour.get("feeding_events") or []}
+        base["feeding"] = {
+            "events": behaviour.get("feeding_events") or []}
         # Live source labelling (v1.12.0, explicit choice):
         # which source the page should show, and in which
         # mode. "live" is the EFFECTIVE flag the page's stream
@@ -10494,22 +10495,50 @@ class PanelState:
             line("No behaviour history yet — activity tracking "
                  "records it once " + self.pet_display() + " is seen.")
         else:
+            # v1.12.65 honest display (mirrors the panel): a zone
+            # column only when that zone is defined, undefined
+            # zones named in words, and elsewhere / unknown / rest
+            # shown — the counters that hold most real days.
+            zd = behaviour.get("zones_defined") or {
+                "basking": True, "hide": True, "feed": True}
+            zone_names = (("basking", "Basking"), ("hide", "Hide"),
+                          ("feed", "Feed"))
+            shown = [key for key, _name in zone_names if zd.get(key)]
+            for key, name in zone_names:
+                if not zd.get(key):
+                    line(f"No {name} zone drawn — {key} time is "
+                         "not tracked.")
+
+            def zone_parts(row):
+                return [f"{key} {row.get(key + '_s', 0) / 60:.1f}"
+                        for key in shown]
+
             if hourly:
-                line("Today by hour (minutes basking / hide / feed):")
+                head = " / ".join(shown + ["elsewhere", "unknown"])
+                line(f"Today by hour (minutes {head}):")
                 for h in hourly:
-                    line(f"  {int(h.get('hour', 0)):02d}:00 — basking "
-                         f"{h.get('basking_s', 0) / 60:.1f}, hide "
-                         f"{h.get('hide_s', 0) / 60:.1f}, feed "
-                         f"{h.get('feed_s', 0) / 60:.1f}")
+                    parts = zone_parts(h)
+                    parts.append(
+                        f"elsewhere {h.get('elsewhere_s', 0) / 60:.1f}")
+                    parts.append(
+                        f"unknown {h.get('unknown_s', 0) / 60:.1f}")
+                    line(f"  {int(h.get('hour', 0)):02d}:00 — "
+                         + ", ".join(parts))
             if trend:
-                line(f"Last {len(trend)} days (minutes basking / hide / "
-                     "feed / active):")
+                head = " / ".join(
+                    shown + ["elsewhere", "unknown", "active", "rest"])
+                line(f"Last {len(trend)} days (minutes {head}):")
                 for d in trend:
-                    line(f"  {d.get('date')} — basking "
-                         f"{d.get('basking_s', 0) / 60:.1f}, hide "
-                         f"{d.get('hide_s', 0) / 60:.1f}, feed "
-                         f"{d.get('feed_s', 0) / 60:.1f}, active "
-                         f"{d.get('active_s', 0) / 60:.1f}")
+                    parts = zone_parts(d)
+                    parts.append(
+                        f"elsewhere {d.get('elsewhere_s', 0) / 60:.1f}")
+                    parts.append(
+                        f"unknown {d.get('unknown_s', 0) / 60:.1f}")
+                    parts.append(
+                        f"active {d.get('active_s', 0) / 60:.1f}")
+                    parts.append(
+                        f"rest {d.get('rest_s', 0) / 60:.1f}")
+                    line(f"  {d.get('date')} — " + ", ".join(parts))
             if timeline:
                 line("Timeline (newest first):")
                 for entry in timeline[:10]:
@@ -10518,7 +10547,6 @@ class PanelState:
                          f"{entry.get('detail') or ''}")
 
         section("Feeding")
-        feeding_log = behaviour.get("feeding_log") or []
         feeding_events = behaviour.get("feeding_events") or []
         if feeding_events:
             line("Possible feeding events (labelled possible — "
@@ -10531,13 +10559,6 @@ class PanelState:
                      + f" — verdict: {entry.get('verdict') or 'not answered'}")
         else:
             line("No possible feeding events yet.")
-        if feeding_log:
-            line("Feeding log (manual entries):")
-            for entry in feeding_log[:10]:
-                line(f"  {entry.get('ts')}: {entry.get('source')} — "
-                     f"{entry.get('note')}")
-        else:
-            line("No manual feeding entries yet.")
         line("Camera observations are not a veterinary diagnosis.")
 
         section("Zones")
@@ -11693,14 +11714,6 @@ def _make_handler(state: PanelState):
                 self._send_json(200, {"ok": bool(result.get("ok")),
                                       "detail": result.get("detail", ""),
                                       "cameras": result.get("cameras", [])})
-            elif path == "/feeding/log":
-                # v1.10.0: one manual feeding-log entry.
-                form = self._read_form()
-                if form is None or not self._token_ok(form):
-                    return
-                ok, message = state.log_feeding(form.get("note", ""))
-                self._send_json(200 if ok else 400,
-                                {"ok": ok, "message": message})
             elif path == "/feeding/confirm":
                 # v1.10.0: confirm/correct a possible-feeding event.
                 form = self._read_form()

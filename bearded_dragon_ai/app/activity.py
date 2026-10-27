@@ -250,8 +250,10 @@ class ActivityTracker:
         # activity by hour without re-deriving it from sessions.
         # events: timestamped timeline entries (zone enter/exit,
         # possible feeding, track lost) with an owner verdict.
-        # feeding_log: manual feeding entries + AI possible-feeding
-        # events the owner confirmed or corrected.
+        # (The v1.10.0 manual feeding-log table is no longer
+        # created — the manual log was removed in v1.12.65; a
+        # table left by an older version stays in the file,
+        # unused, and nothing in it is deleted.)
         self._db.execute(
             """
             CREATE TABLE IF NOT EXISTS hourly_buckets (
@@ -281,17 +283,6 @@ class ActivityTracker:
                 confidence REAL,
                 snapshot TEXT,
                 verdict TEXT DEFAULT ''
-            )
-            """
-        )
-        self._db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS feeding_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts TEXT,
-                source TEXT,
-                note TEXT,
-                confirmed TEXT DEFAULT ''
             )
             """
         )
@@ -348,8 +339,42 @@ class ActivityTracker:
         if st is None:
             st = _ClassState(now.date().isoformat(), now)
             self._states[class_name] = st
+            self._hydrate_state(st, class_name)
         st.class_name = class_name
         return st
+
+    def _hydrate_state(self, st: _ClassState, class_name: str) -> None:
+        """Seed a fresh in-memory day state from its stored row.
+
+        v1.12.65: daily_summaries is upserted FROM these counters
+        on every scan, so a process restart used to reset the day
+        back to zero in everything the owner sees — even though
+        the database still held the day's real totals (and the
+        hourly buckets, which are additive in the database, kept
+        them, so the two views disagreed). Loading the row for
+        the state's own date at first touch makes a restart
+        invisible in the totals. Only that exact date's row is
+        loaded — yesterday's numbers never leak into today.
+        Sessions are NOT resumed: a visit open at shutdown simply
+        ends there; only the day's totals carry over.
+        """
+        try:
+            row = self._db.execute(
+                "SELECT basking_s, hide_s, feed_s, elsewhere_s,"
+                " unknown_s, active_s, rest_s, basking_visits,"
+                " first_seen, last_seen FROM daily_summaries"
+                " WHERE date = ? AND class = ?",
+                (st.date, class_name)).fetchone()
+        except sqlite3.Error:
+            log.exception("activity summary hydration failed")
+            return
+        if row is None:
+            return
+        for i, col in enumerate(_COUNTER_COLS):
+            st.counters[col] = float(row[i] or 0.0)
+        st.basking_visits = int(row[7] or 0)
+        st.first_seen = row[8]
+        st.last_seen = row[9]
 
     def _credit(self, st: _ClassState, upto: datetime, kind: str) -> None:
         """Credit [st.seg_start, upto) to one day counter."""
@@ -412,9 +437,8 @@ class ActivityTracker:
 
         verdict is "yes" (that is what happened) or "no" (it was
         not that). Returns False for an unknown id/verdict.
-        A "no" on a possible-feeding event also files a manual
-        feeding-log line saying it was corrected, so the
-        correction is visible next to the AI observation.
+        The verdict is stored on the event itself — that is the
+        whole record of the owner's answer.
         """
         verdict = str(verdict or "").strip().lower()
         if verdict not in ("yes", "no"):
@@ -426,41 +450,7 @@ class ActivityTracker:
         self._db.commit()
         if cur.rowcount == 0:
             return False
-        if verdict == "no":
-            row = self._db.execute(
-                "SELECT ts, type FROM events WHERE id = ?",
-                (int(event_id),)).fetchone()
-            if row and row[1] == "feeding_possible":
-                self.log_feeding(
-                    row[0], source="correction",
-                    note="Owner corrected a possible-feeding event: "
-                         "not feeding.")
         return True
-
-    @_db_locked
-    def log_feeding(self, ts, source: str = "manual",
-                    note: str = "") -> int | None:
-        """Add a manual feeding-log entry. `ts` is a datetime or ISO str."""
-        iso = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
-        try:
-            cur = self._db.execute(
-                "INSERT INTO feeding_log (ts, source, note)"
-                " VALUES (?, ?, ?)",
-                (iso, str(source or "manual"), str(note or "")),
-            )
-            self._db.commit()
-            return cur.lastrowid
-        except Exception:
-            log.exception("feeding log write failed")
-            return None
-
-    @_db_locked
-    def list_feeding_log(self, limit: int = 50) -> list[dict]:
-        rows = self._db.execute(
-            "SELECT id, ts, source, note, confirmed FROM feeding_log"
-            " ORDER BY ts DESC LIMIT ?", (int(limit),)).fetchall()
-        return [{"id": r[0], "ts": r[1], "source": r[2], "note": r[3],
-                 "confirmed": r[4]} for r in rows]
 
     @_db_locked
     def timeline(self, class_name: str, limit: int = 50) -> list[dict]:
@@ -1097,6 +1087,9 @@ class ActivityTracker:
         if st is None:
             now = datetime.now().astimezone()
             st = _ClassState(now.date().isoformat(), now)
+            # Display the stored day even before this run's first
+            # scan (v1.12.65 hydration — see _hydrate_state).
+            self._hydrate_state(st, class_name)
         c = st.counters
         snap = {
             "class": class_name,

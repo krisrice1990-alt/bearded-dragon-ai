@@ -728,8 +728,7 @@ class TestPanelHaRedesign(PanelStateCase):
         script = _PAGE_HTML.split("<script>", 1)[1].split("</script>", 1)[0]
         self.assertNotIn('$(\\"', script)
         for call in ('$("diagnostics")', '$("behaviour")',
-                     '$("feeding")', '$("diagmsg")', '$("feedmsg")',
-                     '$("feednote")'):
+                     '$("feeding")', '$("diagmsg")', '$("feedmsg")'):
             self.assertIn(call, script)
 
 
