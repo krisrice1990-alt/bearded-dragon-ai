@@ -3574,8 +3574,88 @@ function normRect(r){
   const y1 = cx(Math.min(r[1], r[3])), y2 = cx(Math.max(r[1], r[3]));
   return [x1, y1, x2, y2];
 }
+// The picture's real rectangle inside a drawing wrap, in
+// the wrap's own CSS pixels (enlarged-view fix,
+// v1.12.64): a drawing <img> normally fills its wrap
+// exactly, but the enlarged drawing views make the wrap a
+// fixed full-screen box and letterbox the picture inside
+// it (object-fit: contain) — the visible picture is then
+// a centred band of the wrap, and fractions mapped
+// against the whole wrap put outlines up in the black
+// bars at the wrong scale (owner screenshot 2026-10-27:
+// the Basking outline sat in the letterbox, ~3x too
+// tall). Returns null when the picture fills the wrap
+// (every non-enlarged surface) or has not loaded yet, so
+// callers fall back to the wrap box — the exact
+// behaviour every surface had before this fix.
+function imgContentBox(wrap){
+  if (!wrap || typeof wrap.querySelector !== "function") return null;
+  const img = wrap.querySelector("img");
+  if (!img || !img.naturalWidth || !img.naturalHeight) return null;
+  const ww = wrap.clientWidth, wh = wrap.clientHeight;
+  const iw = img.clientWidth, ih = img.clientHeight;
+  if (!ww || !wh || !iw || !ih) return null;
+  const scale = Math.min(iw / img.naturalWidth, ih / img.naturalHeight);
+  const cw = img.naturalWidth * scale, ch = img.naturalHeight * scale;
+  if (Math.abs(cw - ww) < 1.5 && Math.abs(ch - wh) < 1.5) return null;
+  return {left: (img.offsetLeft || 0) + (iw - cw) / 2,
+    top: (img.offsetTop || 0) + (ih - ch) / 2,
+    width: cw, height: ch};
+}
+// Pin an absolutely-positioned overlay layer onto the
+// picture's content box (see imgContentBox): inline px
+// geometry while the picture is letterboxed, cleared
+// back to the stylesheet's inset: 0 when it fills the
+// wrap, so surfaces that were right stay exactly as
+// they were.
+function fitOverlayToPicture(wrap, el){
+  if (!wrap || !el) return;
+  const cb = imgContentBox(wrap);
+  if (cb){
+    el.style.left = cb.left + "px"; el.style.top = cb.top + "px";
+    el.style.width = cb.width + "px"; el.style.height = cb.height + "px";
+  } else {
+    el.style.left = ""; el.style.top = "";
+    el.style.width = ""; el.style.height = "";
+  }
+}
+// One resize hook for the drawing views (v1.12.64): a
+// rotation or resize while a drawing view is enlarged
+// changes the letterbox, so repaint that view's overlays
+// against the new picture rectangle. Registered once,
+// the first time a drawing section builds.
+let drawResizeHooked = false;
+function noteDrawResizeHook(){
+  if (drawResizeHooked) return;
+  drawResizeHooked = true;
+  if (typeof window === "undefined" ||
+      typeof window.addEventListener !== "function") return;
+  window.addEventListener("resize", () => {
+    if (typeof zonesDrawingEnlarged !== "undefined" &&
+        zonesDrawingEnlarged) paintZones();
+    if (typeof cageDrawingEnlarged !== "undefined" &&
+        cageDrawingEnlarged){
+      paintCageProposal();
+      if (typeof paintCageBox === "function")
+        paintCageBox($("cagewrap"));
+    }
+  });
+}
 function wrapFrac(wrap, ev){
   const r = wrap.getBoundingClientRect();
+  const cb = (typeof imgContentBox === "function")
+    ? imgContentBox(wrap) : null;
+  if (cb){
+    // Map through the picture's content box, not the
+    // whole wrap: in the enlarged views a tap in the
+    // black band clamps to the picture's edge instead
+    // of landing inside the frame (v1.12.64).
+    const cx = Math.min(1, Math.max(0,
+      (ev.clientX - r.left - cb.left) / cb.width));
+    const cy = Math.min(1, Math.max(0,
+      (ev.clientY - r.top - cb.top) / cb.height));
+    return [cx, cy];
+  }
   const cx = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
   const cy = Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height));
   return [cx, cy];
@@ -4742,6 +4822,19 @@ function paintZones(){
   }
   svg.innerHTML = shapes;
   labels.innerHTML = chips;
+  // Enlarged-view fix (v1.12.64): in the enlarged
+  // drawing view the wrap is the whole screen and the
+  // picture is letterboxed inside it — pin the shape +
+  // label layers onto the picture's real rectangle, or
+  // the outlines render against the screen (up in the
+  // black band, stretched). A no-op everywhere the
+  // picture fills the wrap, which is every other state
+  // of this drawer.
+  if (typeof fitOverlayToPicture === "function"){
+    const zw = $("zonewrap");
+    fitOverlayToPicture(zw, svg);
+    fitOverlayToPicture(zw, labels);
+  }
   const finish = $("zonefinish");
   if (finish) finish.disabled = !zonesDraft || zonesDraft.points.length < 3;
   // Zones drawing-window fix (v1.12.60): the outline draft bar
@@ -5041,6 +5134,7 @@ function buildZones(){
     '<button type="button" class="savebtn" id="zonessave">' +
     'Save zones</button>';
   paintZones();
+  if (typeof noteDrawResizeHook === "function") noteDrawResizeHook();
   const zw0 = $("zonewrap");
   if (zw0 && zonesDrawingEnlarged) zw0.classList.add("drawing-enlarged");
   const advT = $("zonesadvancedtoggle");
@@ -5051,7 +5145,8 @@ function buildZones(){
     zonesDrawingEnlarged = !zonesDrawingEnlarged;
     const zw = $("zonewrap");
     if (zw) zw.classList.toggle("drawing-enlarged", zonesDrawingEnlarged);
-    enlB.textContent = zonesDrawingEnlarged ? "Close enlarged picture" : "Enlarge picture"; });
+    enlB.textContent = zonesDrawingEnlarged ? "Close enlarged picture" : "Enlarge picture";
+    paintZones(); });
   const enlClose = $("zoneenlargeclose");
   if (enlClose){
     enlClose.addEventListener("pointerdown", ev => ev.stopPropagation());
@@ -5492,6 +5587,34 @@ async function updateCagePicture(){
 // the cagewrap <img> or the name input (1.12.33 flash fix).
 // Built with DOM calls only: the cage-picture update test
 // pins that this slice never rebuilds DOM with HTML strings.
+// #cagebox geometry (enlarged-view fix, v1.12.64): the
+// drawn cage rectangle is positioned in % of the wrap —
+// convert a fraction rect through the picture's content
+// box so the % lands on the picture even when the wrap
+// is the letterboxed enlarged view. Identical to the
+// plain fraction % whenever the picture fills the wrap.
+function cageBoxCss(wrap, r){
+  const cb = (typeof imgContentBox === "function")
+    ? imgContentBox(wrap) : null;
+  if (!cb) return {left: (r[0] * 100) + "%", top: (r[1] * 100) + "%",
+    width: ((r[2] - r[0]) * 100) + "%",
+    height: ((r[3] - r[1]) * 100) + "%"};
+  const ww = wrap.clientWidth, wh = wrap.clientHeight;
+  return {
+    left: ((cb.left + r[0] * cb.width) / ww * 100) + "%",
+    top: ((cb.top + r[1] * cb.height) / wh * 100) + "%",
+    width: ((r[2] - r[0]) * cb.width / ww * 100) + "%",
+    height: ((r[3] - r[1]) * cb.height / wh * 100) + "%"};
+}
+// Reposition the settled cage draft box (used when the
+// enlarged view opens/closes under an existing draft).
+function paintCageBox(wrap){
+  const b = $("cagebox");
+  if (!b || !wrap || typeof cageDraft === "undefined" || !cageDraft) return;
+  const css = cageBoxCss(wrap, cageDraft);
+  b.style.left = css.left; b.style.top = css.top;
+  b.style.width = css.width; b.style.height = css.height;
+}
 function paintCageProposal(){
   const wrap = $("cagewrap");
   if (!wrap) return;
@@ -5509,6 +5632,12 @@ function paintCageProposal(){
     ov.style.cssText = "position:absolute;inset:0;pointer-events:none;";
     wrap.appendChild(ov);
   }
+  // Enlarged-view fix (v1.12.64): same letterbox as the
+  // Zones drawer — pin the proposal layer onto the
+  // picture's real rectangle (a no-op when the picture
+  // fills the wrap, every non-enlarged state).
+  if (typeof fitOverlayToPicture === "function")
+    fitOverlayToPicture(wrap, ov);
   while (ov.firstChild) ov.removeChild(ov.firstChild);
   const prop = cs && cs.proposal;
   const om = (typeof objectMove !== "undefined") ? objectMove : null;
@@ -5608,7 +5737,9 @@ function renderCageObjects(s){
       cageDrawingEnlarged = !cageDrawingEnlarged;
       const cw = $("cagewrap");
       if (cw) cw.classList.toggle("drawing-enlarged", cageDrawingEnlarged);
-      cageEnlB.textContent = cageDrawingEnlarged ? "Close enlarged picture" : "Enlarge picture"; });
+      cageEnlB.textContent = cageDrawingEnlarged ? "Close enlarged picture" : "Enlarge picture";
+      paintCageProposal();
+      if (typeof paintCageBox === "function") paintCageBox($("cagewrap")); });
     const cageEnlClose = $("cageenlargeclose");
     if (cageEnlClose){
       cageEnlClose.addEventListener("pointerdown", ev => ev.stopPropagation());
@@ -5616,7 +5747,9 @@ function renderCageObjects(s){
         cageDrawingEnlarged = false;
         const cw2 = $("cagewrap");
         if (cw2) cw2.classList.remove("drawing-enlarged");
-        cageEnlB.textContent = "Enlarge picture"; }); }
+        cageEnlB.textContent = "Enlarge picture";
+        paintCageProposal();
+        if (typeof paintCageBox === "function") paintCageBox($("cagewrap")); }); }
     const checkBtn = $("objectcheck");
     if (checkBtn) checkBtn.addEventListener("click", async () => {
       const msg = $("objectsuggestmsg");
@@ -5690,9 +5823,14 @@ function renderCageObjects(s){
         cageDragging = true;
         const b = $("cagebox");
         if (b){ b.style.display = "block";
-          b.style.left = (dragStart[0] * 100) + "%";
-          b.style.top = (dragStart[1] * 100) + "%";
-          b.style.width = "0%"; b.style.height = "0%"; }
+          const css = (typeof cageBoxCss === "function")
+            ? cageBoxCss(wrap,
+                [dragStart[0], dragStart[1], dragStart[0], dragStart[1]])
+            : {left: (dragStart[0] * 100) + "%",
+               top: (dragStart[1] * 100) + "%",
+               width: "0%", height: "0%"};
+          b.style.left = css.left; b.style.top = css.top;
+          b.style.width = css.width; b.style.height = css.height; }
         try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
       });
       wrap.addEventListener("pointermove", ev => {
@@ -5700,10 +5838,13 @@ function renderCageObjects(s){
         const p = wrapFrac(wrap, ev);
         const r = normRect([dragStart[0], dragStart[1], p[0], p[1]]);
         const b = $("cagebox");
-        if (b){ b.style.left = (r[0] * 100) + "%";
-          b.style.top = (r[1] * 100) + "%";
-          b.style.width = ((r[2] - r[0]) * 100) + "%";
-          b.style.height = ((r[3] - r[1]) * 100) + "%"; }
+        if (b){ const css = (typeof cageBoxCss === "function")
+            ? cageBoxCss(wrap, r)
+            : {left: (r[0] * 100) + "%", top: (r[1] * 100) + "%",
+               width: ((r[2] - r[0]) * 100) + "%",
+               height: ((r[3] - r[1]) * 100) + "%"};
+          b.style.left = css.left; b.style.top = css.top;
+          b.style.width = css.width; b.style.height = css.height; }
       });
       wrap.addEventListener("pointerup", ev => {
         if (!dragStart) return;
@@ -5768,6 +5909,7 @@ function renderCageObjects(s){
   // Camera-shift dashed boxes: update even when the object
   // list key is unchanged (a proposal is not a list change).
   paintCageProposal();
+  if (typeof noteDrawResizeHook === "function") noteDrawResizeHook();
   // Stable-key list/suggestion update only. A last_checked or
   // status_at change alone leaves cageKey unchanged, so this
   // block — and every DOM node it touches — is skipped.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.64 — Enlarged drawing picture outlines (GPU variant, version unchanged)
+
+This variant received the same enlarged-view fix as the main variant's 1.12.64 (in the Zones and Cage objects drawing windows, the enlarged full-screen picture's outlines, labels, drafts and drawing taps are now mapped onto the picture's real rectangle instead of the whole screen, so they no longer render up in the black letterbox bars at the wrong size; nothing changes outside the enlarged view), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.63 — Detection label clipping and arrow wording (GPU variant, version unchanged)
 
 This variant received the same two panel fixes as the main variant's 1.12.63 (the detection box's label now shifts left to stay fully inside the picture when the animal is near the right-hand edge, instead of being clipped; and two pointer lines that showed the raw characters "\u2192" now show a real arrow), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
