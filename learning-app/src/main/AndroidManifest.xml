@@ -1,16 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- INTERNET: talk to the user's own Home Assistant / MQTT broker / Tapo camera on their LAN.
-         No other permissions: no camera, no microphone, no location, no storage. -->
+    <!-- INTERNET + network state: send lessons to the user's own MQTT
+         broker (the one their Home Assistant detector already uses) and
+         check the update feed. No camera permission: the system camera
+         app takes the photo. No microphone, no location, no storage. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Screen capture (v0.1.2): foreground service of type mediaProjection,
-         which Android requires for MediaProjection sessions. POST_NOTIFICATIONS
-         is so the capture service's notification (with its Capture button)
-         can appear on Android 13+. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- In-app updates: lets the system installer replace this app with a
          downloaded update (user-confirmed in the installer dialog; Android
          also gates this behind its per-app "install unknown apps" toggle). -->
@@ -19,36 +14,37 @@
     <application
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="Dragon Learning"
+        android:label="Dragon Learner"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false"
         android:usesCleartextTraffic="true">
-        <!-- usesCleartextTraffic=true: Home Assistant, MQTT and the Tapo camera are
-             user-configured LAN addresses, commonly plain HTTP on a home network.
-             TLS is used whenever the user's settings say so (MQTT TLS toggle,
-             https:// HA URL). Nothing is sent to any third-party server. -->
+        <!-- usesCleartextTraffic=true: the MQTT broker is a user-supplied
+             LAN address from the pairing payload, commonly plain on a
+             home network (TLS is used whenever the payload says so).
+             Nothing is sent to any third-party server. -->
 
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Pairing (DESIGN.md §3): the detector panel's "Connect the
+                 Dragon Learner app" button is a dragonlearning://pair
+                 link carrying the pairing payload. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dragonlearning" android:host="pair" />
+            </intent-filter>
         </activity>
-        <activity android:name=".LiveActivity" android:exported="false" />
-        <activity android:name=".LabelActivity" android:exported="false" />
-        <activity android:name=".LibraryActivity" android:exported="false" />
+        <activity android:name=".ConnectActivity" android:exported="false" />
+        <activity android:name=".OutlineActivity" android:exported="false" />
+        <activity android:name=".QueueActivity" android:exported="false" />
         <activity android:name=".SettingsActivity" android:exported="false" />
-        <activity android:name=".SyncActivity" android:exported="false" />
-        <activity android:name=".ScreenCaptureActivity" android:exported="false" />
-        <!-- MediaProjection foreground service (Android 14+ requires the
-             declared mediaProjection type + the per-session consent intent
-             the activity obtains; the service is started with that result). -->
-        <service
-            android:name=".CaptureService"
-            android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
-        <!-- Serves downloaded update APKs to the system installer
-             (framework-only stand-in for FileProvider). -->
+        <!-- Serves downloaded update APKs to the system installer and
+             camera photos to the system camera app (framework-only
+             stand-in for FileProvider). -->
         <provider
             android:name=".ApkProvider"
             android:authorities="com.animaldetector.learning.apkprovider"
