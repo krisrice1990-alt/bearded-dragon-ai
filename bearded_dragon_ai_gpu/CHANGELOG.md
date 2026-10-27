@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.71 — Teach-to-phone wiring restored (GPU variant, version unchanged)
+
+The main variant's 1.12.71 restores the teach-to-phone startup wiring that a stacking error dropped in 1.12.69. This variant never had that feature and is unchanged, but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.70 — Panel fixes (GPU variant, version unchanged)
 
 This variant received the same three panel fixes as the main variant's 1.12.70 (the Behaviour report hides itself when empty, cage-object Remove responds instantly, and the diagnostics/logging controls are gathered into one Help & support card in Settings), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
