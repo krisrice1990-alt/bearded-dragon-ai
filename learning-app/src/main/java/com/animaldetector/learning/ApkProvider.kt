@@ -9,12 +9,14 @@ import java.io.File
 import java.io.FileNotFoundException
 
 /**
- * Serves downloaded update APKs to the system installer. AndroidX's
- * FileProvider is off-limits in this framework-only build, so this is
- * the minimal equivalent: a non-exported provider that only ever
- * opens files inside the app's own cache/updates directory (anything
- * else is refused), used with FLAG_GRANT_READ_URI_PERMISSION on the
- * install intent.
+ * Serves files from app-private storage to other apps under a URI
+ * grant. AndroidX's FileProvider is off-limits in this framework-only
+ * build, so this is the minimal equivalent: a non-exported provider
+ * that only ever opens files inside two fixed app directories —
+ * cache/updates (downloaded APKs, for the system installer) and
+ * files/photos (v2: the camera intent's photo destination) — and
+ * refuses anything else. Used with FLAG_GRANT_READ_URI_PERMISSION
+ * (installer) / FLAG_GRANT_WRITE_URI_PERMISSION (camera app).
  */
 class ApkProvider : ContentProvider() {
 
@@ -22,15 +24,34 @@ class ApkProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         val ctx = context ?: throw FileNotFoundException("no context")
-        val updatesDir = File(ctx.cacheDir, "updates").canonicalFile
-        val target = File(updatesDir, uri.lastPathSegment ?: "").canonicalFile
-        if (!target.path.startsWith(updatesDir.path) || !target.isFile) {
-            throw FileNotFoundException("not an update file")
+        val segments = uri.pathSegments
+        // content://…/<bucket>/<name>; a bare <name> means updates (v0.1.x shape).
+        val bucket = if (segments.size >= 2) segments[segments.size - 2] else UPDATES
+        val name = uri.lastPathSegment ?: throw FileNotFoundException("no file name")
+        val dir = when (bucket) {
+            UPDATES -> File(ctx.cacheDir, "updates")
+            PHOTOS -> File(ctx.filesDir, "photos")
+            else -> throw FileNotFoundException("unknown bucket")
+        }.canonicalFile
+        val target = File(dir, name).canonicalFile
+        if (!target.path.startsWith(dir.path)) {
+            throw FileNotFoundException("outside the allowed directory")
         }
-        return ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY)
+        if (mode.contains('w')) {
+            dir.mkdirs()
+            if (!target.exists()) target.createNewFile()
+        } else if (!target.isFile) {
+            throw FileNotFoundException("not a file")
+        }
+        return ParcelFileDescriptor.open(target, ParcelFileDescriptor.parseMode(mode))
     }
 
-    override fun getType(uri: Uri): String = "application/vnd.android.package-archive"
+    override fun getType(uri: Uri): String {
+        val segments = uri.pathSegments
+        val bucket = if (segments.size >= 2) segments[segments.size - 2] else UPDATES
+        return if (bucket == PHOTOS) "image/jpeg"
+        else "application/vnd.android.package-archive"
+    }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
                        selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
@@ -44,6 +65,9 @@ class ApkProvider : ContentProvider() {
 
     companion object {
         const val AUTHORITY = "com.animaldetector.learning.apkprovider"
-        fun uriFor(file: File): Uri = Uri.parse("content://$AUTHORITY/${file.name}")
+        const val UPDATES = "updates"
+        const val PHOTOS = "photos"
+        fun uriFor(file: File): Uri = Uri.parse("content://$AUTHORITY/$UPDATES/${file.name}")
+        fun photoUriFor(file: File): Uri = Uri.parse("content://$AUTHORITY/$PHOTOS/${file.name}")
     }
 }
