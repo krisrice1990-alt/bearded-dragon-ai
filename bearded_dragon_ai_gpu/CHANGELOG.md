@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.66 — "Latest frame" tag shrink (GPU variant, version unchanged)
+
+This variant received the same fix as the main variant's 1.12.66 (the two pills at the top of the Live picture — camera name and the frame/mode pill — are about half their former height via tighter padding and spacing, with text kept at the panel's 12px legibility floor; they stay pinned to the top of the picture, changed only where they already appeared, and nothing else in any view changed), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.65 — Behaviour history honesty and manual feeding log removal (GPU variant, version unchanged)
 
 This variant received the same fixes as the main variant's 1.12.65 (the day's activity totals are loaded back at startup so a restart no longer zeroes "today" in the last-days list; Behaviour history and the full report now show elsewhere / unknown and rest beside active, and name a zone that was never drawn in words instead of printing 0.0 for it; and the manual feeding log — the entry box, the Log feeding button and the manual entries list — is removed, while the AI's possible-feeding events, the Feed zone and feed minutes stay exactly as they were; existing databases keep their old log table in the file, unused, with nothing deleted), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.

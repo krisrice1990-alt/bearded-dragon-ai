@@ -709,8 +709,21 @@ _PAGE_HTML = r"""
   .hero img { width: 100%; display: block; }
   .hero .noframe { padding: 64px 16px; text-align: center;
                    color: var(--secondary-text-color); background: #1a1712; }
+  /* Small badge (owner request): the mode pill ("Latest
+     frame" / LIVE) sat big in the picture corner and
+     blocked the view — padding and line-height shrink so
+     the pill is roughly half its old footprint (~30px
+     tall to ~19px). The text stays at the panel's 12px
+     legibility floor (pinned by the redesign tests), so
+     the shrink comes from the padding, not the letters.
+     Same component on both hero pills; the status dot
+     keeps its own 8px size, the corner anchoring is
+     unchanged, and the picture is NOT resized (an
+     earlier misread of the request shrank the picture —
+     corrected by the owner). */
   .chip { position: absolute; top: 12px; display: inline-flex; align-items: center;
-          gap: 7px; padding: 6px 12px; border-radius: 999px; font-size: 12.5px;
+          gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 12px;
+          line-height: 1.25;
           font-weight: 600; background: rgba(17,14,10,.74); color: #fff;
           backdrop-filter: blur(6px); }
   .chip.left { left: 12px; } .chip.right { right: 12px; }
