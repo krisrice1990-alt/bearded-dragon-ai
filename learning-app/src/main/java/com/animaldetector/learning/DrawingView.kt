@@ -21,25 +21,20 @@ import kotlin.math.min
  * Gestures: drag on empty space draws the box; drag inside moves it;
  * drag a corner handle resizes; tap empty space clears selection.
  * This app keeps ONE box (the dragon); drawing again replaces it.
+ * (v2: the enclosure-border mode is gone — phone photos have no border.)
  */
 class DrawingView(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
 
     var bitmap: Bitmap? = null
         set(value) { field = value; invalidate() }
-    /** The dragon outline (green). */
+    /** The dragon outline (green) — the only box this app draws. */
     var box: YoloBox? = null
         set(value) { field = value; invalidate() }
-    /** The enclosure border (blue) — the region exports crop to. */
-    var border: YoloBox? = null
-        set(value) { field = value; invalidate() }
-    /** false = gestures edit the dragon outline; true = the enclosure border. */
-    var editBorder: Boolean = false
-        set(value) { field = value; selected = false; invalidate() }
     var onBoxChanged: (() -> Unit)? = null
 
-    private fun activeBox(): YoloBox? = if (editBorder) border else box
+    private fun activeBox(): YoloBox? = box
     private fun setActiveBox(b: YoloBox?) {
-        if (editBorder) border = b else box = b
+        box = b
     }
 
     private val density = resources.displayMetrics.density
@@ -50,10 +45,6 @@ class DrawingView(context: Context, attrs: AttributeSet? = null) : View(context,
     }
     private val rubberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; color = Color.YELLOW; strokeWidth = dp(2f)
-    }
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; color = Color.rgb(66, 165, 245); strokeWidth = dp(3f)
-        pathEffect = android.graphics.DashPathEffect(floatArrayOf(dp(10f), dp(6f)), 0f)
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.WHITE }
 
@@ -84,7 +75,6 @@ class DrawingView(context: Context, attrs: AttributeSet? = null) : View(context,
         canvas.drawColor(Color.BLACK)
         val b = bitmap ?: return
         canvas.drawBitmap(b, null, android.graphics.RectF(offX(), offY(), toPxX(1f), toPxY(1f)), null)
-        border?.let { drawBox(canvas, it, borderPaint) }
         box?.let { drawBox(canvas, it, boxPaint) }
         rubber?.let { drawBox(canvas, it, rubberPaint) }
         if (selected) activeBox()?.let { bx ->
