@@ -12,6 +12,7 @@ import android.content.SharedPreferences
  * written to exports/backups, never hardcoded.
  */
 class SettingsStore(context: Context) {
+    private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences =
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -25,11 +26,38 @@ class SettingsStore(context: Context) {
     fun storePairing(json: String): Pairing? {
         val p = Pairing.parseJson(json) ?: return null
         pairingJson = json
+        // Teach wipe hook (prep §5.2): this store is the choke point
+        // every pairing call site passes through. A fingerprint
+        // CHANGE wipes the teach inbox (its pictures are sealed
+        // under the old pairing); re-storing the SAME pairing does
+        // not. Lessons are never touched by this.
+        try {
+            val db = TeachDb(appContext)
+            try {
+                db.syncFingerprint(TeachLogic.pairingFingerprint(p))
+            } finally {
+                db.close()
+            }
+        } catch (e: Exception) {
+            // A teach-store hiccup must never break pairing itself.
+        }
         return p
     }
 
     fun clearPairing() {
         prefs.edit().remove("pairing_json").apply()
+        // Disconnect wipes teach unconditionally (prep §5.2); the
+        // lesson queue + its photos stay, by design.
+        try {
+            val db = TeachDb(appContext)
+            try {
+                db.wipeAll()
+            } finally {
+                db.close()
+            }
+        } catch (e: Exception) {
+            // Same reasoning as storePairing.
+        }
     }
 
     fun isPaired(): Boolean = pairing() != null
