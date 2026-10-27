@@ -438,6 +438,8 @@ class Worker:
                     "metadata); publishing as class_0 — set labelmap_path"
                 )
         self._last_seen: dict[str, str] = {}
+        self._last_hit_mono: dict[str, float] = {}
+        self.presence_hold = float(config.get("presence_hold_seconds", 15))
         self._published: dict[str, tuple] = {}
         self._last_publish_at = 0.0
         self.heartbeat = float(config.get("heartbeat_interval", HEARTBEAT_SECONDS))
@@ -1486,12 +1488,26 @@ class Worker:
             confs = [d.confidence for d in cls_dets]
             best = max(confs) if confs else 0.0
             best_overall = max(best_overall, best)
-            present = best >= self.threshold
+            seen_now = best >= self.threshold
             self._panel_conf[cls] = best if confs else None
-            if present:
+            if seen_now:
                 self._last_seen[cls] = now_iso
-            signature = (present, self._last_seen.get(cls))
+                self._last_hit_mono[cls] = time.monotonic()
+                self._last_detection_at = now_iso
             prev = self._published.get(cls)
+            present = seen_now
+            if not seen_now and prev is not None and prev[0] \
+                    and self.presence_hold > 0:
+                # Presence hold: a brief detection miss does not
+                # flip the published state. "Absent" waits until
+                # the animal has not been seen for
+                # presence_hold_seconds; presence itself is never
+                # delayed, and last_seen keeps the real sighting.
+                last_hit = self._last_hit_mono.get(cls)
+                if last_hit is not None and \
+                        time.monotonic() - last_hit < self.presence_hold:
+                    present = True
+            signature = (present, self._last_seen.get(cls))
             if prev is not None and prev[0] != present:
                 changed.append(cls)
             if heartbeat_due or prev != signature:
@@ -1504,8 +1520,6 @@ class Worker:
                 self._published[cls] = signature
                 published_any = True
             summary["present"][cls] = present
-            if present:
-                self._last_detection_at = now_iso
             if self.tracker is not None:
                 strong = [d for d in cls_dets
                           if d.confidence >= self.threshold]

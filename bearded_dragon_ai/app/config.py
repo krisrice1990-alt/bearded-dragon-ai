@@ -234,6 +234,10 @@ DEFAULTS = {
     "quiet_hours_end": "",
     "track_grace_seconds": 30,
     "feeding_settle_seconds": 60,
+    # Presence hold: a detection miss does not publish "absent"
+    # until the animal has not been seen for this long, so one
+    # bad frame cannot flicker the presence state. Internal only.
+    "presence_hold_seconds": 15,
     "crash_log_dir": "/share/animal_detector/logs",
     "activity_db_path": "/share/animal_detector/activity.db",
     "log_level": "info",
@@ -699,6 +703,10 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigError(
             "feeding_settle_seconds must be between 10 and 600 seconds")
     cfg["feeding_settle_seconds"] = int(cfg["feeding_settle_seconds"])
+    if not 0 <= int(cfg.get("presence_hold_seconds", 15)) <= 120:
+        raise ConfigError(
+            "presence_hold_seconds must be between 0 and 120 seconds")
+    cfg["presence_hold_seconds"] = int(cfg["presence_hold_seconds"])
 
     # Learn on its own: thresholds must be sane, boxed cannot
     # exceed new, and enabling learning without Kaggle

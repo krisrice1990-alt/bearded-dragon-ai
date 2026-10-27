@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.69 — Presence hold (GPU variant, version unchanged)
+
+This variant received the same presence-hold change as the main variant's 1.12.69 (presence turns off only after 15 seconds without a sighting, so one missed scan no longer flickers the state), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.68 — Kaggle upload fix (GPU variant, version unchanged)
 
 This variant received the parts of the main variant's 1.12.68 Kaggle fixes that exist in its code (the dataset-step failure now hands the packaged lessons back as "prepared" so a retry uses the same lessons instead of stranding them; this variant has no sign-in dataset bootstrap, so the create/upload and exists-but-not-downloaded fixes are main-variant only), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.

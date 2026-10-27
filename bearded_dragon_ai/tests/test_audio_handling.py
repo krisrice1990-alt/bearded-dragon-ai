@@ -39,8 +39,10 @@ import os
 import struct
 import sys
 import tempfile
+import time as real_time
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
@@ -337,7 +339,7 @@ class TestAudioConfig(unittest.TestCase):
         with open(os.path.join(ADDON, "config.yaml"),
                   encoding="utf-8") as fh:
             data = yaml.safe_load(fh)
-        self.assertEqual(data["version"], "1.12.68")
+        self.assertEqual(data["version"], "1.12.69")
         self.assertEqual(data["name"], "Bearded Dragon Detector")
         self.assertEqual(data["panel_title"], "Bearded Dragon Detector")
         options = data["options"]
@@ -529,6 +531,19 @@ class FakePanel:
         self.updates.append(kw)
 
 
+class FakeTimeModule:
+    """Drop-in for the `time` module with a controllable monotonic()."""
+
+    def __init__(self):
+        self.mono = 1_000.0
+
+    def monotonic(self):
+        return self.mono
+
+    def __getattr__(self, name):
+        return getattr(real_time, name)
+
+
 class WorkerHandlingCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -576,18 +591,24 @@ class WorkerHandlingCase(unittest.TestCase):
 
     def test_spike_plus_taken_out_notifies_and_logs(self):
         worker = self.make_worker()
-        worker.run_once()  # the pet seen: baseline presence.
-        self.assertEqual(worker.run_once()["present"]["bearded_dragon"],
-                         True)
-        # Loud noise now (spike queued on the fake source).
-        worker.rtsp_source = FakeRtspSource([{
-            "at": datetime.now(timezone.utc), "rms": 0.30}])
-        worker.run_once()
-        # the pet is taken out of the cage.
-        self.det.detections = []
-        worker.run_once()
-        self.assertEqual(worker.run_once()["present"]["bearded_dragon"],
-                         False)
+        fake_time = FakeTimeModule()
+        with mock.patch.object(worker_main, "time", fake_time):
+            worker.run_once()  # the pet seen: baseline presence.
+            self.assertEqual(worker.run_once()["present"]["bearded_dragon"],
+                             True)
+            # Loud noise now (spike queued on the fake source).
+            worker.rtsp_source = FakeRtspSource([{
+                "at": datetime.now(timezone.utc), "rms": 0.30}])
+            worker.run_once()
+            # the pet is taken out of the cage. The absence
+            # registers once it outlasts the presence hold
+            # (15 s) — still well inside the correlator's
+            # minutes-scale window around the spike.
+            self.det.detections = []
+            fake_time.mono += 16
+            worker.run_once()
+            self.assertEqual(worker.run_once()["present"]["bearded_dragon"],
+                             False)
         # Timeline: a possible-handling event for the pet.
         timeline = self.tracker.timeline("bearded_dragon", limit=20)
         handling = [e for e in timeline
@@ -630,12 +651,16 @@ class WorkerHandlingCase(unittest.TestCase):
 
     def test_handling_notify_off_means_log_only(self):
         worker = self.make_worker(notify_events=["camera_offline"])
-        worker.run_once()
-        worker.rtsp_source = FakeRtspSource([{
-            "at": datetime.now(timezone.utc), "rms": 0.30}])
-        worker.run_once()
-        self.det.detections = []
-        worker.run_once()
+        fake_time = FakeTimeModule()
+        with mock.patch.object(worker_main, "time", fake_time):
+            worker.run_once()
+            worker.rtsp_source = FakeRtspSource([{
+                "at": datetime.now(timezone.utc), "rms": 0.30}])
+            worker.run_once()
+            self.det.detections = []
+            # Absence registers once it outlasts the presence hold.
+            fake_time.mono += 16
+            worker.run_once()
         timeline = self.tracker.timeline("bearded_dragon", limit=20)
         self.assertEqual(
             len([e for e in timeline

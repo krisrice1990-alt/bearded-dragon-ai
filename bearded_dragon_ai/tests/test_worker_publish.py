@@ -8,6 +8,7 @@ import io
 import os
 import sys
 import tempfile
+import time as real_time
 import unittest
 from unittest import mock
 
@@ -128,6 +129,19 @@ class FakeClient:
         self.published.append((topic, payload, retain))
 
 
+class FakeTimeModule:
+    """Drop-in for the `time` module with a controllable monotonic()."""
+
+    def __init__(self):
+        self.mono = 1_000.0
+
+    def monotonic(self):
+        return self.mono
+
+    def __getattr__(self, name):
+        return getattr(real_time, name)
+
+
 class MutableDetector:
     mode = "model"
     class_names = ("bearded_dragon", "heating_lamp")
@@ -186,9 +200,16 @@ class TestPublishOnChange(unittest.TestCase):
     def test_change_is_published_immediately(self):
         with tempfile.TemporaryDirectory() as tmp:
             worker, client, det = self.make_worker(tmp)
-            worker.run_once()
-            det.detections = []  # dragon leaves the frame
-            worker.run_once()
+            fake_time = FakeTimeModule()
+            with mock.patch.object(worker_main, "time", fake_time):
+                worker.run_once()
+                det.detections = []  # dragon leaves the frame
+                # The absence counts as a change once it outlasts
+                # the presence hold (15 s of missed scans); the
+                # change then publishes on that very cycle, not
+                # at the next heartbeat.
+                fake_time.mono += 16
+                worker.run_once()
             pubs = state_publishes(client, "bearded_dragon")
             self.assertEqual(len(pubs), 2)
             self.assertEqual(pubs[-1], "OFF")
@@ -201,16 +222,24 @@ class TestPublishOnChange(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             worker, client, det = self.make_worker(tmp)
             snap_dir = worker.snapshot_dir
-            worker.run_once()  # baseline state — not an event
-            self.assertEqual(glob.glob(os.path.join(snap_dir, "*.jpg")), [])
-            det.detections = []  # dragon leaves -> change event
-            summary = worker.run_once()
-            saved = glob.glob(os.path.join(snap_dir, "*.jpg"))
-            self.assertEqual(len(saved), 1)
-            self.assertIn("bearded_dragon", os.path.basename(saved[0]))
-            self.assertEqual(summary["snapshot_saved"], saved[0])
-            worker.run_once()  # no change -> no new snapshot
-            self.assertEqual(len(glob.glob(os.path.join(snap_dir, "*.jpg"))), 1)
+            fake_time = FakeTimeModule()
+            with mock.patch.object(worker_main, "time", fake_time):
+                worker.run_once()  # baseline state — not an event
+                self.assertEqual(
+                    glob.glob(os.path.join(snap_dir, "*.jpg")), [])
+                det.detections = []  # dragon leaves -> change event
+                # A brief miss is held, not an event; the change
+                # (and its snapshot) lands once the absence
+                # outlasts the presence hold.
+                fake_time.mono += 16
+                summary = worker.run_once()
+                saved = glob.glob(os.path.join(snap_dir, "*.jpg"))
+                self.assertEqual(len(saved), 1)
+                self.assertIn("bearded_dragon", os.path.basename(saved[0]))
+                self.assertEqual(summary["snapshot_saved"], saved[0])
+                worker.run_once()  # no change -> no new snapshot
+                self.assertEqual(
+                    len(glob.glob(os.path.join(snap_dir, "*.jpg"))), 1)
 
     def test_snapshot_disabled_by_option(self):
         import glob
