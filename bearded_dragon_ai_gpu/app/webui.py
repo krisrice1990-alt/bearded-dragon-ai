@@ -973,8 +973,6 @@ _PAGE_HTML = r"""
   <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
   <div class="camerarow"><span class="dot" id="cameradot"></span><span id="camerasource">Camera: RTSP stream — Connecting to RTSP stream</span></div>
 
-  <div class="reportrow"><button id="checknow" type="button" class="savebtn">Spike is in the cage now — check now</button><span class="sub" id="checknowmsg"></span></div>
-  <p class="sub">Runs one immediate scan on the current live frame — not the next timed scan — and registers Spike’s presence if found. It does not teach anything; use Teach to file a lesson.</p>
 
   <h2>Audio & handling</h2>
   <div class="panelbox">
@@ -1023,6 +1021,9 @@ _PAGE_HTML = r"""
   <div class="panelbox">
     <div id="teachlive"></div>
     <div class="askspot" id="askspot"></div>
+  <div class="reportrow"><button id="checknow" type="button" class="savebtn">Spike is in the cage now — check now</button><span class="sub" id="checknowmsg"></span></div>
+  <p class="sub">Runs one immediate scan on the current live frame — not the next timed scan — and registers Spike’s presence if found. It does not teach anything — it only checks and registers presence. To teach, use the draw box in this section.</p>
+    <div id="teachmanual"></div>
     <div id="teachlist"></div>
     <div id="lessons"></div>
     <div id="teach"><span class="sub">…</span></div>
@@ -2224,6 +2225,7 @@ function render(s){
   renderTeach(s);
   renderTeachLive(s);
   renderAsk(s);
+  renderTeachManual(s);
   renderTeachList(s);
   renderLessons(s);
   renderLearning(s);
@@ -3455,6 +3457,83 @@ function renderAsk(s){
     if (box) box.textContent = countsText;
   }
 }
+// Teach both-ways (v1.12.49): the owner-initiated half of Teach.
+// The AI-asks mode (renderAsk) is unchanged: uncertain frames
+// still ask "Is this Spike?" with yes/no/draw. This second,
+// owner-initiated mode lives in the SAME Teach section only
+// (never Live, never Zones): when no question is waiting the
+// owner can still draw around Spike on the latest live frame
+// and save it as a boxed lesson. It reuses startDraw +
+// /answer source=live verdict=boxed, so the lesson files
+// exactly like a boxed ask answer: the frozen live frame,
+// YOLO class 0 from the frozen Teach registry
+// (feedback.TEACH_CLASSES[0] = bearded_dragon), verdicts.jsonl
+// index, lessons count, watermarked for Learn like every
+// other boxed lesson. No auto-train, no Learn cycle start,
+// model unchanged. The class does NOT depend on the panel
+// labelmap display: if the panel says class names unavailable,
+// this still files as bearded_dragon, and says so plainly.
+let teachManualKey = "";
+let teachManualFrameAt = "";
+function renderTeachManual(s){
+  // PERSISTENT manual Teach (owner correction 2026-10-26 21:49):
+  // the uncertain pop-up appeared ONCE (lesson 44, 21:39) and
+  // then never again, because the queue is 0 when the AI is
+  // not unsure. That must never gate manual teaching again.
+  // This block is NOT queue-dependent: it renders on every
+  // tick, in Teach only, whether waiting is 0 or not, whether
+  // an ask is showing or not, and it stays after every save
+  // so the owner can draw, save, and draw again, again and
+  // again. The preview is the latest scan frame (frame.jpg,
+  // refreshed only when frame_at changes, same pattern as the
+  // Teach live snapshots card) — day colour frames and dark
+  // night IR frames alike; nothing here restricts by light,
+  // mode, or time of day. Drawing still freezes liveframe.jpg
+  // at tap time via startDraw, so the saved lesson is the
+  // frame that was drawn on, never a later one.
+  if (drawState || (typeof objectDrawState !== "undefined" && objectDrawState)) return;
+  const el = $("teachmanual");
+  if (!el) return;
+  if (teachManualKey !== "manual" || !$("teachmanualdraw")){
+    teachManualKey = "manual";
+    el.innerHTML =
+      '<div class="asktitle">You tell the AI — always here</div>' +
+      '<div class="sub">This does not wait for a question. ' +
+      'Draw a box around Spike on the latest frame below and ' +
+      'save it as a lesson, as often as you like — day or ' +
+      'night. This is Spike (bearded_dragon), not a lamp and ' +
+      'not an object. It files exactly like a boxed answer, ' +
+      'counts in Lessons you\'ve given, and waits for Learn ' +
+      'like every other boxed lesson. It does not train a ' +
+      'model by itself and does not change the running model.</div>' +
+      '<div class="sub">If the panel says class names unavailable, ' +
+      'this still files as bearded_dragon — the class comes ' +
+      'from the frozen Teach registry (class 0), not from the ' +
+      'panel labelmap display.</div>' +
+      '<img class="askimg" id="teachmanualimg" alt="Latest frame to teach from">' +
+      '<div class="sub" id="teachmanualcap">No frame yet — the latest frame will appear here as soon as one arrives.</div>' +
+      '<div class="askbtns"><button type="button" class="askbtn draw" ' +
+      'id="teachmanualdraw">Draw around Spike on this frame</button></div><div id="teachmanualmsg"></div>';
+    const btn = $("teachmanualdraw");
+    if (btn) btn.addEventListener("click", async () => {
+      const msg = $("teachmanualmsg");
+      if (msg){ msg.className = ""; msg.textContent = "Freezing the latest live frame…"; }
+      await startDraw({kind: "live", filename: "live"});
+      if (drawState && msg){ msg.className = ""; msg.textContent = ""; }
+    });
+  }
+  const img = $("teachmanualimg");
+  const cap = $("teachmanualcap");
+  if (img && s.has_frame && s.frame_at && s.frame_at !== teachManualFrameAt){
+    teachManualFrameAt = s.frame_at;
+    img.src = "frame.jpg?t=" + Date.now();
+    if (cap) cap.textContent = "Latest frame — " + s.frame_at;
+  } else if (img && !s.has_frame){
+    img.style.display = "none";
+  } else if (img){
+    img.style.display = "block";
+  }
+}
 // Teach list (v1.9.0, replacing the v1.6.0 review strip): the
 // waiting pictures as a full list under the ask — every
 // unanswered uncertain still, newest first, one row per
@@ -3645,6 +3724,11 @@ async function startDraw(target){
         msg.className = "err";
         msg.textContent = "Could not freeze the live view — try again.";
       }
+      const mm = $("teachmanualmsg");
+      if (mm){
+        mm.className = "err";
+        mm.textContent = "Could not freeze the live view — try again.";
+      }
       return;
     }
   } else if (target.kind === "snapshot"){
@@ -3693,6 +3777,16 @@ async function startDraw(target){
     });
     const nb = normRect(drawState.box);
     save.disabled = (nb[2] - nb[0]) < 0.01 || (nb[3] - nb[1]) < 0.01;
+    const dm = $("askmsg");
+    if (dm){
+      if (save.disabled){
+        dm.className = "err";
+        dm.textContent = "That rectangle is too small — drag a bigger one.";
+      } else {
+        dm.className = "ok";
+        dm.textContent = "Rectangle ready — tap Save the box.";
+      }
+    }
   };
   let dragStart = null;
   wrap.addEventListener("pointerdown", ev => {
