@@ -143,6 +143,25 @@ def _install_fake_ort(**session_kwargs):
     return remove
 
 
+def _block_ort():
+    """Simulate onnxruntime being absent; returns a remover.
+
+    A ``None`` entry in sys.modules makes ``import onnxruntime``
+    raise ImportError, whatever the ambient environment has
+    installed — the absence is simulated, never assumed.
+    """
+    previous = sys.modules.get("onnxruntime")
+    sys.modules["onnxruntime"] = None
+
+    def remove():
+        if previous is None:
+            sys.modules.pop("onnxruntime", None)
+        else:
+            sys.modules["onnxruntime"] = previous
+
+    return remove
+
+
 def _write_model(tmp):
     path = os.path.join(tmp, "model.onnx")
     with open(path, "wb") as fh:
@@ -286,13 +305,19 @@ class TestProviderProbe(unittest.TestCase):
                 remove()
 
     def test_no_onnxruntime_is_motion_never_gpu(self):
-        # This environment has no onnxruntime at all: the
-        # model cannot load, detection is motion, and nothing
-        # anywhere claims a GPU provider.
+        # onnxruntime absent: the model cannot load, detection
+        # is motion, and nothing anywhere claims a GPU provider.
+        # The absence is simulated with a sys.modules block —
+        # the ambient environment may well have onnxruntime
+        # installed, and the guarantee must hold either way.
         with tempfile.TemporaryDirectory() as tmp:
             model = _write_model(tmp)
-            det, mode = make_detector({
-                **DEFAULTS, "model_path": model})
+            remove = _block_ort()
+            try:
+                det, mode = make_detector({
+                    **DEFAULTS, "model_path": model})
+            finally:
+                remove()
             self.assertTrue(mode.startswith("motion"))
             self.assertIsNone(det.provenance["provider"])
             checks = run_checks({
@@ -303,6 +328,24 @@ class TestProviderProbe(unittest.TestCase):
             self.assertEqual(by_id["model"]["status"], "fail")
             self.assertIn("motion only", by_id["model"]["detail"])
             self.assertNotIn("GPU", by_id["model"]["detail"])
+
+    def test_corrupt_model_file_falls_back_to_motion(self):
+        # Regression (v1.12.54): a model file that exists but is
+        # garbage bytes, with the REAL runtime in play (no fake,
+        # no block). Session creation used to raise the runtime's
+        # raw InvalidProtobuf straight out of make_detector; it
+        # must degrade to the motion fallback with the reason
+        # recorded, exactly like a missing model. (In an
+        # environment with no onnxruntime at all, the same
+        # assertions hold via the import-failure path.)
+        with tempfile.TemporaryDirectory() as tmp:
+            model = _write_model(tmp)
+            det, mode = make_detector({
+                **DEFAULTS, "model_path": model})
+            self.assertTrue(mode.startswith("motion"))
+            self.assertEqual(det.provenance["engine"], "motion")
+            self.assertIsNone(det.provenance["provider"])
+            self.assertTrue(det.provenance["model_error"])
 
     def test_provenance_records_what_is_not_recorded(self):
         # Dataset revision and validation metrics do not exist

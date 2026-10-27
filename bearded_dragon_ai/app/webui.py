@@ -1852,6 +1852,20 @@ function setHero(s){
 // moving picture is always newer than the last scan, so a
 // drawn overlay carries the "from the <time> check"
 // caption — the app scans stills, never continuous tracking.
+// Pet-name chip (v1.12.57): the box names the animal with
+// the installer's pet_name setting when they set one (the
+// status settings carry it — the same option Settings →
+// Your pet saves; blank in the shipped defaults), falling
+// back to the detection's own class label when it is blank.
+// No name is ever baked into the page. A plain "motion"
+// detection is not the pet being recognised by the model,
+// so it keeps its own label.
+function detName(d, s){
+  const pet = s && s.settings && s.settings.pet_name
+    ? String(s.settings.pet_name).trim() : "";
+  if (pet && d && d.label && d.label !== "motion") return pet;
+  return String((d && d.label) || "candidate").replace(/_/g, " ");
+}
 function paintDetections(overlay, caption, s, stream){
   if (!overlay) return;
   overlay.innerHTML = "";
@@ -1879,9 +1893,17 @@ function paintDetections(overlay, caption, s, stream){
     const chip = document.createElement("span");
     chip.className = "detlabel";
     chip.textContent = item.unsure
-      ? "maybe · " + Math.round(d.confidence * 100) + "%"
-      : String(d.label || "candidate").replace(/_/g, " ") +
+      ? detName(d, s) + " — maybe · " +
+        Math.round(d.confidence * 100) + "%"
+      : detName(d, s) +
         " · " + Math.round(d.confidence * 100) + "%";
+    // Label flip (v1.12.57): the chip normally sits above
+    // the box (top: -25px in the CSS); a box whose top is
+    // near the frame top would push the chip outside the
+    // picture, where the hero's overflow:hidden clips the
+    // name away — flip it inside the box instead, so the
+    // name is always readable.
+    if (b[1] < 0.07) chip.style.top = "4px";
     box.appendChild(chip);
     overlay.appendChild(box);
   }
@@ -1894,7 +1916,28 @@ function paintDetections(overlay, caption, s, stream){
   }
 }
 function renderHeroDetections(s){
-  paintDetections($("herooverlay"), $("herocaption"), s, !!s.live);
+  // Stream flag (v1.12.57): stream treatment follows the
+  // picture actually on show, not only s.live. During a
+  // transient stream stall setHero keeps the live <img>
+  // visible (up to LIVE_DEAD_MS) while s.live flips false —
+  // that picture is still the stream's, so its box keeps
+  // stream treatment (no stills frame-pairing, and the
+  // "from the <time> check" caption stays) instead of the
+  // box dropping mid-stall. A warmed-but-hidden live <img>
+  // does not count: it is not the picture on show.
+  let stream = !!s.live;
+  if (!stream){
+    const hero = $("hero");
+    const imgs = hero ? hero.querySelectorAll("img") : [];
+    for (let i = 0; i < imgs.length; i++){
+      const im = imgs[i];
+      if (im.dataset && im.dataset.kind === "live" &&
+          im.style.visibility !== "hidden"){
+        stream = true; break;
+      }
+    }
+  }
+  paintDetections($("herooverlay"), $("herocaption"), s, stream);
 }
 // Hero chips (v1.9.6, Figma): built ONLY from the live
 // status — the top detection's label and confidence, and

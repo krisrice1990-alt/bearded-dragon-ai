@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.57 — Live detection box names your pet on the live view
+
+The detection box drawn over the Live tab's camera picture (and the Teach live card) now labels the animal with the name from the pet_name setting when one is set, together with the detection's real confidence percentage; the dashed "maybe" box carries the same name, and a blank pet_name keeps the class label. The label flips inside the box when the box sits near the top of the frame, so the name is never clipped by the picture's edge. Through a brief live-stream stall, a stream picture that stays on screen keeps its box and its "from the check" caption instead of dropping them.
+
 ## 1.12.56 — Fresh-defaulted scrub: no owner information ships with the add-on
 
 Personal-information scrub of both add-on variants. A new pet_name option (blank by default) replaces the hard-coded pet name in panel copy and messages: the panel and notifications use the name the installer enters, or a generic phrase when it is blank. Comments, docstrings, tests and fixtures no longer carry any person's name, household camera or room names, private LAN addresses, or account usernames — fixtures use generic example values (documentation-range addresses, example hosts). This changelog is condensed to one factual line per version. The GPU variant received the same scrub; its version stays at 1.12.52 (see the note at its 1.12.52 entry). Fresh installs are fully generic; anything an installer enters is saved on their own Home Assistant only.

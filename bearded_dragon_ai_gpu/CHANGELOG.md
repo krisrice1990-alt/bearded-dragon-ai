@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.57 — Live detection box names your pet on the live view (GPU variant, version unchanged)
+
+This variant received the same live-box change as the main variant's 1.12.57 (pet_name label with real confidence on the detection box and the "maybe" box, label flip near the frame top, box and caption kept through a brief stream stall), plus the same detector hardening the main variant received in 1.12.54 (a corrupt or unloadable model file now degrades to the motion fallback with the reason recorded, instead of raising the runtime's raw load error), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.56 — Fresh-defaulted scrub: no owner information ships with the add-on (GPU variant scrubbed, version unchanged)
 
 This variant received the same personal-information scrub as the main variant's 1.12.56 (pet_name option blank by default, generic fixtures and comments, condensed changelog), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.

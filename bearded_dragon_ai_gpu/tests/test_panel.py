@@ -3366,6 +3366,237 @@ class TestPanelDetectionOverlay(PanelStateCase):
                 ):
             self.assertIn(marker, text)
 
+    # -- live box label + stream surface (v1.12.57) --------------
+
+    def test_status_live_box_present_update_removal(self):
+        # The live-hero sequence the owner asked for, at status
+        # level: a detection appears (present), the next scan
+        # moves it (update — the box follows), a scan that
+        # sees nothing removes it. The pet_name setting rides
+        # in status settings the whole time (the page's chip
+        # reads it from there; it is never baked into code).
+        state = PanelState(
+            "camera.terrarium", "model", self.snaps, self.uncertain,
+            settings={"pet_name": "Biscuit"}, pet_name="Biscuit")
+        state.set_meta(confidence_threshold=0.45, uncertainty_low=0.20)
+        t3 = "2026-10-24T18:30:20-02:30"
+        state.update(
+            frame=b"\xff\xd8f", frame_at=self.T1,
+            detections=[self.det(0.87, (0.10, 0.20, 0.50, 0.60))],
+            candidate=None)
+        status = state.status()
+        self.assertEqual(status["settings"]["pet_name"], "Biscuit")
+        self.assertEqual(len(status["detections"]), 1)
+        self.assertEqual(status["detections"][0]["box"],
+                         [0.10, 0.20, 0.50, 0.60])
+        self.assertEqual(status["detections"][0]["confidence"], 0.87)
+        self.assertEqual(status["detection_frame_at"], self.T1)
+        state.update(
+            frame=b"\xff\xd8g", frame_at=self.T2,
+            detections=[self.det(0.92, (0.50, 0.02, 0.90, 0.40))],
+            candidate=None)
+        status = state.status()
+        self.assertEqual(len(status["detections"]), 1)
+        self.assertEqual(status["detections"][0]["box"],
+                         [0.50, 0.02, 0.90, 0.40])
+        self.assertEqual(status["detections"][0]["confidence"], 0.92)
+        self.assertEqual(status["detection_frame_at"], self.T2)
+        state.update(
+            frame=b"\xff\xd8h", frame_at=t3,
+            detections=[], candidate=None)
+        status = state.status()
+        self.assertEqual(status["detections"], [])
+        self.assertIsNone(status["live_candidate"])
+        self.assertEqual(status["detection_frame_at"], t3)
+
+    def test_page_pet_chip_flip_and_stream_flag_markers(self):
+        text = self.fetch_page()
+        for marker in (
+                # Pet-name chip: name read from the pet_name
+                # setting at paint time, both chip wordings.
+                "function detName",
+                "s.settings.pet_name",
+                '" — maybe · "',
+                # Label flip inside the box near the frame top.
+                "chip.style.top",
+                "b[1] < 0.07",
+                # Transient-gap stream flag: the hero's own
+                # live picture keeps stream treatment.
+                'im.dataset.kind === "live"',
+                'paintDetections($("herooverlay"), '
+                '$("herocaption"), s, stream)',
+                ):
+            self.assertIn(marker, text)
+        # No pet name is baked into the painter itself: with
+        # a blank pet_name (this state's default) the served
+        # painter slice carries no name at all — the name can
+        # only arrive via the setting.
+        from webui import _PAGE_HTML
+        start = _PAGE_HTML.index("function detName")
+        end = _PAGE_HTML.index("// Hero chips", start)
+        self.assertNotIn("Biscuit", _PAGE_HTML[start:end])
+
+    def test_live_hero_stream_painter_behaviour(self):
+        # Execute the SHIPPED painter (detName +
+        # paintDetections + renderHeroDetections, extracted
+        # from _PAGE_HTML, not a copy) under node with a DOM
+        # stub, and pin the live-stream behaviour end to end.
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node not installed")
+        from webui import _PAGE_HTML
+        script = _PAGE_HTML.split("<script>", 1)[1].split(
+            "</script>", 1)[0]
+        driver = r"""
+const fs = require("fs");
+const script = fs.readFileSync(process.argv[2], "utf8");
+const start = script.indexOf("function detName");
+const end = script.indexOf("// Hero chips", start);
+if (start < 0 || end < 0) { console.log("EXTRACT-FAIL"); process.exit(2); }
+const code = script.slice(start, end);
+function makeEl(id) {
+  const el = {id: id, children: [], style: {}, dataset: {},
+    className: "", textContent: "", hidden: false,
+    appendChild: function(c) { this.children.push(c); }};
+  Object.defineProperty(el, "innerHTML", {
+    get: function() { return ""; },
+    set: function(v) { if (v === "") this.children = []; }});
+  return el;
+}
+const overlay = makeEl("herooverlay");
+const caption = makeEl("herocaption"); caption.hidden = true;
+let heroImgs = [];
+const hero = {querySelectorAll: function(sel) {
+  return sel === "img" ? heroImgs : []; }};
+const registry = {herooverlay: overlay, herocaption: caption, hero: hero};
+global.$ = (id) => registry[id] || null;
+global.document = {createElement: function(tag) { return makeEl(tag); }};
+eval(code);
+const T1 = "2026-10-24T18:30:00-02:30";
+const T2 = "2026-10-24T18:30:10-02:30";
+function chipOf() {
+  return overlay.children.length && overlay.children[0].children.length
+    ? overlay.children[0].children[0] : null;
+}
+function snap() {
+  const chip = chipOf();
+  return {n: overlay.children.length,
+    cls: overlay.children.length ? overlay.children[0].className : "",
+    left: overlay.children.length ? overlay.children[0].style.left : "",
+    chip: chip ? chip.textContent : "",
+    chipTop: chip ? (chip.style.top || "") : "",
+    capHidden: caption.hidden, cap: caption.textContent};
+}
+const out = {};
+// PRESENT on the live stream: pet name + real %, caption on.
+renderHeroDetections({live: true, settings: {pet_name: "Biscuit"},
+  detections: [{label: "bearded_dragon", confidence: 0.87,
+    box: [0.10, 0.20, 0.50, 0.60]}], live_candidate: null,
+  detection_frame_at: T1, frame_at: T1});
+out.present = snap();
+// UPDATE: the next scan moves the box; top near the frame
+// top flips the label inside.
+renderHeroDetections({live: true, settings: {pet_name: "Biscuit"},
+  detections: [{label: "bearded_dragon", confidence: 0.92,
+    box: [0.50, 0.02, 0.90, 0.40]}], live_candidate: null,
+  detection_frame_at: T2, frame_at: T2});
+out.updated = snap();
+// REMOVAL: a scan that sees nothing paints nothing.
+renderHeroDetections({live: true, settings: {pet_name: "Biscuit"},
+  detections: [], live_candidate: null,
+  detection_frame_at: T2, frame_at: T2});
+out.removed = snap();
+// UNSURE on the stream: name + maybe wording, dashed class.
+renderHeroDetections({live: true, settings: {pet_name: "Biscuit"},
+  detections: [], live_candidate: {label: "bearded_dragon",
+    confidence: 0.35, box: [0.10, 0.20, 0.50, 0.60], uncertain: true},
+  detection_frame_at: T1, frame_at: T1});
+out.unsure = snap();
+// FALLBACK: blank pet_name uses the class label, both chips.
+renderHeroDetections({live: true, settings: {pet_name: ""},
+  detections: [{label: "bearded_dragon", confidence: 0.87,
+    box: [0.10, 0.20, 0.50, 0.60]}], live_candidate: null,
+  detection_frame_at: T1, frame_at: T1});
+out.fallback = snap();
+renderHeroDetections({live: true, settings: {pet_name: ""},
+  detections: [], live_candidate: {label: "bearded_dragon",
+    confidence: 0.35, box: [0.10, 0.20, 0.50, 0.60], uncertain: true},
+  detection_frame_at: T1, frame_at: T1});
+out.fallbackUnsure = snap();
+// MOTION is not the pet: its own label survives a set name.
+renderHeroDetections({live: true, settings: {pet_name: "Biscuit"},
+  detections: [{label: "motion", confidence: 0.50,
+    box: [0.10, 0.20, 0.50, 0.60]}], live_candidate: null,
+  detection_frame_at: T1, frame_at: T1});
+out.motion = snap();
+// GAP: s.live false but the hero still SHOWS the stream
+// picture (visible live img) — stream treatment survives:
+// box drawn despite frame mismatch, caption stays.
+heroImgs = [{dataset: {kind: "live"}, style: {visibility: ""}}];
+renderHeroDetections({live: false, settings: {pet_name: "Biscuit"},
+  detections: [{label: "bearded_dragon", confidence: 0.87,
+    box: [0.10, 0.20, 0.50, 0.60]}], live_candidate: null,
+  detection_frame_at: T1, frame_at: T2});
+out.gap = snap();
+// CONTROL: same mismatch over a still picture — no box.
+heroImgs = [{dataset: {kind: "frame"}, style: {visibility: ""}}];
+renderHeroDetections({live: false, settings: {pet_name: "Biscuit"},
+  detections: [{label: "bearded_dragon", confidence: 0.87,
+    box: [0.10, 0.20, 0.50, 0.60]}], live_candidate: null,
+  detection_frame_at: T1, frame_at: T2});
+out.stillsMismatch = snap();
+// STILLS PAIRED: matching frame — box drawn, no caption.
+renderHeroDetections({live: false, settings: {pet_name: "Biscuit"},
+  detections: [{label: "bearded_dragon", confidence: 0.87,
+    box: [0.10, 0.20, 0.50, 0.60]}], live_candidate: null,
+  detection_frame_at: T1, frame_at: T1});
+out.stillsPaired = snap();
+console.log(JSON.stringify(out));
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = os.path.join(tmp, "page.js")
+            driver_path = os.path.join(tmp, "driver.js")
+            with open(script_path, "w", encoding="utf-8") as fh:
+                fh.write(script)
+            with open(driver_path, "w", encoding="utf-8") as fh:
+                fh.write(driver)
+            proc = subprocess.run(
+                [node, driver_path, script_path],
+                capture_output=True, text=True, timeout=30)
+        if proc.returncode != 0:
+            raise AssertionError(
+                "node driver failed:\n%s\n%s" % (proc.stdout, proc.stderr))
+        out = json.loads(proc.stdout.strip().splitlines()[-1])
+        present = out["present"]
+        self.assertEqual(present["n"], 1)
+        self.assertEqual(present["chip"], "Biscuit · 87%")
+        self.assertEqual(present["chipTop"], "")
+        self.assertFalse(present["capHidden"])
+        self.assertIn(" check", present["cap"])
+        updated = out["updated"]
+        self.assertEqual(updated["n"], 1)
+        self.assertEqual(updated["left"], "50%")
+        self.assertEqual(updated["chip"], "Biscuit · 92%")
+        self.assertEqual(updated["chipTop"], "4px")
+        self.assertEqual(out["removed"]["n"], 0)
+        self.assertTrue(out["removed"]["capHidden"])
+        unsure = out["unsure"]
+        self.assertEqual(unsure["cls"], "detbox unsure")
+        self.assertEqual(unsure["chip"], "Biscuit — maybe · 35%")
+        self.assertEqual(out["fallback"]["chip"], "bearded dragon · 87%")
+        self.assertEqual(out["fallbackUnsure"]["chip"],
+                         "bearded dragon — maybe · 35%")
+        self.assertEqual(out["motion"]["chip"], "motion · 50%")
+        gap = out["gap"]
+        self.assertEqual(gap["n"], 1)
+        self.assertFalse(gap["capHidden"])
+        self.assertEqual(out["stillsMismatch"]["n"], 0)
+        paired = out["stillsPaired"]
+        self.assertEqual(paired["n"], 1)
+        self.assertTrue(paired["capHidden"])
+
 
 class TestWorkerDetectionWiring(PanelStateCase):
     """The worker hands each cycle's detections to the panel
