@@ -1,3 +1,15 @@
+## 1.12.52 — Scan-failed ProgrammingError fix: check-now no longer dies on the activity database
+
+Owner live failure 2026-10-26 22:31 NDT, Teach tab, after the 1.12.51 audio bar push: latest frame 22:31:04 IR night, Spike clearly visible top centre, frame fresh 22:31:13, Waiting 0, Lessons 47 boxed — yet check-now said "The immediate scan failed — nothing was registered. Try again. (reason: scan_failed, detail: ProgrammingError)" (reason text also duplicated by the panel JS).
+
+Root cause, reproduced in code before the fix: ActivityTracker is built in the worker thread, but check-now runs run_once() from the panel HTTP thread, and panel reports call today_snapshot()/timeline() from that thread too. sqlite3.connect() defaults to check_same_thread=True, so any tracker database use from the HTTP thread raised exactly "SQLite objects created in a thread can only be used in that same thread" — a ProgrammingError — and check-now caught it as scan_failed, even though Spike was visible. Timed scans run in the worker thread, so they did not hit it; check-now did, every time it touched the activity database.
+
+Fix (both builds):
+1. ActivityTracker now opens its database with check_same_thread=False and every public database-touching method (observe, today_snapshot, timeline, hourly_summary, daily_trend, record_event, confirm_event, log_feeding, list_feeding_log, export_all, backup_db, baseline, close) runs under one RLock, so timed cycles, check-now cycles and panel reads serialize on the same connection instead of raising. Internal observe -> _rollover calls nest under the same RLock.
+2. Panel JS no longer appends "(reason: X)" when the message already carries a reason, so a scan_failed message is shown once, with its exception detail, never duplicated. Messages without a reason still get one appended.
+
+Unchanged: detection thresholds, model, Learn/Kaggle, Teach, Zones, hub, audio, MQTT. No retraining, no model change. Not verified here: real Supervisor install, real Felisha check-now tap with Spike visible.
+
 ## 1.12.51 — Audio bar fix: bar/graph that actually moves, in silent too
 
 Owner complaint 2026-10-26 22:29 NDT, Live 1.12.50 on Felisha: "You got rid of the bar in the audio that show sound" — silent state showed only text + "RMS 0.0002", NO noise bar, NO noise graph. Owner clarification: "Yeah I want the graphic but it needs to be working. It wasn't working when you had it there."

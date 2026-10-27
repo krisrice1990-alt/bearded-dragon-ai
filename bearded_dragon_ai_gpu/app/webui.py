@@ -5829,7 +5829,7 @@ if (checkNowBtn) checkNowBtn.addEventListener("click", async () => {
     const res = await postWithTokenRetry("api/check-now", () => new URLSearchParams({token: FORM_TOKEN}));
     const out = res.out;
     if (msg){ msg.className = out.ok ? (out.found ? "ok" : "") : "err";
-      msg.textContent = (out.message || "") + (out.reason ? " (reason: " + out.reason + ")" : ""); }
+      msg.textContent = (out.message || "") + ((out.reason && !(out.message || "").includes("(reason:")) ? " (reason: " + out.reason + ")" : ""); }
   } catch (e) {
     if (msg){ msg.className = "err";
       msg.textContent = "The panel did not answer \u2014 nothing was registered."; }

@@ -50,6 +50,7 @@ keeps a small rolling set of database copies.
 from __future__ import annotations
 
 import csv
+import functools
 import glob
 import logging
 import math
@@ -57,6 +58,7 @@ import os
 import shutil
 import sqlite3
 import statistics
+import threading
 from datetime import datetime, time as dtime, timedelta
 
 log = logging.getLogger(__name__)
@@ -121,10 +123,36 @@ class _ClassState:
         self.unusual_fired_date: str | None = None
 
 
+def _db_locked(fn):
+    """Run a tracker method under its DB lock (see __init__).
+
+    The tracker is built in the worker thread, but check-now
+    runs run_once() from the panel HTTP thread, and panel
+    reports call today_snapshot()/timeline() from that thread
+    too. Without this, sqlite3 raises ProgrammingError
+    ("objects created in a thread can only be used in that
+    same thread") on every check-now scan that touches the
+    activity database — exactly the 22:31 live failure.
+    RLock, so internal calls (observe -> _rollover) nest.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        lock = getattr(self, "_db_lock", None)
+        if lock is None:
+            return fn(self, *args, **kwargs)
+        with lock:
+            return fn(self, *args, **kwargs)
+
+    return wrapper
+
+
 class ActivityTracker:
     """Per-class zone/session tracker with sqlite persistence."""
 
     def __init__(self, config: dict, db_path: str | None = None):
+        # Created before any DB use; see _db_locked above.
+        self._db_lock = threading.RLock()
         self.config = dict(config or {})
         self.basking_zone = self._zone(self.config.get("basking_zone"),
                                         [0.55, 0.05, 0.95, 0.45])
@@ -166,7 +194,7 @@ class ActivityTracker:
         self.last_rollover_date: str | None = None
         directory = os.path.dirname(os.path.abspath(self.db_path))
         os.makedirs(directory, exist_ok=True)
-        self._db = sqlite3.connect(self.db_path)
+        self._db = sqlite3.connect(self.db_path, check_same_thread=False)
         self._db.execute(
             """
             CREATE TABLE IF NOT EXISTS sessions (
@@ -287,6 +315,7 @@ class ActivityTracker:
         except (TypeError, ValueError):
             return list(default)
 
+    @_db_locked
     def close(self) -> None:
         try:
             self._db.commit()
@@ -358,6 +387,7 @@ class ActivityTracker:
                 )
             cursor = chunk_end
 
+    @_db_locked
     def record_event(self, ts: datetime, class_name: str, type_: str,
                      zone: str | None = None, detail: str = "",
                      confidence: float | None = None,
@@ -376,6 +406,7 @@ class ActivityTracker:
             log.exception("activity event record failed")
             return None
 
+    @_db_locked
     def confirm_event(self, event_id: int, verdict: str) -> bool:
         """Owner confirm/correct on a timeline event.
 
@@ -406,6 +437,7 @@ class ActivityTracker:
                          "not feeding.")
         return True
 
+    @_db_locked
     def log_feeding(self, ts, source: str = "manual",
                     note: str = "") -> int | None:
         """Add a manual feeding-log entry. `ts` is a datetime or ISO str."""
@@ -422,6 +454,7 @@ class ActivityTracker:
             log.exception("feeding log write failed")
             return None
 
+    @_db_locked
     def list_feeding_log(self, limit: int = 50) -> list[dict]:
         rows = self._db.execute(
             "SELECT id, ts, source, note, confirmed FROM feeding_log"
@@ -429,6 +462,7 @@ class ActivityTracker:
         return [{"id": r[0], "ts": r[1], "source": r[2], "note": r[3],
                  "confirmed": r[4]} for r in rows]
 
+    @_db_locked
     def timeline(self, class_name: str, limit: int = 50) -> list[dict]:
         rows = self._db.execute(
             "SELECT id, ts, class, type, zone, detail, confidence,"
@@ -439,6 +473,7 @@ class ActivityTracker:
                  "zone": r[4], "detail": r[5], "confidence": r[6],
                  "snapshot": r[7], "verdict": r[8]} for r in rows]
 
+    @_db_locked
     def hourly_summary(self, class_name: str,
                        date: str | None = None) -> list[dict]:
         """Hourly zone-time buckets for one day (default: today)."""
@@ -459,6 +494,7 @@ class ActivityTracker:
             out.append(entry)
         return out
 
+    @_db_locked
     def daily_trend(self, class_name: str, days: int = 7) -> list[dict]:
         """One row per recent day from daily_summaries, oldest first."""
         rows = self._db.execute(
@@ -613,6 +649,7 @@ class ActivityTracker:
                 st.basking_visits = 1
 
     # -- public API --------------------------------------------------------
+    @_db_locked
     def observe(self, now: datetime, class_name: str,
                 center: tuple[float, float] | None,
                 camera_ok: bool = True, confidence: float | None = None,
@@ -948,6 +985,7 @@ class ActivityTracker:
             })
 
     # -- export + backup -------------------------------------------------
+    @_db_locked
     def export_all(self) -> tuple[str, str]:
         """Write the full activity history to CSV in export_dir.
 
@@ -984,6 +1022,7 @@ class ActivityTracker:
         log.info("activity history exported to %s", self.export_dir)
         return summaries_path, sessions_path
 
+    @_db_locked
     def backup_db(self) -> str | None:
         """Copy the activity database into backup_dir.
 
@@ -1016,6 +1055,7 @@ class ActivityTracker:
         return dest
 
     # -- reporting -----------------------------------------------------------
+    @_db_locked
     def baseline(self, class_name: str, days: int = 14) -> dict | None:
         """Median routine over prior days (excluding today).
 
@@ -1050,6 +1090,7 @@ class ActivityTracker:
             return None
         return float(statistics.median(r[0] for r in rows))
 
+    @_db_locked
     def today_snapshot(self, class_name: str) -> dict:
         """Current zone + today's counters (minutes as floats)."""
         st = self._states.get(class_name)
