@@ -308,6 +308,7 @@ import camera_shift
 import object_move
 import object_suggest
 import feedback
+import kaggle_cycle
 import learn
 from camera_resolve import AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE
 from config import (ConfigError, parse_zones_json,
@@ -1052,6 +1053,7 @@ _PAGE_HTML = r"""
     <p id="learn-login-status"><span class="sub">Not signed in to Kaggle.</span></p>
     <p class="sub" id="learn-status-text">Learning is off.</p>
     <p class="sub" id="learn-nightly-text"></p>
+    <p class="sub" id="learn-dataset-text"></p>
     <p class="sub" id="learnmsg"></p>
     <div id="learn-advanced" hidden>
     <p class="sub">This is how the detector learns on its own. Kaggle has no
@@ -5921,6 +5923,17 @@ async function loadLearn(){
     if (nightlyEl){
       nightlyEl.textContent = (s.nightly && s.nightly.text) || "";
     }
+    // Dataset bootstrap record (v1.12.54): the dated outcome
+    // of the sign-in-time dataset check (created / migrated /
+    // ready / failed), built server-side into state so the
+    // panel and the reports say the same words.
+    const datasetEl = $("learn-dataset-text");
+    if (datasetEl){
+      datasetEl.textContent = (s.dataset && s.dataset.text)
+        ? (s.dataset.text
+           + (s.dataset.date ? " (" + s.dataset.date + ")" : ""))
+        : "";
+    }
   } catch (e) { /* panel still loading: leave the placeholder */ }
 }
 async function learnPost(path, params, msgEl){
@@ -6093,6 +6106,7 @@ class PanelState:
                  tracker=None, diagnostics_provider=None,
                  test_connection=None, learn_state_path: str = "", cage_objects_path: str = "",
                  learn_test_runner=None, learn_cycle_starter=None,
+                 learn_bootstrapper=None,
                  object_suggest_model_path: str = "", object_suggest_session=None):
         # "What to look for" chooser (v1.5.3): the folder the panel
         # scans, display-only, for model files the owner can pick
@@ -6188,6 +6202,13 @@ class PanelState:
         self._object_suggest_runs: int = 0
         self._learn_test_runner = learn_test_runner
         self._learn_cycle_starter = learn_cycle_starter
+        # Dataset bootstrap at sign-in (v1.12.54): a callable
+        # (username, key) -> outcome dict, injectable so tests
+        # never touch Kaggle. None means the real bootstrap —
+        # kaggle_cycle.ensure_dataset_ready on a background
+        # thread, using the just-typed key exactly like
+        # learn_test uses the test runner.
+        self._learn_bootstrapper = learn_bootstrapper
         self._diagnostics_last: dict | None = None
         # Frame-source history (v1.10.0, rebased v1.10.4):
         # every frame-source change the worker records,
@@ -6698,9 +6719,184 @@ class PanelState:
                 learn.load_state(self._learn_state_path), username)
             state["enabled"] = bool(self._settings.get("learn_enabled"))
             learn.save_state(self._learn_state_path, state)
+        # Dataset bootstrap (v1.12.54): the moment the owner
+        # puts their login in is the moment the dataset gets
+        # set up — see _kick_signin_bootstrap. It never fails
+        # the sign-in.
+        boot_note = self._kick_signin_bootstrap(username, key)
         return True, ("Signed in to Kaggle as " + username
                       + ". The app is restarting to apply it, "
-                        "like a Settings save.")
+                        "like a Settings save." + boot_note)
+
+    # ------------------------------------------------- dataset
+    # bootstrap at sign-in (v1.12.54). The owner asked for the
+    # dataset setup to happen "when you put in your login": a
+    # successful sign-in checks the cumulative Kaggle dataset
+    # and creates/seeds or migrates it from the app, so the
+    # old PC steps are gone. It is the SAME bootstrap the cycle
+    # runs (kaggle_cycle.ensure_dataset_ready) — one
+    # implementation, two triggers; the cycle stays as the
+    # backstop for sign-ins made before this version, and for
+    # an attempt here that failed or was cut short by the
+    # restart the sign-in itself triggers. Sign-in NEVER fails
+    # because the bootstrap failed: the outcome is recorded in
+    # learn state ("dataset") and shown in the Learn section.
+    def _kick_signin_bootstrap(self, username: str, key: str) -> str:
+        """Start the sign-in bootstrap; return the note for the
+        sign-in message. Raises nothing."""
+        if self._learn_bootstrapper is not None:
+            # Injected (tests / doubles): run inline — a double
+            # is instant, and the outcome is on record before
+            # sign-in answers.
+            outcome = self._bootstrap_outcome(username, key)
+            return " " + outcome["text"]
+        # Real path: the bootstrap can download and re-version
+        # a whole dataset — far too slow to hold the sign-in
+        # request open, and a Settings-style restart is already
+        # pending. It runs on a daemon thread and records its
+        # outcome in learn state; if the restart cuts it short,
+        # the state it may have left behind (an empty dataset
+        # shell, an uploaded version still processing) is
+        # exactly what the cycle-time bootstrap recognises and
+        # finishes — nothing is silently half-done.
+        try:
+            thread = threading.Thread(
+                target=self._bootstrap_outcome,
+                args=(username, key), daemon=True)
+            thread.start()
+        except Exception:  # noqa: BLE001 - sign-in must not fail
+            return (" The dataset check could not be started — "
+                    "it runs again at the next retrain.")
+        return (" Checking your training dataset now — the "
+                "result shows in the Learn section above.")
+
+    def _bootstrap_outcome(self, username: str, key: str) -> dict:
+        """Run the bootstrap (real or injected) and record the
+        plain-words outcome in learn state. Raises nothing.
+        An injected bootstrapper returns an ensure-style
+        result dict (or an outcome dict with "text"), or
+        raises — a raise is recorded as a failed check, never
+        as a failed sign-in."""
+        try:
+            if self._learn_bootstrapper is not None:
+                result = self._learn_bootstrapper(username, key)
+            else:
+                result = self._run_dataset_bootstrap(username, key)
+            if isinstance(result, dict) and result.get("text"):
+                outcome = {"action": str(result.get("action") or "ready"),
+                           "detail": str(result.get("detail") or ""),
+                           "text": str(result["text"])}
+            else:
+                outcome = self._dataset_outcome_from_result(result)
+        except kaggle_cycle.CycleError as exc:
+            if str(exc).startswith("no training dataset exists yet"):
+                outcome = {
+                    "action": "waiting", "detail": str(exc),
+                    "text": ("No training dataset yet — it will "
+                             "be created automatically once "
+                             "lessons are packaged, at the "
+                             "latest by the first retrain.")}
+            else:
+                outcome = self._dataset_failed_outcome(exc, key)
+        except Exception as exc:  # noqa: BLE001 - reported, never raised
+            outcome = self._dataset_failed_outcome(exc, key)
+        with self._lock:
+            state = learn.load_state(self._learn_state_path)
+            state["dataset"] = dict(
+                outcome, date=datetime.now().date().isoformat())
+            learn.save_state(self._learn_state_path, state)
+        return outcome
+
+    @staticmethod
+    def _dataset_failed_outcome(exc: Exception, key: str) -> dict:
+        reason = learn.scrub(str(exc), key)
+        return {"action": "failed", "detail": reason,
+                "text": ("Dataset check failed — " + reason
+                         + ". Your sign-in still worked; the "
+                           "check runs again at the next retrain.")}
+
+    @staticmethod
+    def _dataset_outcome_from_result(result) -> dict:
+        """Plain panel words for one ensure_dataset_ready result."""
+        action = (result or {}).get("action")
+        if action == "seeded":
+            return {"action": "created", "detail": "",
+                    "text": ("Training dataset created from the app "
+                             "and seeded with your packaged lessons "
+                             "— no PC step needed.")}
+        if action == "migrated":
+            stripped = int((result or {}).get("lamp_lines_stripped") or 0)
+            emptied = int((result or {}).get("emptied_excluded") or 0)
+            return {"action": "migrated", "detail": "",
+                    "text": ("Training dataset migrated to the "
+                             "current classes from the app "
+                             f"({stripped} heating-lamp labels "
+                             f"removed, {emptied} lamp-only "
+                             "pictures left out).")}
+        return {"action": "ready", "detail": "",
+                "text": ("Training dataset is ready — it already "
+                         "uses the current classes.")}
+
+    def _run_dataset_bootstrap(self, username: str, key: str) -> dict:
+        """The real sign-in bootstrap: ensure_dataset_ready
+        with upload=True (no cycle follows a sign-in, so a
+        migration or a shell-seed must land on Kaggle now).
+        The lessons package is staged only if the dataset
+        actually needs one — when the dataset is current or
+        old-format, the provider is never called and the
+        lessons watermark is never touched."""
+        state = learn.load_state(self._learn_state_path)
+        if state.get("cycle_running"):
+            return {"action": "deferred",
+                    "detail": "a retrain cycle is running",
+                    "text": ("A retrain cycle is running — it "
+                             "checks the training dataset itself.")}
+        base, package_dir, watermark_path = learn.learn_paths(
+            self._learn_state_path)
+
+        def provider():
+            # Same staging rules as Prepare (learn_prepare):
+            # merge now; if nothing new merged, a previously
+            # staged good package still counts — never clobber
+            # it, never pretend an empty package is a seed.
+            st = learn.load_state(self._learn_state_path)
+            old_pkg = st.get("package") if isinstance(
+                st.get("package"), dict) else None
+            old_good = bool(
+                old_pkg and st.get("status") == "prepared"
+                and int(old_pkg.get("merged") or 0) > 0
+                and os.path.isfile(os.path.join(package_dir, "data.yaml")))
+            try:
+                report = learn.merge_lessons(
+                    self.feedback_root, package_dir,
+                    watermark_path=watermark_path)
+            except FileNotFoundError:
+                return package_dir if old_good else None
+            if len(report["merged"]) == 0:
+                return package_dir if old_good else None
+            with self._lock:
+                st = learn.load_state(self._learn_state_path)
+                st["status"] = "prepared"
+                st["package"] = {
+                    "merged": len(report["merged"]),
+                    "skipped": len(report["skipped"]),
+                    "rebox_queue": len(report["rebox_queue"]),
+                    "days": report["days"],
+                    "split_days": report["split_days"],
+                    "per_class_merged": report.get("per_class_merged", {}),
+                    "per_class_by_split": report.get(
+                        "per_class_by_split", {}),
+                    "populated_classes": report.get(
+                        "populated_classes", []),
+                    "out_dir": package_dir,
+                }
+                learn.save_state(self._learn_state_path, st)
+            return package_dir
+
+        return kaggle_cycle.ensure_dataset_ready(
+            os.path.join(base, "bootstrap"),
+            self._learn_test_runner, username, key,
+            package_provider=provider, upload=True)
 
     def learn_test(self, username: str, key: str) -> tuple[bool, str]:
         # Tests the typed credentials only; saves nothing.

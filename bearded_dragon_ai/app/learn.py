@@ -156,6 +156,12 @@ def default_state() -> dict:
         # morning — never a key.
         "nightly": None, "last_nightly_date": None,
         "nightly_pending": False,
+        # Dataset bootstrap (v1.12.54): the last sign-in-time
+        # bootstrap outcome for the panel Learn section —
+        # {"action": ready/created/migrated/waiting/failed/
+        # deferred, "detail", "text", "date"}. Plain words
+        # only, never a key.
+        "dataset": None,
     }
 
 
@@ -190,7 +196,8 @@ def public_state(state: dict) -> dict:
         "status", "enabled", "username", "token_set", "trigger",
         "last_cycle", "candidate", "previous_model", "gate_report",
         "last_error", "package", "last_trigger_check",
-        "cycle", "cycle_running", "nightly", "last_nightly_date")}
+        "cycle", "cycle_running", "nightly", "last_nightly_date",
+        "dataset")}
     # Candidate / previous hold paths + SHAs only; assert no key text.
     return out
 

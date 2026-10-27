@@ -1988,6 +1988,15 @@ class Worker:
             gate = (result.get("gate") or {}) if isinstance(result, dict) else {}
             outcome = gate.get("outcome") if isinstance(gate, dict) else None
             status = result.get("status") if isinstance(result, dict) else None
+            # Bootstrap (v1.12.54): if this run created or
+            # migrated the training dataset, the morning record
+            # names it — the owner should not have to guess
+            # that the old PC steps happened in the app.
+            boot = (str(result.get("bootstrap") or "")
+                    if isinstance(result, dict) else "")
+
+            def _with_boot(text):
+                return (text + " " + boot) if boot else text
             if status == "awaiting_approval" and outcome == "PASS":
                 if not bool(self.config.get("learn_auto_promote")):
                     # The owner flipped Auto-promote off mid-cycle:
@@ -1995,7 +2004,8 @@ class Worker:
                     # for manual approval like before.
                     state = learn.record_nightly(
                         state, "held",
-                        "Auto-promote is off — candidate awaits approval",
+                        _with_boot("Auto-promote is off — candidate "
+                                   "awaits approval"),
                         day)
                 else:
                     ok, message = self._maybe_auto_promote(result)
@@ -2005,28 +2015,30 @@ class Worker:
                         version = str(promoted.get("model_version") or "")
                         detail = version or "new model"
                         state = learn.record_nightly(
-                            state, "installed", detail, day)
+                            state, "installed", _with_boot(detail), day)
                     else:
                         state = learn.record_nightly(
-                            state, "failed", message, day)
+                            state, "failed", _with_boot(message), day)
             elif status == "awaiting_approval":
                 # NEEDS_HUMAN_REVIEW (or an unknown outcome):
                 # held for the owner, candidate stays put.
                 reasons = "; ".join(
                     str(r) for r in (gate.get("reasons") or []))
                 detail = reasons or "needs a human review"
-                state = learn.record_nightly(state, "held", detail, day)
+                state = learn.record_nightly(
+                    state, "held", _with_boot(detail), day)
             elif isinstance(gate, dict) and outcome == "REFUSE":
                 reasons = "; ".join(
                     str(r) for r in (gate.get("reasons") or []))
                 state = learn.record_nightly(
                     state, "refused",
-                    reasons or "gate refused", day)
+                    _with_boot(reasons or "gate refused"), day)
             else:
                 reason = (result.get("reason") if isinstance(result, dict)
                           else None) or str(
                               state.get("last_error") or "unknown reason")
-                state = learn.record_nightly(state, "failed", reason, day)
+                state = learn.record_nightly(
+                    state, "failed", _with_boot(reason), day)
             learn.save_state(learn.DEFAULT_STATE_PATH, state)
             log.info("learn nightly record: %s", state["nightly"]["text"])
         except Exception:

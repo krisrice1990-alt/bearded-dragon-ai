@@ -190,9 +190,20 @@ class OnnxDetector:
             raise DetectorUnavailable(
                 "onnxruntime is not installed in this build"
             ) from exc
-        self._session = ort.InferenceSession(
-            model_path, providers=["CPUExecutionProvider"]
-        )
+        try:
+            self._session = ort.InferenceSession(
+                model_path, providers=["CPUExecutionProvider"]
+            )
+        except Exception as exc:
+            # A corrupt or otherwise unloadable model file must
+            # degrade exactly like a missing one (v1.12.54): the
+            # runtime's raw load error (InvalidProtobuf and
+            # friends) becomes DetectorUnavailable, so
+            # make_detector falls back to motion and records why
+            # — it must never escape as an unhandled exception.
+            raise DetectorUnavailable(
+                f"model could not be loaded from {model_path}: {exc}"
+            ) from exc
         # Inference provider, probed from the live session
         # (v1.12.0): the provider actually in use, reported in
         # diagnostics — never a claimed GPU. Only CPU is ever

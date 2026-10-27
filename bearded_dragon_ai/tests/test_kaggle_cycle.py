@@ -220,12 +220,25 @@ class TestSyncAndVersion(CycleCase):
         self.assertTrue(os.path.isfile(
             os.path.join(synced["merged_dir"], "dataset-metadata.json")))
 
-    def test_sync_without_dataset_fails_cleanly(self):
+    def test_sync_without_dataset_and_create_unavailable_fails_cleanly(self):
+        # v1.12.54: a missing dataset no longer refuses with
+        # "seed it from a PC" — sync first tries to create +
+        # seed it from the app. The stock fake's CLI cannot
+        # create (unknown command), so the failure is still a
+        # clean CycleError naming the create step, and nothing
+        # is versioned or trained on. (The create-capable path
+        # is covered in test_learn_bootstrap.py.)
         fake = FakeKaggle(existing_tree={})
-        with self.assertRaises(kaggle_cycle.DatasetMissing):
+        new_pkg = os.path.join(self.base, "newpkg")
+        _write_tree(new_pkg, {"train": ["n1"], "valid": [], "test": []})
+        with self.assertRaises(kaggle_cycle.CycleError) as ctx:
             kaggle_cycle.sync_cumulative_dataset(
-                os.path.join(self.base, "staging"),
-                os.path.join(self.base, "newpkg"), fake, USER, KEY)
+                os.path.join(self.base, "staging"), new_pkg,
+                fake, USER, KEY)
+        self.assertIn("dataset create failed", str(ctx.exception))
+        self.assertFalse(any(c[1:3] == ["datasets", "version"]
+                             for c in fake.calls))
+        self.assertEqual(fake.push_count, 0)
 
     def test_version_returns_new_number(self):
         fake = FakeKaggle(existing_tree={"train": ["a"], "valid": ["b"],

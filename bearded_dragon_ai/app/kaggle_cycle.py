@@ -14,9 +14,15 @@ Design corrections baked in (from the train-step research):
   The cycle syncs ONE cumulative dataset: download the
   current version, overlay new lessons without overwriting
   a stem, re-validate, rewrite data.yaml, then version.
-  If no dataset exists, the cycle fails cleanly with
-  "seed the dataset first (PC route)" — it never trains
-  on lessons alone.
+  The dataset bootstraps itself (v1.12.54, see
+  ``ensure_dataset_ready``): a missing dataset is created
+  private and seeded with the packaged lessons from the
+  app — no PC step — and an old-format dataset (the
+  heating_lamp registry) is migrated in the app, stripping
+  the lamp lines exactly as the PC migration tool defined.
+  The cycle never trains on lessons alone: seeding creates
+  the cumulative dataset FIRST, and the same run then
+  syncs against it.
 - Kernel metadata has no dataset-version field, so a
   kernel trains on whatever version is current when its
   session starts. The cycle therefore polls ``datasets
@@ -56,6 +62,12 @@ import learn
 from evaluate import evaluate_onnx
 
 DATASET_SLUG_SUFFIX = "animal-detector-dataset"
+#: The pre-merge bootstrap registry (the dataset the PC route
+#: originally seeded). Class ids are positional: 1 was
+#: heating_lamp then and is rock now, so an old-format tree
+#: must be migrated (lamp lines stripped) before its labels
+#: can be read under learn.CLASSES. See _migrate_tree_in_place.
+OLD_CLASSES = ["bearded_dragon", "heating_lamp"]
 KERNEL_TIMEOUT_S = 14400
 POLL_INTERVAL_S = 300
 POLL_DEADLINE_S = 21600
@@ -214,14 +226,20 @@ def _tree_size(path: str) -> int:
     return total
 
 
+def _data_yaml_text() -> str:
+    """The merged-registry data.yaml, byte-identical to what
+    merge_lessons writes into a package."""
+    return ("train: train/images\nval: valid/images\n"
+            "test: test/images\nnames:\n" + "".join(
+                f"  {i}: {name}\n"
+                for i, name in enumerate(learn.CLASSES)))
+
+
 def _write_dataset_files(staging_dir: str, ref: str) -> str:
     """data.yaml (same layout merge_lessons writes) +
     dataset-metadata.json + private README. Returns the
     data.yaml SHA-256 the kernel summary must match."""
-    yaml_text = ("train: train/images\nval: valid/images\n"
-                 "test: test/images\nnames:\n" + "".join(
-                     f"  {i}: {name}\n"
-                     for i, name in enumerate(learn.CLASSES)))
+    yaml_text = _data_yaml_text()
     with open(os.path.join(staging_dir, "data.yaml"), "w",
               encoding="utf-8") as fh:
         fh.write(yaml_text)
@@ -236,27 +254,266 @@ def _write_dataset_files(staging_dir: str, ref: str) -> str:
     return learn._sha256(os.path.join(staging_dir, "data.yaml"))
 
 
+def _count_tree_images(tree_dir: str) -> int:
+    total = 0
+    for split in ("train", "valid", "test"):
+        img_dir = os.path.join(tree_dir, split, "images")
+        if os.path.isdir(img_dir):
+            total += len([n for n in os.listdir(img_dir)
+                          if n.lower().endswith((".jpg", ".jpeg", ".png"))])
+    return total
+
+
+def _migrate_tree_in_place(tree_dir: str) -> dict:
+    """Migrate a downloaded OLD-registry tree (a staging copy —
+    the dataset on Kaggle is untouched until a version upload)
+    to the merged registry, exactly as the PC migration tool
+    (tools/bootstrap_migration) defines: strip class-1
+    heating_lamp lines; dragon lines need no remapping (class
+    0 in both registries). An image left with no lines is
+    EXCLUDED from the tree — never kept as an empty-label
+    negative, because the old lamp-only annotation cannot
+    prove nothing taught is in the frame (the PC tool
+    quarantines those images; here they stay in the previous
+    dataset version). Anything unexpected — a missing split,
+    unpaired stems, a malformed line, a class id other than
+    0/1 — raises CycleError: the migration never guesses.
+    Returns {"lamp_lines_stripped": n, "emptied_excluded": m}."""
+    stripped = 0
+    emptied = 0
+    for split in ("train", "valid", "test"):
+        img_dir = os.path.join(tree_dir, split, "images")
+        lbl_dir = os.path.join(tree_dir, split, "labels")
+        if not os.path.isdir(img_dir) or not os.path.isdir(lbl_dir):
+            raise CycleError(
+                f"old-format dataset is missing {split} images/labels "
+                "— refusing to migrate it")
+        imgs = {os.path.splitext(n)[0] for n in os.listdir(img_dir)
+                if n.lower().endswith((".jpg", ".jpeg", ".png"))}
+        lbls = {os.path.splitext(n)[0] for n in os.listdir(lbl_dir)
+                if n.endswith(".txt")}
+        if imgs != lbls:
+            raise CycleError(
+                f"old-format dataset: {split} split image/label stems "
+                "do not pair — refusing to migrate it")
+        for stem in sorted(lbls):
+            lbl_path = os.path.join(lbl_dir, stem + ".txt")
+            with open(lbl_path, encoding="utf-8") as fh:
+                lines = [ln for ln in fh if ln.strip()]
+            kept = []
+            for line in lines:
+                parts = line.split()
+                if len(parts) != 5:
+                    raise CycleError(
+                        f"old-format dataset: {split}/{stem}.txt label "
+                        "line is not 5-field — refusing to migrate it")
+                try:
+                    cid = int(parts[0])
+                    vals = [float(p) for p in parts[1:]]
+                except ValueError:
+                    raise CycleError(
+                        f"old-format dataset: {split}/{stem}.txt has a "
+                        "non-numeric label — refusing to migrate it")
+                if cid not in (0, 1):
+                    raise CycleError(
+                        f"old-format dataset holds an unexpected class "
+                        f"id {cid} in {split}/{stem}.txt — refusing to "
+                        "guess a migration")
+                if any(v < 0.0 or v > 1.0 for v in vals):
+                    raise CycleError(
+                        f"old-format dataset: {split}/{stem}.txt "
+                        "coordinate out of [0, 1] — refusing to migrate it")
+                if cid == 1:
+                    stripped += 1
+                else:
+                    kept.append(line)
+            if kept:
+                with open(lbl_path, "w", encoding="utf-8") as fh:
+                    fh.writelines(kept)
+            else:
+                emptied += 1
+                # Exclude the image with its label: an unpaired
+                # image would fail the sync's validation, and
+                # keeping it beside an empty label is exactly
+                # the unproven negative the migration forbids.
+                os.remove(lbl_path)
+                for name in os.listdir(img_dir):
+                    if os.path.splitext(name)[0] == stem:
+                        os.remove(os.path.join(img_dir, name))
+    with open(os.path.join(tree_dir, "data.yaml"), "w",
+              encoding="utf-8") as fh:
+        fh.write(_data_yaml_text())
+    return {"lamp_lines_stripped": stripped, "emptied_excluded": emptied}
+
+
+def _create_dataset(seed_dir: str, runner, username: str, key: str) -> None:
+    """Create the dataset from a staged tree. Privacy is set
+    HERE, at creation: the CLI creates private by default (no
+    -u flag — the standing rule in the module docstring), and
+    the caller verifies is_private before relying on it."""
+    proc, out, err = _run(
+        runner, ["kaggle", "datasets", "create", "-p", seed_dir],
+        username, key)
+    if getattr(proc, "returncode", 1) != 0:
+        raise CycleError(
+            "dataset create failed: " + (out + err).strip()[:200])
+
+
+def _provider_package(package_provider) -> str:
+    pkg = package_provider() if package_provider is not None else None
+    if not pkg or not os.path.isdir(str(pkg)):
+        raise CycleError(
+            "no training dataset exists yet and there are no "
+            "packaged lessons to seed it with — the dataset is "
+            "created automatically once lessons are packaged")
+    return str(pkg)
+
+
+def _seed_new_dataset(staging_dir: str, sync_dir: str, ref: str,
+                      runner, username: str, key: str,
+                      package_provider) -> dict:
+    """Create the cumulative dataset, private, seeded with the
+    packaged lessons (v1.12.54 — the old PC seeding step, done
+    by the app). The seeded tree becomes the sync copy, so the
+    same run syncs against it and proceeds to training."""
+    pkg = _provider_package(package_provider)
+    seed_dir = os.path.join(staging_dir, "seed")
+    if os.path.isdir(seed_dir):
+        shutil.rmtree(seed_dir)
+    shutil.copytree(pkg, seed_dir)
+    _validate_tree(seed_dir)
+    _write_dataset_files(seed_dir, ref)
+    _create_dataset(seed_dir, runner, username, key)
+    if not verify_dataset_private(runner, username, key, ref):
+        raise PrivacyRefused(
+            "the new dataset could not be verified private — "
+            "refusing to use it until its privacy can be confirmed")
+    if os.path.isdir(sync_dir):
+        shutil.rmtree(sync_dir)
+    shutil.copytree(seed_dir, sync_dir)
+    return {"action": "seeded", "ref": ref, "version": 1,
+            "lamp_lines_stripped": 0, "emptied_excluded": 0}
+
+
+def ensure_dataset_ready(staging_dir: str, runner, username: str,
+                         key: str, package_provider=None,
+                         upload: bool = False,
+                         sleep=time.sleep) -> dict:
+    """Bootstrap (v1.12.54): make the cumulative dataset exist
+    and be in the merged class registry, so neither a cycle
+    nor a sign-in needs a PC step. Downloads the current
+    dataset into staging_dir/current (the caller's sync reuses
+    that copy) and returns {"action", "ref", "version",
+    "lamp_lines_stripped", "emptied_excluded"}:
+
+    - current-format dataset -> action "none".
+    - old-format (heating_lamp registry) -> migrated in the
+      staging copy (see _migrate_tree_in_place); with
+      upload=True the migrated tree is also versioned onto
+      the dataset now (the sign-in path — no cycle follows);
+      with upload=False the caller's own version step uploads
+      it together with the new lessons (the cycle path).
+    - dataset exists but holds no images and no readable
+      data.yaml (the shell an interrupted create can leave
+      behind) -> seeded from the package now, same upload
+      split; the next run recognises this state instead of
+      mistaking it for a usable dataset.
+    - no dataset at all -> created PRIVATE and seeded with
+      the package (see _seed_new_dataset), privacy verified
+      before returning.
+    - a class list that is neither registry -> CycleError.
+      Nothing is trained on and nothing is guessed.
+
+    package_provider() returns the packaged-lessons dir to
+    seed with, or None when there are no lessons yet."""
+    runner = runner or _default_runner
+    ref = dataset_ref(username)
+    sync_dir = os.path.join(staging_dir, "current")
+    # A stale local copy from a crashed run must never be
+    # mistaken for the remote state (it could mask a missing
+    # dataset), so the download target starts empty.
+    if os.path.isdir(sync_dir):
+        shutil.rmtree(sync_dir)
+    os.makedirs(sync_dir, exist_ok=True)
+    proc, _out, _err = _run(
+        runner, ["kaggle", "datasets", "download", ref,
+                 "--unzip", "-p", sync_dir], username, key)
+    if getattr(proc, "returncode", 1) != 0:
+        return _seed_new_dataset(staging_dir, sync_dir, ref, runner,
+                                 username, key, package_provider)
+    names = _parse_data_yaml_names(os.path.join(sync_dir, "data.yaml"))
+    if names == list(learn.CLASSES):
+        return {"action": "none", "ref": ref, "version": None,
+                "lamp_lines_stripped": 0, "emptied_excluded": 0}
+    if names == OLD_CLASSES:
+        counts = _migrate_tree_in_place(sync_dir)
+        version = None
+        if upload:
+            version = version_dataset(
+                sync_dir, runner, username, key,
+                "migrate training dataset to the merged class "
+                "registry (from the app)", sleep=sleep)
+        return {"action": "migrated", "ref": ref, "version": version,
+                **counts}
+    if names is None and _count_tree_images(sync_dir) == 0:
+        pkg = _provider_package(package_provider)
+        shutil.rmtree(sync_dir)
+        shutil.copytree(pkg, sync_dir)
+        _write_dataset_files(sync_dir, ref)
+        version = None
+        if upload:
+            version = version_dataset(
+                sync_dir, runner, username, key,
+                "seed training dataset from the app", sleep=sleep)
+        return {"action": "seeded", "ref": ref, "version": version,
+                "lamp_lines_stripped": 0, "emptied_excluded": 0}
+    if names is not None:
+        raise CycleError(
+            "the training dataset's class list is neither the "
+            "old heating_lamp registry nor the merged one "
+            f"(found {names}) — it cannot be migrated "
+            "automatically, and training on it under the wrong "
+            "class names is refused")
+    # names unreadable but images present: the shipped cycles
+    # accepted this (sync rewrites data.yaml at the end) — the
+    # sync's own validation remains the judge.
+    return {"action": "none", "ref": ref, "version": None,
+            "lamp_lines_stripped": 0, "emptied_excluded": 0}
+
+
+def bootstrap_text(result: dict | None) -> str | None:
+    """Plain sentence naming the bootstrap action a run took,
+    for the cycle result and the morning record. None when
+    the dataset was already current — nothing to report."""
+    if not isinstance(result, dict):
+        return None
+    action = result.get("action")
+    if action == "seeded":
+        return ("Seeded the training dataset from the app "
+                "— no PC step needed")
+    if action == "migrated":
+        stripped = int(result.get("lamp_lines_stripped") or 0)
+        emptied = int(result.get("emptied_excluded") or 0)
+        return ("Migrated the training dataset to the current "
+                "classes from the app "
+                f"({stripped} heating-lamp labels removed, "
+                f"{emptied} lamp-only pictures left out)")
+    return None
+
+
 def sync_cumulative_dataset(staging_dir: str, new_package_dir: str,
                             runner, username: str, key: str) -> dict:
     """Download the current dataset, overlay the new package
     without overwriting a stem, validate, rewrite metadata.
-    Returns {ref, data_yaml_sha256, counts}. Raises
-    DatasetMissing (no dataset to build on) or CycleError."""
+    The dataset is bootstrapped first (ensure_dataset_ready):
+    created + seeded when missing, migrated when old-format.
+    Returns {ref, data_yaml_sha256, counts, bootstrap}.
+    Raises CycleError on any failure — nothing trains."""
     ref = dataset_ref(username)
+    boot = ensure_dataset_ready(
+        staging_dir, runner, username, key,
+        package_provider=lambda: new_package_dir)
     sync_dir = os.path.join(staging_dir, "current")
-    os.makedirs(sync_dir, exist_ok=True)
-    try:
-        proc, _out, _err = _run(
-            runner, ["kaggle", "datasets", "download", ref,
-                     "--unzip", "-p", sync_dir], username, key)
-    except CliMissing:
-        raise
-    if getattr(proc, "returncode", 1) != 0:
-        raise DatasetMissing(
-            "No private dataset exists yet — run the PC packaging "
-            "once to seed the private dataset (it holds the "
-            "bootstrap set, which is not in the add-on image). "
-            "Training on lessons alone is not allowed.")
     # Disk preflight before staging a second full copy: the
     # download + the staged tree + the upload zip need room.
     need = 3 * (_tree_size(sync_dir) + _tree_size(new_package_dir))
@@ -302,7 +559,8 @@ def sync_cumulative_dataset(staging_dir: str, new_package_dir: str,
             n for n in os.listdir(os.path.join(merged_dir, split, "images"))
             if n.lower().endswith((".jpg", ".jpeg", ".png"))])
     return {"ref": ref, "data_yaml_sha256": data_hash, "counts": counts,
-            "merged_dir": merged_dir, "skipped_existing": skipped}
+            "merged_dir": merged_dir, "skipped_existing": skipped,
+            "bootstrap": boot}
 
 
 def version_dataset(merged_dir: str, runner, username: str, key: str,
@@ -659,6 +917,11 @@ def run_train_cycle(config: dict, feedback_root: str, state_path: str,
         synced = sync_cumulative_dataset(
             os.path.join(work_dir, "dataset"), package_dir,
             runner, username, key)
+        # Bootstrap (v1.12.54): if this run had to create or
+        # migrate the dataset, name it in the result and the
+        # last-cycle record — the morning record and the panel
+        # reports surface it from here.
+        boot_text = bootstrap_text(synced.get("bootstrap"))
         if not verify_dataset_private(runner, username, key, synced["ref"]):
             raise PrivacyRefused(
                 "dataset privacy could not be verified private — "
@@ -712,7 +975,8 @@ def run_train_cycle(config: dict, feedback_root: str, state_path: str,
             state["gate_report"] = gate
             learn.save_state(state_path, state)
             return {"ok": False, "status": "failed",
-                    "reason": state["last_error"]}
+                    "reason": state["last_error"],
+                    "bootstrap": boot_text}
         state["cycle_running"] = False
         state["status"] = "awaiting_approval"
         state["candidate"] = {
@@ -725,9 +989,11 @@ def run_train_cycle(config: dict, feedback_root: str, state_path: str,
         state["gate_report"] = gate
         state["last_cycle"] = {"date": day, "outcome": gate["outcome"],
                                "run_slug": run_slug,
-                               "dataset_version": version}
+                               "dataset_version": version,
+                               "bootstrap": boot_text}
         learn.save_state(state_path, state)
-        return {"ok": True, "status": "awaiting_approval", "gate": gate}
+        return {"ok": True, "status": "awaiting_approval", "gate": gate,
+                "bootstrap": boot_text}
     except CycleError as exc:
         state["cycle_running"] = False
         state["status"] = "failed"
