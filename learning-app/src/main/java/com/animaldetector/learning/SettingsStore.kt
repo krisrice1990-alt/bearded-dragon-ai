@@ -4,63 +4,42 @@ import android.content.Context
 import android.content.SharedPreferences
 
 /**
- * All connection settings in app-private SharedPreferences.
- * Secrets (HA token, MQTT password, Tapo camera-account password) live ONLY
- * here: never logged, never written to exports/backups, never hardcoded.
+ * v2 settings: the pairing payload (stored whole, exactly as received
+ * from Home Assistant) + update state + last-send time. That's all —
+ * the v0.1.x HA address/token, MQTT and Tapo fields are gone; the old
+ * keys are abandoned in place in the same prefs file (harmless) and
+ * never read again. Secrets live ONLY here: never logged, never
+ * written to exports/backups, never hardcoded.
  */
 class SettingsStore(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    var haBaseUrl: String
-        get() = prefs.getString("ha_base_url", "") ?: ""
-        set(v) = prefs.edit().putString("ha_base_url", normalizeHaUrl(v)).apply()
-    var haToken: String
-        get() = prefs.getString("ha_token", "") ?: ""
-        set(v) = prefs.edit().putString("ha_token", v.trim()).apply()
-    var cameraEntity: String
-        get() = prefs.getString("camera_entity", "camera.terrarium") ?: "camera.terrarium"
-        set(v) = prefs.edit().putString("camera_entity", v.trim()).apply()
+    /** The raw pairing payload JSON, or null when not paired. */
+    var pairingJson: String?
+        get() = prefs.getString("pairing_json", null)
+        set(v) = prefs.edit().putString("pairing_json", v).apply()
 
-    var mqttHost: String
-        get() = prefs.getString("mqtt_host", "") ?: ""
-        set(v) = prefs.edit().putString("mqtt_host", v.trim()).apply()
-    var mqttPort: Int
-        get() = prefs.getInt("mqtt_port", 1883)
-        set(v) = prefs.edit().putInt("mqtt_port", v).apply()
-    var mqttUseTls: Boolean
-        get() = prefs.getBoolean("mqtt_tls", false)
-        set(v) = prefs.edit().putBoolean("mqtt_tls", v).apply()
-    var mqttUsername: String
-        get() = prefs.getString("mqtt_user", "") ?: ""
-        set(v) = prefs.edit().putString("mqtt_user", v).apply()
-    var mqttPassword: String
-        get() = prefs.getString("mqtt_pass", "") ?: ""
-        set(v) = prefs.edit().putString("mqtt_pass", v).apply()
+    fun pairing(): Pairing? = pairingJson?.let { Pairing.parseJson(it) }
 
-    var tapoIp: String
-        get() = prefs.getString("tapo_ip", "") ?: ""
-        set(v) = prefs.edit().putString("tapo_ip", v.trim()).apply()
-    var tapoUser: String
-        get() = prefs.getString("tapo_user", "") ?: ""
-        set(v) = prefs.edit().putString("tapo_user", v).apply()
-    var tapoPass: String
-        get() = prefs.getString("tapo_pass", "") ?: ""
-        set(v) = prefs.edit().putString("tapo_pass", v).apply()
+    fun storePairing(json: String): Pairing? {
+        val p = Pairing.parseJson(json) ?: return null
+        pairingJson = json
+        return p
+    }
 
-    var modelName: String
-        get() = prefs.getString("model_name", "bearded_dragon.onnx") ?: "bearded_dragon.onnx"
-        set(v) = prefs.edit().putString("model_name", v.trim()).apply()
-    var modelVersion: String
-        get() = prefs.getString("model_version", "v1") ?: "v1"
-        set(v) = prefs.edit().putString("model_version", v.trim()).apply()
+    fun clearPairing() {
+        prefs.edit().remove("pairing_json").apply()
+    }
+
+    fun isPaired(): Boolean = pairing() != null
 
     var lastSyncAt: String?
         get() = prefs.getString("last_sync_at", null)
         set(v) = prefs.edit().putString("last_sync_at", v).apply()
 
-    // In-app update state (Settings → Updates): when the last check ran,
-    // and the raw manifest JSON of an available update, if any.
+    // In-app update state (cog screen → Updates): when the last check
+    // ran, and the raw manifest JSON of an available update, if any.
     var updateLastChecked: String?
         get() = prefs.getString("update_last_checked", null)
         set(v) = prefs.edit().putString("update_last_checked", v).apply()
@@ -68,43 +47,13 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("update_manifest_json", null)
         set(v) = prefs.edit().putString("update_manifest_json", v).apply()
 
-    // Enclosure border remembered per camera (v0.1.6): stored "x,y,w,h".
-    // Cameras don't move, so one border per camera serves every capture;
-    // drawing it once on any example pre-fills it for the rest.
-    fun borderFor(cameraId: String): YoloBox? {
-        val raw = prefs.getString("border_$cameraId", null) ?: return null
-        val p = raw.split(",").mapNotNull { it.toFloatOrNull() }
-        if (p.size != 4) return null
-        val b = YoloBox(p[0], p[1], p[2], p[3])
-        return if (b.isValid()) b else null
-    }
+    /** True when this install still carries v0.1.x connection settings —
+     *  used once to show the "the app changed" explainer (DESIGN.md §4). */
+    fun hasLegacySettings(): Boolean =
+        !prefs.getString("ha_base_url", null).isNullOrEmpty() ||
+            !prefs.getString("mqtt_host", null).isNullOrEmpty()
 
-    fun setBorderFor(cameraId: String, border: YoloBox?) {
-        val key = "border_$cameraId"
-        if (border == null) prefs.edit().remove(key).apply()
-        else prefs.edit().putString(key, "${border.x},${border.y},${border.w},${border.h}").apply()
-    }
-
-    fun tapoRtspUrl(): String? {
-        if (tapoIp.isEmpty() || tapoUser.isEmpty()) return null
-        return "rtsp://${tapoUser}:${tapoPass}@${tapoIp}:554/stream1"
-    }
-
-    fun haConfigured(): Boolean = haBaseUrl.isNotEmpty() && haToken.isNotEmpty()
-    fun mqttConfigured(): Boolean = mqttHost.isNotEmpty()
-
-    companion object {
-        /**
-         * Forgiving HA address entry: people paste "192.168.1.10:8123",
-         * "homeassistant.local:8123/", or even ".../api". Normalise to a
-         * bare base URL with a scheme and no trailing slash / /api.
-         */
-        fun normalizeHaUrl(raw: String): String {
-            var u = raw.trim().trimEnd('/')
-            if (u.isEmpty()) return u
-            if (!u.startsWith("http://") && !u.startsWith("https://")) u = "http://$u"
-            if (u.endsWith("/api")) u = u.dropLast(4).trimEnd('/')
-            return u
-        }
-    }
+    var v2IntroShown: Boolean
+        get() = prefs.getBoolean("v2_intro_shown", false)
+        set(v) = prefs.edit().putBoolean("v2_intro_shown", v).apply()
 }
