@@ -2,35 +2,80 @@ package com.animaldetector.learning
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.view.View
-import android.view.ViewGroup
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.io.File
+import java.util.UUID
 import kotlin.concurrent.thread
 
+/**
+ * Home (DESIGN.md §4 screen 2): one job — "Take a photo of <pet>".
+ * Also the pairing entry point: the HA panel's Connect button opens
+ * this app with a dragonlearning://pair link; the payload is stored
+ * here and verified on the Connect screen before anything claims to
+ * be connected.
+ */
 class MainActivity : Activity() {
     private lateinit var settings: SettingsStore
     private lateinit var statusText: TextView
-    private lateinit var dotHolder: LinearLayout
-    private lateinit var preview: ImageView
-    private lateinit var setupHint: TextView
+    private lateinit var queueChip: TextView
+    private lateinit var introBanner: TextView
     private lateinit var updateBanner: TextView
-    private lateinit var countsText: TextView
-    private lateinit var statExamples: TextView
-    private lateinit var statToLabel: TextView
-    private lateinit var statToSync: TextView
+
+    private var pendingPhotoFile: File? = null
+    private var pendingPhotoId: String? = null
+
+    // The camera result comes back through onActivityResult: the
+    // AndroidX Activity Result API is off-limits in this app.
+    @Deprecated("framework pattern (no AndroidX in this app)")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_CAMERA) return
+        val file = pendingPhotoFile
+        val id = pendingPhotoId
+        pendingPhotoFile = null; pendingPhotoId = null
+        if (resultCode != RESULT_OK || file == null || id == null) {
+            file?.delete()
+            return
+        }
+        if (!file.isFile || file.length() == 0L) {
+            file.delete()
+            statusText.text = "The camera didn't give us a photo — try again."
+            return
+        }
+        startActivity(Intent(this, OutlineActivity::class.java).apply {
+            putExtra(OutlineActivity.EXTRA_PHOTO_PATH, file.absolutePath)
+            putExtra(OutlineActivity.EXTRA_EVENT_ID, id)
+        })
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = SettingsStore(this)
+        handlePairIntent(intent)
+        val pairing = settings.pairing()
         with(Ui) {
             modernWindow()
             val (scroll, col) = rootColumn()
-            col.addView(title("Dragon Learning"))
-            col.addView(subtitle("Teach the AI to spot your dragon"))
+            col.addView(title("Dragon Learner"))
+            col.addView(subtitle(
+                if (pairing != null) "Take a photo of ${pairing.petDisplay()}, outline him, send — " +
+                    "the AI in Home Assistant learns from it."
+                else "Take a photo of your pet, outline him, send — " +
+                    "the AI in Home Assistant learns from it."))
+            introBanner = banner(
+                "Dragon Learner changed: now it just takes a photo, you outline " +
+                    "your pet, and it sends the lesson to Home Assistant. Connect it " +
+                    "again from Home Assistant (detector → Connect the Dragon " +
+                    "Learning app).", Ui.WARN)
+            introBanner.visibility = View.GONE
+            col.addView(introBanner)
             updateBanner = banner("", Ui.BLUE)
             updateBanner.visibility = View.GONE
             updateBanner.setOnClickListener {
@@ -38,77 +83,139 @@ class MainActivity : Activity() {
             }
             col.addView(updateBanner)
             val statusCard = card()
-            dotHolder = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-            statusText = text("Home Assistant: checking…", 15f)
-            dotHolder.addView(View(this@MainActivity).statusDot(Ui.WARN))
-            dotHolder.addView(statusText)
-            statusCard.addView(dotHolder)
-            setupHint = text(
-                "No camera picture yet — the app isn't connected to Home Assistant. " +
-                    "Tap Settings below, add your Home Assistant address + long-lived token, " +
-                    "then use the Test connection button there.",
-                14f, Ui.WARN)
-            setupHint.visibility = View.GONE
-            statusCard.addView(setupHint)
-            preview = ImageView(this@MainActivity).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(220)
-                ).apply { setMargins(0, dp(8), 0, dp(4)) }
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                background = rounded(14, android.graphics.Color.BLACK, null)
-            }
-            statusCard.addView(preview)
-            val stats = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(6), 0, 0)
-            }
-            val s1 = stat("–", "examples"); statExamples = s1.getChildAt(0) as TextView
-            val s2 = stat("–", "to label"); statToLabel = s2.getChildAt(0) as TextView
-            val s3 = stat("–", "to sync"); statToSync = s3.getChildAt(0) as TextView
-            stats.addView(s1); stats.addView(s2); stats.addView(s3)
-            statusCard.addView(stats)
-            countsText = text("", 12.5f, Ui.DIM)
-            statusCard.addView(countsText)
+            statusText = text("…", 15f)
+            statusCard.addView(statusText)
+            queueChip = text("", 14f, Ui.DIM)
+            statusCard.addView(queueChip)
             col.addView(statusCard)
-            col.addView(navItem("◉", Ui.ACCENT, "Live view", "Watch & capture from Home Assistant") {
-                startActivity(Intent(this@MainActivity, LiveActivity::class.java))
+            col.addView(primaryButton(
+                "📷 Take a photo of ${pairing?.petDisplay() ?: "your pet"}") { takePhoto() })
+            col.addView(navItem("▤", Ui.PURPLE, "Waiting / Sent", "Photos waiting to send, and the sent ones") {
+                startActivity(Intent(this@MainActivity, QueueActivity::class.java))
             })
-            col.addView(navItem("▣", Ui.BLUE, "Screen capture", "Grab frames while watching in Tapo") {
-                startActivity(Intent(this@MainActivity, ScreenCaptureActivity::class.java))
-            })
-            col.addView(navItem("▤", Ui.PURPLE, "Library", "Outline him & label your captures") {
-                startActivity(Intent(this@MainActivity, LibraryActivity::class.java))
-            })
-            col.addView(navItem("↻", Ui.ORANGE, "Sync", "Send labelled examples to Home Assistant") {
-                startActivity(Intent(this@MainActivity, SyncActivity::class.java))
-            })
-            col.addView(navItem("⚙", Ui.DIM, "Settings", "Connection, sync & updates") {
+            col.addView(navItem("⚙", Ui.DIM, "Connection & updates", "Connection status, re-connect, app updates") {
                 startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
             })
-            col.addView(primaryButton("Capture a frame") {
-                startActivity(Intent(this@MainActivity, LiveActivity::class.java))
-            })
+            if (pairing == null) {
+                col.addView(primaryButton("Connect to Home Assistant") {
+                    startActivity(Intent(this@MainActivity, ConnectActivity::class.java))
+                })
+            }
             col.addView(text(
-                "Learning + data collection only. This app never controls heating, " +
-                    "lighting or switches.", 12.5f, Ui.DIM))
+                "Learning only. This app never controls heating, lighting or switches.",
+                12.5f, Ui.DIM))
             setContentView(scroll)
         }
+        registerNetworkCallback()
+        if (pairing == null) {
+            startActivity(Intent(this, ConnectActivity::class.java))
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePairIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
-        refreshStatus()
-        refreshCounts()
-        publishStatusQuietly()
+        refreshHome()
         checkForUpdateQuietly()
+        // Auto-send on app open (offline queue drains itself).
+        SendRunner.kick(this) { refreshHome() }
     }
 
-    /**
-     * Launch update check (Kris's rule: check on launch + manual, never
-     * silent installs). Silent when offline or up to date; when a newer
-     * build exists, show a tappable banner and cache the manifest so
-     * Settings → Updates shows the full notice + changelog.
-     */
+    /** Store a pairing delivered by the panel button/link, then verify it. */
+    private fun handlePairIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri: Uri = intent.data ?: return
+        if (uri.scheme != "dragonlearning" || uri.host != "pair") return
+        val link = uri.toString()
+        if (Pairing.fromLink(link) == null) {
+            // A malformed link shouldn't crash the home screen; the
+            // Connect screen's paste path reports parse failures.
+            return
+        }
+        // Keep the payload JSON exactly as received for storage.
+        val body = uri.getQueryParameter("d") ?: return
+        val json = try {
+            String(java.util.Base64.getUrlDecoder().decode(body), Charsets.UTF_8)
+        } catch (e: Exception) {
+            return
+        }
+        if (settings.storePairing(json) != null) {
+            startActivity(Intent(this, ConnectActivity::class.java).apply {
+                putExtra(ConnectActivity.EXTRA_VERIFY_NOW, true)
+            })
+        }
+    }
+
+    private fun takePhoto() {
+        val id = UUID.randomUUID().toString()
+        val dir = File(filesDir, "photos").apply { mkdirs() }
+        val file = File(dir, "$id.jpg")
+        pendingPhotoFile = file
+        pendingPhotoId = id
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, ApkProvider.photoUriFor(file))
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_CAMERA)
+        } catch (e: Exception) {
+            pendingPhotoFile = null; pendingPhotoId = null
+            statusText.text = "No camera app answered — Android couldn't open the camera."
+        }
+    }
+
+    private fun refreshHome() {
+        val pairing = settings.pairing()
+        val db = LearningDb(this)
+        val rows = db.all()
+        val waiting = QueueLogic.waitingCount(rows)
+        // Acked rows that aged out leave the list (their files were
+        // already deleted when the ack landed).
+        val now = System.currentTimeMillis()
+        rows.filter { QueueLogic.isAgedOutAcked(it, now) }.forEach { db.delete(it.id) }
+        db.close()
+        statusText.text = when {
+            pairing == null -> "Not connected yet — open Home Assistant, open the " +
+                "detector, and tap “Connect the Dragon Learner app”."
+            else -> "Connected to ${pairing.haLabel}" +
+                (settings.lastSyncAt?.let { "\nLast lesson confirmed sent: $it" } ?: "")
+        }
+        queueChip.text = when {
+            waiting > 0 -> "$waiting waiting to send"
+            pairing != null -> "Nothing waiting to send"
+            else -> ""
+        }
+        if (!settings.v2IntroShown && settings.pairing() == null &&
+            (settings.hasLegacySettings())) {
+            introBanner.visibility = View.VISIBLE
+        } else {
+            introBanner.visibility = View.GONE
+        }
+        if (settings.pairing() != null) settings.v2IntroShown = true
+    }
+
+    /** Auto-send when the network comes back while the app is open. */
+    private fun registerNetworkCallback() {
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    SendRunner.kick(this@MainActivity) { refreshHome() }
+                }
+            })
+        } catch (e: Exception) {
+            // No callback: app-open and manual Send still cover sending.
+        }
+    }
+
+    /** Launch update check (never silent installs): banner → cog screen. */
     private fun checkForUpdateQuietly() {
         thread {
             val info = UpdateChecker.fetchManifest() ?: return@thread
@@ -129,68 +236,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun refreshCounts() {
-        val db = LearningDb(this)
-        val total = db.count()
-        val pending = db.pendingCount()
-        val toLabel = db.all().count { it.verification == Labels.UNCONFIRMED }
-        db.close()
-        statExamples.text = total.toString()
-        statToLabel.text = toLabel.toString()
-        statToSync.text = pending.toString()
-        countsText.text = settings.lastSyncAt?.let { "Last sync: $it" } ?: "Not synced yet"
-    }
-
-    private fun refreshStatus() {
-        thread {
-            val ha = HaClient(settings)
-            val configured = settings.haConfigured()
-            val err = if (configured) ha.pingError() else null
-            val ok = configured && err == null
-            var frame: ByteArray? = null
-            var frameError: String? = null
-            if (ok) {
-                try { frame = ha.fetchSnapshot(settings.cameraEntity) }
-                catch (e: Exception) { frameError = e.message }
-            }
-            runOnUiThread {
-                dotHolder.removeViewAt(0)
-                dotHolder.addView(with(Ui) { View(this@MainActivity).statusDot(if (ok) Ui.ACCENT else Ui.ERROR) }, 0)
-                setupHint.visibility = if (configured) View.GONE else View.VISIBLE
-                statusText.text = when {
-                    !configured -> "Home Assistant: not set up yet"
-                    ok && frame != null -> "Home Assistant: connected, camera answering"
-                    ok -> "Home Assistant: connected, camera not answering — ${frameError ?: "unknown error"}"
-                    else -> "Home Assistant: $err"
-                }
-                frame?.let {
-                    preview.setImageBitmap(BitmapFactory.decodeByteArray(it, 0, it.size))
-                }
-            }
-        }
-    }
-
-    /** Contract: app status is republished on app start (and on every sync). Best-effort, silent. */
-    private fun publishStatusQuietly() {
-        if (!settings.mqttConfigured()) return
-        thread {
-            try {
-                val db = LearningDb(this)
-                val status = ContractJson.statusJson(db.count(), db.pendingCount(), settings.lastSyncAt, BuildInfo.VERSION)
-                db.close()
-                MqttClient(
-                    settings.mqttHost, settings.mqttPort, settings.mqttUseTls,
-                    settings.mqttUsername.ifEmpty { null }, settings.mqttPassword.ifEmpty { null }
-                ).use { client ->
-                    client.connect()
-                    client.publishQos1(
-                        ContractJson.statusTopic(settings.cameraEntity),
-                        status.toByteArray(Charsets.UTF_8), retain = true
-                    )
-                }
-            } catch (e: Exception) {
-                // Silent on the home screen; the Sync screen shows real errors.
-            }
-        }
+    companion object {
+        private const val REQ_CAMERA = 1001
     }
 }
