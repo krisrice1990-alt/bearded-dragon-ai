@@ -95,7 +95,8 @@ class SettingsActivity : Activity() {
 
     private fun disconnect() {
         settings.clearPairing()
-        Toast.makeText(this, "Disconnected. Photos still waiting stay on this phone.",
+        Toast.makeText(this, "Disconnected. Your waiting photos stay on this phone; " +
+            "the detector's teach questions were removed.",
             Toast.LENGTH_LONG).show()
         refreshConnection()
     }
