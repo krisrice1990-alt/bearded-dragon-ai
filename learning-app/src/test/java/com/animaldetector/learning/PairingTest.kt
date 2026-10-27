@@ -14,7 +14,7 @@ class PairingTest {
             "\"mqtt\":{\"host\":\"192.168.1.10\",\"port\":1883,\"tls\":false," +
             "\"username\":\"mqtt_user\",\"password\":\"mqtt_pass\"}," +
             "\"node\":\"direct_rtsp\",\"pairing_token\":\"aabbccdd\"," +
-            "\"pet_name\":\"Spike\"}"
+            "\"pet_name\":\"Biscuit\"}"
 
     @Test fun parsesPanelPayload() {
         val p = Pairing.parseJson(payloadJson)!!
@@ -26,14 +26,14 @@ class PairingTest {
         assertEquals("mqtt_pass", p.mqttPassword)
         assertEquals("direct_rtsp", p.node)
         assertEquals("aabbccdd", p.pairingToken)
-        assertEquals("Spike", p.petName)
-        assertEquals("Spike", p.petDisplay())
+        assertEquals("Biscuit", p.petName)
+        assertEquals("Biscuit", p.petDisplay())
     }
 
     @Test fun tlsAndBlankPetName() {
         val p = Pairing.parseJson(
             payloadJson.replace("\"tls\":false", "\"tls\":true")
-                .replace("\"pet_name\":\"Spike\"", "\"pet_name\":\"\""))!!
+                .replace("\"pet_name\":\"Biscuit\"", "\"pet_name\":\"\""))!!
         assertTrue(p.mqttTls)
         assertEquals("your pet", p.petDisplay())
     }
