@@ -55,15 +55,23 @@ class MqttClient(
         if (rc != 0) throw IllegalStateException("MQTT broker refused connection (CONNACK rc=$rc)")
     }
 
-    /** Subscribe at QoS 1 and wait for the matching SUBACK. Throws on refusal/timeout. */
-    fun subscribe(topic: String) {
+    /** Subscribe at QoS 1 and wait for the matching SUBACK. Throws on refusal/timeout.
+     *  Incoming publishes met while waiting are PUBACKed as always;
+     *  with [onPublish] they are also handed to the caller (the
+     *  teach sync's collect step — retained messages can arrive
+     *  while later subscriptions are still being set up). */
+    fun subscribe(topic: String, onPublish: ((MqttPackets.IncomingPublish) -> Unit)? = null) {
         val out = output ?: throw IllegalStateException("not connected")
         val id = freshPacketId()
         write(MqttPackets.buildSubscribe(topic, id, qos = 1))
         out.flush()
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            val (type, first, body) = readPacket()
+            val (type, first, body) = try {
+                readPacket()
+            } catch (e: SocketTimeoutException) {
+                continue
+            }
             when (type) {
                 MqttPackets.SUBACK -> {
                     if (MqttPackets.subAckPacketId(body) != id) continue
@@ -72,7 +80,7 @@ class MqttClient(
                     }
                     return
                 }
-                MqttPackets.PUBLISH -> ackIfNeeded(first, body)
+                MqttPackets.PUBLISH -> dispatchPublish(first, body, onPublish)
                 else -> Unit
             }
         }
@@ -80,25 +88,77 @@ class MqttClient(
     }
 
     /** Publish QoS 1 and wait for PUBACK with the matching packet id. Throws on timeout/refusal. */
-    fun publishQos1(topic: String, payload: ByteArray, retain: Boolean = false) {
+    fun publishQos1(
+        topic: String,
+        payload: ByteArray,
+        retain: Boolean = false,
+        onPublish: ((MqttPackets.IncomingPublish) -> Unit)? = null
+    ) {
         val out = output ?: throw IllegalStateException("not connected")
         val id = freshPacketId()
         write(MqttPackets.buildPublish(topic, payload, id, qos = 1, retain = retain))
         out.flush()
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            val (type, first, body) = readPacket()
+            val (type, first, body) = try {
+                readPacket()
+            } catch (e: SocketTimeoutException) {
+                continue
+            }
             when (type) {
                 MqttPackets.PUBACK -> {
                     if (MqttPackets.pubAckPacketId(body) == id) return
                     // PUBACK for another packet: keep waiting.
                 }
-                MqttPackets.PUBLISH -> ackIfNeeded(first, body)
+                MqttPackets.PUBLISH -> dispatchPublish(first, body, onPublish)
                 MqttPackets.PINGRESP -> Unit // keep waiting
                 else -> Unit // ignore anything else
             }
         }
         throw IllegalStateException("PUBACK timeout for packet $id")
+    }
+
+    /**
+     * Pump step for session-style users (the teach sync): wait up to
+     * [waitMs] for the next incoming PUBLISH and return it (PUBACKed
+     * first when QoS 1). Non-PUBLISH packets are consumed silently;
+     * null means the wait elapsed with no publish. Blocking; use from
+     * a background thread.
+     */
+    fun nextPublish(waitMs: Long): MqttPackets.IncomingPublish? {
+        val deadline = System.currentTimeMillis() + waitMs
+        while (System.currentTimeMillis() < deadline) {
+            val (type, first, body) = try {
+                readPacket()
+            } catch (e: SocketTimeoutException) {
+                continue
+            }
+            if (type == MqttPackets.PUBLISH) {
+                val msg = MqttPackets.parsePublish(first, body)
+                ackIfNeeded(first, body)
+                return msg
+            }
+        }
+        return null
+    }
+
+    /** PUBACK an incoming publish, then hand it to [onPublish] if given. */
+    private fun dispatchPublish(
+        firstByte: Int,
+        body: ByteArray,
+        onPublish: ((MqttPackets.IncomingPublish) -> Unit)?
+    ) {
+        if (onPublish == null) {
+            ackIfNeeded(firstByte, body)
+            return
+        }
+        val msg = try {
+            MqttPackets.parsePublish(firstByte, body)
+        } catch (e: Exception) {
+            return
+        }
+        ackIfNeeded(firstByte, body)
+        onPublish(msg)
     }
 
     /**
