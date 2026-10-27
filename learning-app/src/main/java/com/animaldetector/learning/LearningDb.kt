@@ -147,9 +147,15 @@ class LearningDb(context: Context) :
 
     fun all(): List<Example> = query()
 
-    /** Records allowed to sync: verified (confirmed/corrected) and not yet acked. */
+    /**
+     * v2 send queue: user-confirmed boxed dragon lessons not yet settled
+     * by the add-on's filing ack. This is also the legacy migration —
+     * rows written by v0.1.x that were labelled with a box and never
+     * acked ride the same queue (the sender marks them source "legacy");
+     * rows already acked under v1 stay acked and are never resent.
+     */
     fun pendingSync(): List<Example> =
-        all().filter { Labels.isVerified(it.verification) && it.syncState != Example.SYNC_ACKED }
+        all().filter { QueueLogic.sendable(it) }
 
     fun count(): Int =
         readableDatabase.rawQuery("SELECT COUNT(*) FROM examples", null)
