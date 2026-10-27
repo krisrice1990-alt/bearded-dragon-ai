@@ -98,6 +98,38 @@ class OutlineActivity : Activity() {
         thread {
             val dest = File(LearningDb.imagesDir(this), "$id.jpg")
             val fits = PhotoPrep.writeSendCopy(src, dest)
+            // Same-picture guard (v0.2.1): both input paths (camera,
+            // saved picture) converge here, so this is where the
+            // prepared bytes are hashed and checked before queueing.
+            val hashFile = File(filesDir, PhotoDedupe.FILE_NAME)
+            val hashes = PhotoDedupe.load(hashFile)
+            val hash = if (dest.isFile && dest.length() > 0L) {
+                try {
+                    PhotoDedupe.sha256Hex(dest)
+                } catch (e: Exception) {
+                    null
+                }
+            } else null
+            val match = hash?.let { hashes.check(it) } ?: PhotoDedupe.Match.NONE
+            if (match != PhotoDedupe.Match.NONE) {
+                dest.delete()
+                src.delete()
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        if (match == PhotoDedupe.Match.FILED)
+                            "Already sent — this photo is already in the learning."
+                        else
+                            "Already waiting to send — this photo is in the queue.",
+                        Toast.LENGTH_LONG).show()
+                    finish()
+                }
+                return@thread
+            }
+            if (hash != null) {
+                hashes.markWaiting(hash, id)
+                hashes.save(hashFile)
+            }
             val rec = Example(
                 id = id,
                 capturedAt = IsoTime.nowIso(),
