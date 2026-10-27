@@ -642,7 +642,7 @@ class TestPanelHaRedesign(PanelStateCase):
                     "--primary-text-color:",
                     "--secondary-text-color:",
                     "--divider-color:",
-                    "--primary-color: #03a9f4"):
+                    "--primary-color: #b9552f"):
             self.assertIn(var, style)
         self.assertIn("@media (prefers-color-scheme: dark)", style)
         h2 = style[style.index("h2 {"):style.index("}", style.index("h2 {"))]
@@ -659,7 +659,7 @@ class TestPanelHaRedesign(PanelStateCase):
         text = self._page()
         self.assertIn(
             ".savebtn { display: inline-block;", text)
-        self.assertIn("background: var(--primary-color, #03a9f4)", text)
+        self.assertIn("background: var(--primary-color, #d97757)", text)
         self.assertIn(".savebtn.outline {", text)
         self.assertIn("background: var(--success-color)", text)
         self.assertIn(".askbtn.no {", text)
@@ -1255,16 +1255,17 @@ class TestPanelSettingsForm(PanelStateCase):
         self.assertIn(b"if (formBuilt) return", body)
 
     def test_settings_menus_figma_card_look(self):
-        # v1.10.1 redesign: the settings menus wear the HA look —
-        # flat cards with a 12px radius, an HA-blue edge on the
-        # open menu, HA-blue focus on fields, and an HA-blue Save
-        # button. The toggle also marks the menu open in the DOM
-        # so the accent can follow it. Same fields, same save.
+        # v1.10.1 redesign, palette v1.12.61: the settings menus
+        # wear the panel look — cards with a primary-colour edge
+        # on the open menu, primary focus on fields, and a
+        # primary Save button. The toggle also marks the menu
+        # open in the DOM so the accent can follow it. Same
+        # fields, same save.
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
         text = body.decode("utf-8")
         self.assertIn(".menu.open", text)
-        self.assertIn("background: var(--primary-color, #03a9f4)", text)
+        self.assertIn("background: var(--primary-color, #d97757)", text)
         self.assertIn("border-color: var(--primary-color)", text)
         self.assertNotIn("background: #f0b95c", text)
         self.assertIn('classList.toggle("open"', text)
