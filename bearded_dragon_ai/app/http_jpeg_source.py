@@ -1,7 +1,7 @@
 """Simple HTTP-JPEG camera source (v1.12.18 feature).
 
 One bounded HTTP request per scan cycle to a configured JPEG URL
-(go2rtc's ``frame.jpeg`` endpoint for Spike: it already owns the
+(go2rtc's ``frame.jpeg`` endpoint for the pet: it already owns the
 camera's RTSP connection, so this add-on needs no second ffmpeg
 reader and no extra stream slot on the camera).
 
@@ -54,7 +54,7 @@ def redact_url_credentials(url: str) -> str:
     """Redact ONLY a userinfo credential inside a URL.
 
     Ordinary URLs (no ``user:pass@``) are returned byte-for-byte
-    unchanged — in particular Spike's go2rtc URL is never hidden.
+    unchanged — in particular the pet's go2rtc URL is never hidden.
     A URL that deliberately carries credentials keeps its scheme,
     host, port, path and query, with the userinfo replaced by
     ``***``. This is for log / error output only; Settings,

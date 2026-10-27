@@ -92,9 +92,9 @@ class TestSignIn(unittest.TestCase):
                 os.path.join(env["KAGGLE_CONFIG_DIR"], "kaggle.json")))
             return FakeProc(0, "datasets listed\n")
 
-        ok, msg = learn.test_connection("krisrice420", KEY, runner=runner)
+        ok, msg = learn.test_connection("exampleuser", KEY, runner=runner)
         self.assertTrue(ok)
-        self.assertIn("krisrice420", msg)
+        self.assertIn("exampleuser", msg)
         self.assertNotIn(KEY, msg)
         self.assertNotIn(KEY, json.dumps(seen["cmd"]))
         # Temp dir deleted after the call.
@@ -104,21 +104,21 @@ class TestSignIn(unittest.TestCase):
         def runner(cmd, env):
             return FakeProc(1, "", "401 bad key " + KEY)
 
-        ok, msg = learn.test_connection("krisrice420", KEY, runner=runner)
+        ok, msg = learn.test_connection("exampleuser", KEY, runner=runner)
         self.assertFalse(ok)
         self.assertNotIn(KEY, msg)
 
     def test_sign_in_state_and_logout_never_store_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "learn", "state.json")
-            state = learn.sign_in_state(learn.default_state(), "krisrice420")
+            state = learn.sign_in_state(learn.default_state(), "exampleuser")
             state["enabled"] = True
-            state = learn.sign_in_state(state, "krisrice420")
+            state = learn.sign_in_state(state, "exampleuser")
             learn.save_state(path, state)
             with open(path) as fh:
                 raw = fh.read()
             self.assertNotIn(KEY, raw)
-            self.assertIn("krisrice420", raw)
+            self.assertIn("exampleuser", raw)
             self.assertNotIn("kaggle_api_key", raw)
             pub = learn.public_state(learn.load_state(path))
             self.assertNotIn(KEY, json.dumps(pub))
@@ -197,7 +197,7 @@ class TestTriggerMergeGate(unittest.TestCase):
             self.assertIsNone(learn.rollback_options({}))
 
     def test_notify_text_never_contains_key(self):
-        state = {"username": "krisrice420", "last_error": None}
+        state = {"username": "exampleuser", "last_error": None}
         for event in ("started", "completed", "refused", "failed",
                       "rolled_back", "signed_in", "signed_out"):
             text = learn.notify_text(event, state, {"checks": {}, "reasons": []})
@@ -249,7 +249,7 @@ class TestDailyTrigger(unittest.TestCase):
         self.state_path = os.path.join(self._tmp.name, "learn", "state.json")
         self.config = {
             "learn_enabled": True,
-            "learn_kaggle_username": "krisrice420",
+            "learn_kaggle_username": "exampleuser",
             "learn_kaggle_api_key": KEY,
             "learn_trigger_min_new": 2,
             "learn_trigger_min_boxed": 1,
@@ -310,7 +310,7 @@ class TestStatusProbeFallback(unittest.TestCase):
 
     def test_probe_401_rejects_key(self):
         ok, msg = learn.test_connection(
-            "krisrice420", KEY, runner=self._missing_runner,
+            "exampleuser", KEY, runner=self._missing_runner,
             api_probe=lambda u, k: 401)
         self.assertFalse(ok)
         self.assertIn("rejected", msg)
@@ -318,10 +318,10 @@ class TestStatusProbeFallback(unittest.TestCase):
 
     def test_probe_non_401_accepts(self):
         ok, msg = learn.test_connection(
-            "krisrice420", KEY, runner=self._missing_runner,
+            "exampleuser", KEY, runner=self._missing_runner,
             api_probe=lambda u, k: 404)
         self.assertTrue(ok)
-        self.assertIn("krisrice420", msg)
+        self.assertIn("exampleuser", msg)
         self.assertNotIn(KEY, msg)
 
     def test_probe_failure_is_connection_failure(self):
@@ -329,7 +329,7 @@ class TestStatusProbeFallback(unittest.TestCase):
             raise ConnectionError("network down")
 
         ok, msg = learn.test_connection(
-            "krisrice420", KEY, runner=self._missing_runner,
+            "exampleuser", KEY, runner=self._missing_runner,
             api_probe=boom)
         self.assertFalse(ok)
         self.assertIn("Could not reach Kaggle", msg)

@@ -1,5 +1,5 @@
 """Zones drawer Update picture snapshot-fallback fix (unreleased):
-on 2026-10-26, live on Felisha at 1.12.36, tapping Zones Update
+on 2026-10-26, live on the legacy test PC at 1.12.36, tapping Zones Update
 picture left the drawer on a 2026-10-24 motion snapshot and
 labelled it "the newest snapshot", while Live showed the current
 view. Root cause: updateZonesPicture trusted zones_canvas.source,

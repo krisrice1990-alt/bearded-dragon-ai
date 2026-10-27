@@ -28,7 +28,7 @@ from selfconfig import OPTION_KINDS, settings_fields  # noqa: E402
 from uncertain import UncertainFrameCollector  # noqa: E402
 from webui import PanelState  # noqa: E402
 
-GO2RTC_URL = "http://10.0.0.3:1984/api/frame.jpeg?src=spikecam"
+GO2RTC_URL = "http://192.0.2.3:1984/api/frame.jpeg?src=testcam"
 BASK = Detection("bearded_dragon", 0.90, 0.60, 0.10, 0.85, 0.40)
 
 
@@ -171,7 +171,7 @@ class TestHttpJpegSourceUnit(unittest.TestCase):
     def test_is_http_jpeg_url(self):
         self.assertTrue(is_http_jpeg_url(GO2RTC_URL))
         self.assertTrue(is_http_jpeg_url("https://example.test/x.jpg"))
-        self.assertFalse(is_http_jpeg_url("rtsp://10.0.0.3/stream"))
+        self.assertFalse(is_http_jpeg_url("rtsp://192.0.2.3/stream"))
         self.assertFalse(is_http_jpeg_url(""))
         self.assertFalse(is_http_jpeg_url(None))
 
@@ -219,11 +219,11 @@ class TestHttpJpegSourceUnit(unittest.TestCase):
     def test_credential_safe_log_output_only_when_credentials(self):
         ordinary = redact_url_credentials(GO2RTC_URL)
         self.assertEqual(ordinary, GO2RTC_URL)
-        cred = "http://user:pass123@10.0.0.3:1984/api/frame.jpeg?src=x"
+        cred = "http://user:pass123@192.0.2.3:1984/api/frame.jpeg?src=x"
         redacted = redact_url_credentials(cred)
         self.assertNotIn("pass123", redacted)
         self.assertNotIn("user:pass123", redacted)
-        self.assertIn("10.0.0.3:1984", redacted)
+        self.assertIn("192.0.2.3:1984", redacted)
         self.assertIn("src=x", redacted)
 
         def fetcher(url, timeout):
@@ -357,7 +357,7 @@ class TestHttpJpegConfig(unittest.TestCase):
     def test_config_rejects_bad_or_missing_url(self):
         with self.assertRaises(ConfigError):
             load_with({"source_mode": "http_jpeg",
-                       "snapshot_url": "rtsp://10.0.0.3/stream"})
+                       "snapshot_url": "rtsp://192.0.2.3/stream"})
         with self.assertRaises(ConfigError):
             load_with({"source_mode": "http_jpeg", "snapshot_url": ""})
         with self.assertRaises(ConfigError):

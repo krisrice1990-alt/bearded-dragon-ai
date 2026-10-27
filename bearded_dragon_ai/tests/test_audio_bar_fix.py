@@ -1,6 +1,6 @@
 """Audio bar fix (v1.12.51) — bar/graph must actually move.
 
-Owner 2026-10-26 22:29 NDT, Live 1.12.50 on Felisha: silent state
+Owner 2026-10-26 22:29 NDT, Live 1.12.50 on the legacy test PC: silent state
 showed only text + "RMS 0.0002", NO bar, NO graph. Root causes, both
 fixed here:
 1. renderAudio built the bar ONLY in the listening branch and
@@ -93,7 +93,7 @@ class TestAudioBarFix(unittest.TestCase):
         self.assertIn("noise-threshold", html)
         self.assertIn("left:28%", html)
         self.assertIn("RMS 0.0800", html)
-        self.assertIn("Spike threshold RMS 0.0800", html)
+        self.assertIn("Noise-spike threshold RMS 0.0800", html)
 
     def test_silent_graph_updates_tick_by_tick(self):
         calls = [_st("silent", 0.0002)] * 3 + [_st("listening", 0.09)]

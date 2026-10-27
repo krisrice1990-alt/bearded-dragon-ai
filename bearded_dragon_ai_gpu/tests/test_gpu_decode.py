@@ -27,7 +27,7 @@ from rtsp_source import (  # noqa: E402
     RtspSource, build_rtsp_cmd, find_render_nodes,
     probe_stream_codec, vaapi_probe)
 
-RTSP_URL = "rtsp://spikecam:secretpass@192.168.1.42:554/stream2"
+RTSP_URL = "rtsp://testcam:secretpass@192.0.2.42:554/stream2"
 JPEG = b"\xff\xd8fake-frame\xff\xd9"
 
 

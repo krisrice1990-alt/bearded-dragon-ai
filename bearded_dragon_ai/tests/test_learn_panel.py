@@ -39,7 +39,7 @@ from webui import PanelServer, PanelState  # noqa: E402
 import main as worker_main  # noqa: E402
 
 KEY = "FAKE-TEST-KEY-NOT-A-REAL-CREDENTIAL"
-USER = "krisrice420"
+USER = "exampleuser"
 
 
 class FakeProc:

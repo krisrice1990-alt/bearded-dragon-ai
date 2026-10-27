@@ -48,7 +48,11 @@ from webui import PanelState, _PAGE_HTML  # noqa: E402
 def _page_script():
     m = re.search(r"<script>(.*?)</script>", _PAGE_HTML, re.DOTALL)
     assert m, "panel script not found in _PAGE_HTML"
-    return m.group(1)
+    # v1.12.56: the server substitutes the pet-name tokens at
+    # serve time (webui do_GET); model that here with the
+    # blank-pet_name generic phrases.
+    script = m.group(1).replace("__PET_NAME_CAP__", "Your pet")
+    return script.replace("__PET_NAME__", "your pet")
 
 
 def _excerpt(script):
@@ -156,7 +160,7 @@ sandbox.renderTeachLive(s);
 check(byId["teachliveimg"] && byId["teachliveimg"].src.indexOf("frame.jpg") === 0, "httpjpeg: card recovers to frame on first good frame");
 // 3. Live ask fires on HTTP-JPEG dragon detection; meta is honest; lamp alone never asks.
 sandbox.renderAsk(base({detections: [dragon]}));
-check(askspot.innerHTML.indexOf("Is this Spike?") !== -1, "httpjpeg: live ask fires on polled dragon detection");
+check(askspot.innerHTML.indexOf("Is this your pet?") !== -1, "httpjpeg: live ask fires on polled dragon detection");
 check(askspot.innerHTML.indexOf("In the latest HTTP-JPEG frame") !== -1, "httpjpeg: ask meta says latest HTTP-JPEG frame, not live view");
 check(askspot.innerHTML.indexOf("is that right?") !== -1, "httpjpeg: sure ask caption preserved");
 sandbox.renderAsk(base({detections: [{label: "heating_lamp", confidence: 0.95, box: [0, 0, 1, 1]}]}));
@@ -170,7 +174,7 @@ sandbox.renderTeachLive(rtsp);
 check(teachlive.innerHTML.indexOf("live.mjpg") !== -1, "rtsp: teach card still uses live.mjpg");
 check(teachlive.innerHTML.indexOf("Live through RTSP") !== -1, "rtsp: teach hint still Live through RTSP");
 sandbox.renderAsk(rtsp);
-check(askspot.innerHTML.indexOf("Is this Spike?") !== -1, "rtsp: live ask still fires");
+check(askspot.innerHTML.indexOf("Is this your pet?") !== -1, "rtsp: live ask still fires");
 check(askspot.innerHTML.indexOf("In the live view right now") !== -1, "rtsp: ask meta still says live view");
 // 6. HA Teach unchanged in mode terms: live.mjpg, HA hint.
 const ha = base({live: true, live_ok: true, live_source: "ha", live_mode: "live", source_mode: "home_assistant_camera"});

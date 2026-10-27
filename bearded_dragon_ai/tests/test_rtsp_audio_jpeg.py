@@ -29,8 +29,8 @@ from rtsp_audio_source import (  # noqa: E402
     RtspAudioSource, build_audio_cmd)
 from uncertain import UncertainFrameCollector  # noqa: E402
 
-RTSP_URL = "rtsp://user:pass@10.0.0.3:554/stream"
-GO2RTC_URL = "http://10.0.0.3:1984/api/frame.jpeg?src=spikecam"
+RTSP_URL = "rtsp://user:pass@192.0.2.3:554/stream"
+GO2RTC_URL = "http://192.0.2.3:1984/api/frame.jpeg?src=testcam"
 
 
 def loud_pcm(seconds=1):
@@ -423,9 +423,9 @@ class TestDirectRtspAudioStillWorks(unittest.TestCase):
 
 
 class TestHandlingPutInTakeOut(unittest.TestCase):
-    """Owner use case 13:11 NDT: hear/log when Spike is PUT IN.
+    """Owner use case 13:11 NDT: hear/log when the pet is PUT IN.
 
-    Loud noise + Spike appearing = possible handling, logged
+    Loud noise + the pet appearing = possible handling, logged
     as such, never certainty. Same for take-out (noise +
     disappearing). Sound alone, or presence change alone, is
     never a handling. This must work in BOTH modes, through

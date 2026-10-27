@@ -5,7 +5,7 @@ NOTES.md) without claiming tuned thresholds: the peak /
 residual gates here use the notes' STARTING POINT values
 (0.5 peak, 0.8 residual ratio), which are synthetic starting
 points, not values tuned on real cage frames. Real camera
-moves on Felisha are still needed to tune them.
+moves on the legacy test PC are still needed to tune them.
 
 Scope: camera pan only. Proposed + Confirm + Undo, never
 silent adoption. Object-move (phase 2), tilt/zoom following,
@@ -149,7 +149,7 @@ class ShiftEstimateTests(unittest.TestCase):
 
     def test_spike_masked_pan_still_estimated(self):
         cur = _window(self.big, dx=48, dy=10)
-        cur[50:90, 100:160] = 0  # Spike-sized dark blob
+        cur[50:90, 100:160] = 0  # the pet-sized dark blob
         spike = [[100 / 320, 50 / 180, 160 / 320, 90 / 180]]
         result = camera_shift.check_shift(
             self.ref_gray, camera_shift.to_gray(cur),

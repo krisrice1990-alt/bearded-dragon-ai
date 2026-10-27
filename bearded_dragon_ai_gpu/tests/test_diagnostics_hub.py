@@ -21,7 +21,7 @@ sys.path.insert(
 
 from webui import PanelServer, PanelState, _PAGE_HTML  # noqa: E402
 
-SECRET_URL = "http://user:SECRET-PASS@10.0.0.3:1984/api/frame.jpeg?src=spikecam"
+SECRET_URL = "http://user:SECRET-PASS@192.0.2.3:1984/api/frame.jpeg?src=testcam"
 SECRET_KAGGLE = "SECRET-KAGGLE-KEY-123"
 SECRET_MQTT = "SECRET-MQTT-PASSWORD-456"
 SECRET_RTSP = "SECRET-RTSP-URL-789"
@@ -49,7 +49,7 @@ class HubCase(unittest.TestCase):
             "mqtt_password": SECRET_MQTT,
             "live_stream_url": SECRET_RTSP,
             "learn_kaggle_api_key": SECRET_KAGGLE,
-            "learn_kaggle_username": "krisrice420",
+            "learn_kaggle_username": "exampleuser",
             "model_path": "",
         }
         if settings:
@@ -345,8 +345,8 @@ class TestBundleRedaction(HubCase):
                 self.assertNotIn(secret, text,
                                  f"{name} leaks a planted secret")
         # Redacted URL form survives, credentials do not.
-        self.assertIn("http://***@10.0.0.3:1984/api/frame.jpeg"
-                      "?src=spikecam", bundle)
+        self.assertIn("http://***@192.0.2.3:1984/api/frame.jpeg"
+                      "?src=testcam", bundle)
         self.assertIn("key set: yes", bundle)
         self.assertNotIn("form_token", bundle)
 

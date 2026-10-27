@@ -9,7 +9,7 @@ stream slot. There is no Home Assistant MJPEG stream, no
 camera_proxy snapshot, and no silent fallback: when the RTSP
 stream fails, the cycle counts as a camera failure and the
 panel says so — it never silently shows another camera's
-picture as Spike, and never pretends a frame was processed.
+picture as the pet, and never pretends a frame was processed.
 
 While the stream keeps failing, the cycle backs off with
 bounded exponential backoff (10s -> 20s -> 40s, capped at
@@ -40,7 +40,7 @@ SETTINGS = {
     "use_tls": False,
 }
 
-RTSP_URL = "rtsp://spikecam:secretpass@192.168.1.42:554/stream2"
+RTSP_URL = "rtsp://testcam:secretpass@192.0.2.42:554/stream2"
 
 BASK_DETECTION = Detection("bearded_dragon", 0.90, 0.60, 0.10, 0.85, 0.40)
 

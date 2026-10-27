@@ -26,9 +26,9 @@ add-on's dependency set):
 - Shift estimate: FFT phase correlation between the reference
   and the current frame (both 320x180 grayscale). The dragon's
   detection box is masked out (filled with reference pixels
-  there) so Spike himself cannot drive the estimate.
+  there) so the pet itself cannot drive the estimate.
 - Gates, all must pass before anything is PROPOSED (never
-  silently adopted): same day/IR mode; Spike covering at most
+  silently adopted): same day/IR mode; the pet covering at most
   ~30% of the frame; phase-correlation peak >= PEAK_MIN
   (0.5, STARTING POINT); shift at least ~2% of frame width on
   an axis (below that is jitter, not a move); shifted residual
@@ -77,7 +77,7 @@ RESIDUAL_RATIO_MAX = 0.8
 # A zone/box losing more than this fraction of its area
 # off-frame is flagged, not silently clipped (notes §4).
 OFF_FRAME_FLAG = 0.5
-# Spike masking gate (notes §4): defer when the dragon's
+# the pet masking gate (notes §4): defer when the dragon's
 # detection box covers more than this fraction of the frame.
 MAX_SPIKE_COVER = 0.30
 # Reshape gates (v1.12.42, STARTING POINTS, synthetic only —
@@ -286,8 +286,8 @@ def restore_reference_from_undo(base_dir: str) -> bool:
         return False
 
 
-def _mask_fill(gray, ref_gray, spike_boxes):
-    """Fill Spike's detection boxes in ``gray`` with ref pixels.
+def _mask_fill(gray, ref_gray, pet_boxes):
+    """Fill the pet's detection boxes in ``gray`` with ref pixels.
 
     Returns (filled_array, masked_fraction). Boxes are 0..1
     fractions; a box list may be empty.
@@ -297,7 +297,7 @@ def _mask_fill(gray, ref_gray, spike_boxes):
     out = np.array(gray, dtype=float, copy=True)
     h, w = gray.shape[:2]
     masked = 0
-    for box in spike_boxes or []:
+    for box in pet_boxes or []:
         try:
             x1, y1, x2, y2 = (float(v) for v in box)
         except (TypeError, ValueError):
@@ -311,7 +311,7 @@ def _mask_fill(gray, ref_gray, spike_boxes):
     return out, masked / float(h * w) if h * w else 0.0
 
 
-def estimate_shift(ref_gray, cur_gray, spike_boxes=None):
+def estimate_shift(ref_gray, cur_gray, pet_boxes=None):
     """FFT phase correlation: (dx_px, dy_px, peak).
 
     Positive dx means the scene content moved right by dx
@@ -325,7 +325,7 @@ def estimate_shift(ref_gray, cur_gray, spike_boxes=None):
 
     ref = np.asarray(ref_gray, dtype=float)
     cur, _masked = _mask_fill(np.asarray(cur_gray, dtype=float),
-                              ref, spike_boxes)
+                              ref, pet_boxes)
     ref_c = ref - ref.mean()
     cur_c = cur - cur.mean()
     f_ref = np.fft.fft2(ref_c)
@@ -346,9 +346,9 @@ def estimate_shift(ref_gray, cur_gray, spike_boxes=None):
 
 
 def _overlap_residual(ref_gray, cur_gray, dx: int, dy: int,
-                      spike_boxes=None):
+                      pet_boxes=None):
     """Mean abs difference on the overlap of ref shifted by
-    (dx, dy) onto cur, Spike boxes excluded. None if the
+    (dx, dy) onto cur, the pet boxes excluded. None if the
     overlap is empty or fully masked."""
     import numpy as np
 
@@ -364,7 +364,7 @@ def _overlap_residual(ref_gray, cur_gray, dx: int, dy: int,
     cur_patch = cur[y0:y1, x0:x1]
     diff = np.abs(ref_patch - cur_patch)
     mask = np.ones(diff.shape, dtype=bool)
-    for box in spike_boxes or []:
+    for box in pet_boxes or []:
         try:
             bx1, by1, bx2, by2 = (float(v) for v in box)
         except (TypeError, ValueError):
@@ -381,7 +381,7 @@ def _overlap_residual(ref_gray, cur_gray, dx: int, dy: int,
 
 
 def check_shift(ref_gray, cur_gray, cur_mode: str, ref_mode: str,
-                spike_boxes=None):
+                pet_boxes=None):
     """Gate + estimate a camera shift.
 
     Returns a dict: {ok, dx, dy, dx_frac, dy_frac, peak,
@@ -390,7 +390,7 @@ def check_shift(ref_gray, cur_gray, cur_mode: str, ref_mode: str,
     nothing; the caller must surface the reason, not invent
     a shift. Reasons distinguish: no reference is handled by
     the caller (this function assumes a reference exists);
-    mode mismatch, Spike covering too much, no shift found
+    mode mismatch, the pet covering too much, no shift found
     (peak high at ~0), and cannot-follow (low peak or
     residual not clearly better — tilt/zoom/rotation shaped).
     """
@@ -403,16 +403,16 @@ def check_shift(ref_gray, cur_gray, cur_mode: str, ref_mode: str,
                            "(day vs night) — cannot tell if the "
                            "camera moved yet.")}
     _filled, masked_frac = _mask_fill(cur_gray, ref_gray,
-                                      spike_boxes)
+                                      pet_boxes)
     if masked_frac > MAX_SPIKE_COVER:
         return {"ok": False, "dx": 0, "dy": 0, "dx_frac": 0.0,
                 "dy_frac": 0.0, "peak": 0.0,
                 "residual_shifted": None,
                 "residual_unshifted": None,
-                "reason": ("Spike is covering too much of the "
+                "reason": ("The pet is covering too much of the "
                            "picture right now — try again when "
                            "he moves.")}
-    dx, dy, peak = estimate_shift(ref_gray, cur_gray, spike_boxes)
+    dx, dy, peak = estimate_shift(ref_gray, cur_gray, pet_boxes)
     dx_frac, dy_frac = dx / REF_W, dy / REF_H
     if peak < PEAK_MIN:
         return {"ok": False, "dx": dx, "dy": dy,
@@ -431,9 +431,9 @@ def check_shift(ref_gray, cur_gray, cur_mode: str, ref_mode: str,
                 "reason": ("No camera shift found — the view "
                            "still lines up with the reference.")}
     res_shift = _overlap_residual(ref_gray, cur_gray, dx, dy,
-                                  spike_boxes)
+                                  pet_boxes)
     res_plain = _overlap_residual(ref_gray, cur_gray, 0, 0,
-                                  spike_boxes)
+                                  pet_boxes)
     if (res_shift is None or res_plain is None
             or res_shift >= RESIDUAL_RATIO_MAX * res_plain):
         return {"ok": False, "dx": dx, "dy": dy,
@@ -538,7 +538,7 @@ def _resize_around_centre(gray, factor):
 
 
 def check_shift_with_scale(ref_gray, cur_gray, cur_mode, ref_mode,
-                           spike_boxes=None):
+                           pet_boxes=None):
     """Pan first (check_shift, unchanged), then scale.
 
     Returns the pan result plus ``scale`` (1.0 for a pure pan).
@@ -553,7 +553,7 @@ def check_shift_with_scale(ref_gray, cur_gray, cur_mode, ref_mode,
     for a rotated frame (synthetic 5-degree rotation: peak
     0.016 in the research notes).
     """
-    pan = check_shift(ref_gray, cur_gray, cur_mode, ref_mode, spike_boxes)
+    pan = check_shift(ref_gray, cur_gray, cur_mode, ref_mode, pet_boxes)
     if pan["ok"]:
         pan["scale"] = 1.0
         return pan
@@ -563,14 +563,14 @@ def check_shift_with_scale(ref_gray, cur_gray, cur_mode, ref_mode,
     best = None
     for scale in SCALE_CANDIDATES:
         shrunk = _resize_around_centre(cur_gray, 1.0 / scale)
-        dx, dy, peak = estimate_shift(ref_gray, shrunk, spike_boxes)
+        dx, dy, peak = estimate_shift(ref_gray, shrunk, pet_boxes)
         if peak < PEAK_MIN:
             continue
-        res_shift = _overlap_residual(ref_gray, shrunk, dx, dy, spike_boxes)
+        res_shift = _overlap_residual(ref_gray, shrunk, dx, dy, pet_boxes)
         # Plain residual is against the ORIGINAL current frame,
         # not the shrunk one: for a pure scale move the shrunk
         # shift is 0, so shrunk-vs-shrunk would always be 1.0.
-        res_plain = _overlap_residual(ref_gray, cur_gray, 0, 0, spike_boxes)
+        res_plain = _overlap_residual(ref_gray, cur_gray, 0, 0, pet_boxes)
         if (res_shift is None or res_plain is None
                 or res_shift >= RESIDUAL_RATIO_MAX * res_plain):
             continue
@@ -649,7 +649,7 @@ def transform_zone(zone, dx_frac, dy_frac, scale=1.0):
 
 
 def refit_box(ref_gray, cur_gray, old_box, proposed_box,
-              spike_boxes=None):
+              pet_boxes=None):
     """Re-fit ONE cage object's box in the new picture.
 
     Template = the reference patch at the object's OLD box
@@ -662,9 +662,9 @@ def refit_box(ref_gray, cur_gray, old_box, proposed_box,
     exactly what a low-texture rock/stick looks like in IR),
     or no candidate clears score + margin + centre gates,
     the proposed box stands unchanged with score 0 — a
-    failed re-fit must never invent a box. Spike boxes are
-    NOT masked here: a candidate overlapping a Spike box is
-    simply not trusted, because the patch there is Spike,
+    failed re-fit must never invent a box. the pet boxes are
+    NOT masked here: a candidate overlapping a pet box is
+    simply not trusted, because the patch there is the pet,
     not the object (handled by the caller: it is still
     offered only if it clears the gates, and always only
     as a dashed proposal for owner Confirm).
@@ -744,7 +744,7 @@ def refit_box(ref_gray, cur_gray, old_box, proposed_box,
 def build_proposal(zones, objects, dx_frac, dy_frac, peak,
                    residual_shifted, residual_unshifted,
                    frame_at, scale=1.0, ref_gray=None,
-                   cur_gray=None, spike_boxes=None):
+                   cur_gray=None, pet_boxes=None):
     """Proposed shifted/scaled zones/boxes, or None when
     everything would lose >50% off-frame (refuse, don't
     propose a sliver). ``objects`` are full cage-object
@@ -772,7 +772,7 @@ def build_proposal(zones, objects, dx_frac, dy_frac, peak,
         refit_score = 0.0
         if ref_gray is not None and cur_gray is not None:
             fitted, score, _margin, reshaped = refit_box(
-                ref_gray, cur_gray, box, shifted, spike_boxes)
+                ref_gray, cur_gray, box, shifted, pet_boxes)
             if reshaped:
                 shifted = fitted
                 refit_score = score

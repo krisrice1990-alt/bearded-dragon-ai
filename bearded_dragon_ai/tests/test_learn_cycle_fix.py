@@ -39,7 +39,7 @@ from webui import PanelState  # noqa: E402
 import main as worker_main  # noqa: E402
 
 FAKE_JPG = b"\xff\xd8\xff\xe0FAKE-JPEG-FOR-TESTING\xff\xd9"
-USER = "krisrice420"
+USER = "exampleuser"
 KEY = "FAKE-TEST-KEY-NOT-A-REAL-CREDENTIAL"
 
 

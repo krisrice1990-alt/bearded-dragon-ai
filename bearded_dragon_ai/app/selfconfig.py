@@ -90,6 +90,7 @@ CLEAR_PASSWORD = "__CLEAR_PASSWORD__"
 #: zones_json (the Zones v2 list as one JSON string, app/config.py),
 #: strlist ([str]), log_level (dropdown of config.LOG_LEVELS),
 OPTION_KINDS = {
+    "pet_name": "str",
     "camera_entity": "str",
     "scan_interval": "int",
     "analysis_width": "int",

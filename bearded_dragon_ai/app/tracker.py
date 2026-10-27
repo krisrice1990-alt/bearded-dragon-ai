@@ -1,4 +1,4 @@
-"""Lightweight cross-frame tracker for Spike (v1.10.0).
+"""Lightweight cross-frame tracker for the pet (v1.10.0).
 
 The detector (app/detector.py) is per-frame: every scan it reports
 boxes for the whole picture, with no memory of the previous scan.
@@ -9,12 +9,12 @@ every 10 seconds looks like endless activity.
 This module adds the memory, on top of the detector, without
 replacing it:
 
-- One track only. There is one animal in the enclosure (Spike),
+- One track only. There is one animal in the enclosure (the pet),
   so there is one track, id 1. A second box in a frame is never a
   second animal here — the best (highest-confidence) bearded
   dragon box is the track's observation.
 - Association by centroid distance + box IoU: a new box joins the
-  existing track when it is close to where Spike was (centroid
+  existing track when it is close to where the pet was (centroid
   shift under ``associate_distance``) or overlaps the last box
   (IoU over ``associate_iou``). A bearded dragon moves slowly,
   so both bars are generous; a box far away with no overlap
@@ -23,7 +23,7 @@ replacing it:
 - Grace period: a missed detection (obstruction, a lighting
   change, one bad frame) does NOT drop the track immediately.
   The track stays "coasting" for ``grace_seconds`` (default 30s,
-  option ``track_grace_seconds``); if Spike reappears in that
+  option ``track_grace_seconds``); if the pet reappears in that
   window the track continues and the gap is not a new event.
   Only after the grace expires is the track lost.
 - Deduplication: ``update()`` reports ``moved`` only when the
@@ -68,7 +68,7 @@ def box_center(box) -> tuple[float, float]:
     return ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
 
 
-class SpikeTracker:
+class PetTracker:
     """One-track centroid + IoU tracker for a single animal."""
 
     def __init__(self, config: dict | None = None):

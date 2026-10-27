@@ -5,8 +5,8 @@ The panel's "Learning progress" section plus GET
 of (1) whether the AI is actually detecting with its model
 right now, and (2) how its learning is going: lessons given,
 frames still waiting, and what it is getting wrong. The
-report is the AI's feedback to Muse: Kris hands it over and
-Muse uses it to help the AI learn (more lessons of a kind,
+report is the AI's feedback to the owner's AI assistant: the
+owner hands it over and the assistant uses it to help the AI learn (more lessons of a kind,
 a retrain, a threshold change). So the report must be honest
 about what it knows and never invent progress: counts come
 from the feedback store, detection state from status(), and
@@ -109,13 +109,13 @@ class TestLearningReport(LearningCase):
         self.assertIn("Frames waiting for your answer: 1", report)
 
     def test_report_names_what_it_gets_wrong(self):
-        # A "no" is the AI saying it saw Spike and being
+        # A "no" is the AI saying it saw the pet and being
         # corrected — the report must surface those as what
         # it is getting wrong, with when they happened.
         self.give_lessons()
         state = self.make_state()
         report = state.learning_report()
-        self.assertIn("Times corrected (said Spike, was wrong): 1", report)
+        self.assertIn("Times corrected (said your pet, was wrong): 1", report)
         self.assertIn("no-1.jpg", report)
 
     def test_report_says_lessons_do_not_change_live_detection(self):

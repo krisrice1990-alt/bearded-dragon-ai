@@ -3,7 +3,7 @@
 Pins the design in app/object_move.py without claiming
 tuned thresholds: SCORE_MIN / MARGIN_MIN are synthetic
 STARTING POINTS, not values tuned on real cage frames.
-Real moved-object examples on Felisha are still needed
+Real moved-object examples on the legacy test PC are still needed
 to tune them.
 
 Scope: one cage object at a time, proposed + Confirm,
@@ -138,7 +138,7 @@ class TemplateTests(unittest.TestCase):
         template = object_move.template_signature(base, box)
         moved = _moved_scene(base, patch, [0.50, 0.30, 0.70, 0.50])
         result = object_move.search_object(
-            moved, template, box, spike_boxes=[box])
+            moved, template, box, pet_boxes=[box])
         self.assertIsNone(result["box"])
         self.assertIn("occluded", result["reason"])
 

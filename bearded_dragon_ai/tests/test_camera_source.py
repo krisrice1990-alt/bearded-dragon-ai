@@ -42,7 +42,7 @@ SETTINGS = {
     "use_tls": False,
 }
 
-RTSP_URL = "rtsp://spikecam:secretpass@192.168.1.42:554/stream2"
+RTSP_URL = "rtsp://testcam:secretpass@192.0.2.42:554/stream2"
 
 BASK_DETECTION = Detection("bearded_dragon", 0.90, 0.60, 0.10, 0.85, 0.40)
 
@@ -249,16 +249,16 @@ class TestCameraConfig(unittest.TestCase):
         for key in ("camera_source", "frigate_url", "frigate_camera"):
             self.assertNotIn(key, DEFAULTS)
             self.assertNotIn(key, OPTION_KINDS)
-        self.assertEqual(len(OPTION_KINDS), 55)
+        self.assertEqual(len(OPTION_KINDS), 56)
         fields = {f["key"]: f for f in settings_fields()}
-        self.assertEqual(len(fields), 55)
+        self.assertEqual(len(fields), 56)
         self.assertNotIn("camera_source", fields)
 
     def test_stale_frigate_keys_are_dropped_not_honoured(self):
         cfg = dict(DEFAULTS)
         cfg["camera_source"] = "frigate"
         cfg["frigate_url"] = "http://ccab4aaf-frigate:5000"
-        cfg["frigate_camera"] = "spikesroom"
+        cfg["frigate_camera"] = "testroom"
         out = validate_config(cfg)
         for key in ("camera_source", "frigate_url", "frigate_camera"):
             self.assertNotIn(key, out)

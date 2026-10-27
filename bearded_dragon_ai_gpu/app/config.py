@@ -53,6 +53,12 @@ DEFAULTS = {
     # rejected (see validate_config), and a stored "auto"
     # is cleared at load (see load_config) — it was the old
     # auto opt-in and means nothing now.
+    # Pet name (v1.12.56): the installer's own name for their
+    # animal, used in panel copy and notifications. Ships blank:
+    # no name is baked into the add-on, and blank copy falls back
+    # to a generic phrase ("your pet"). Display only — detection
+    # never reads it.
+    "pet_name": "",
     "camera_entity": "",
     # Inference source (v1.12.0): which feed detection
     # (and the panel live view) reads from. The user picks
@@ -599,7 +605,7 @@ def validate_config(cfg: dict) -> dict:
     if not valid_rtsp_url(cfg["live_stream_url"]):
         raise ConfigError(
             "live_stream_url must be an rtsp:// URL, e.g. "
-            "rtsp://user:pass@192.168.1.42:554/stream2")
+            "rtsp://user:pass@192.0.2.42:554/stream2")
 
     # Audio / handling (v1.11.0): threshold is RMS loudness,
     # and enabling audio without a stream URL is a clean
@@ -666,6 +672,10 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigError(
             f"unknown notify_events {unknown}; known: {list(KNOWN_NOTIFY_EVENTS)}"
         )
+
+    # Pet name (v1.12.56): free display text; normalised to a
+    # stripped string, blank stays blank (generic copy).
+    cfg["pet_name"] = str(cfg.get("pet_name") or "").strip()
 
     notify_service = str(cfg["notify_service"]).strip()
     if notify_service and "." not in notify_service:

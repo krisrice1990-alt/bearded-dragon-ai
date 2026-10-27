@@ -1,9 +1,9 @@
 """Teach both-ways (owner 2026-10-26 21:00-21:01 NDT, v1.12.49):
 Teach the AI must work BOTH ways, in the Teach section only:
-1. AI asks you (unchanged): uncertain frames, "Is this Spike?",
+1. AI asks you (unchanged): uncertain frames, "Is this your pet?",
    yes/no/draw — renderAsk untouched in behaviour.
 2. You tell it (new): when no question is waiting, the owner
-   draws a box around Spike on the latest live frame in Teach
+   draws a box around the pet on the latest live frame in Teach
    and saves it as a boxed dragon lesson.
 
 Filing reuses the existing live-boxed path (/answer source=live
@@ -123,7 +123,7 @@ class TeachManualPanelTests(unittest.TestCase):
     def test_checknow_moved_to_teach_under_is_this_spike(self):
         # Owner correction 21:51: check-now was in the WRONG
         # spot (Live). It belongs in Teach, under "Is this
-        # Spike?" (the ask spot), with the persistent manual
+        # the pet?" (the ask spot), with the persistent manual
         # draw and the AI asks -- one Teach section, no
         # duplicate, same function (same ids, same endpoint).
         self.assertEqual(_PAGE_HTML.count('id="checknow"'), 1)
@@ -152,7 +152,7 @@ class TeachManualPanelTests(unittest.TestCase):
         self.assertNotIn("heating_lamp", manual)
 
     def test_ask_mode_still_present_unchanged(self):
-        self.assertIn("Is this Spike?", _PAGE_HTML)
+        self.assertIn("Is this __PET_NAME__?", _PAGE_HTML)
         self.assertIn('id="askyes"', _PAGE_HTML)
         self.assertIn('id="askno"', _PAGE_HTML)
         self.assertIn('id="askdraw"', _PAGE_HTML)

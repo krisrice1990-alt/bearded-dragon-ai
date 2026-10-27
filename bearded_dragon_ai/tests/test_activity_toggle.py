@@ -91,7 +91,7 @@ def form_values(fields, **overrides):
         elif kind == "password":
             values[field["key"]] = ""
         elif field["key"] == "snapshot_url":
-            values[field["key"]] = "http://10.0.0.3:1984/api/frame.jpeg?src=spikecam"
+            values[field["key"]] = "http://192.0.2.3:1984/api/frame.jpeg?src=testcam"
         elif field["key"] in ("quiet_hours_start", "quiet_hours_end"):
             values[field["key"]] = ""
         else:

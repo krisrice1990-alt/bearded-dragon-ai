@@ -181,7 +181,7 @@ def make_worker(detector, rtsp_source, tmp, **cfg_over):
     collector = UncertainFrameCollector(os.path.join(tmp, "uncertain"), 10)
     cfg = dict(
         CFG,
-        live_stream_url="rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
+        live_stream_url="rtsp://testcam:secretpass@192.0.2.42:554/stream2",
         audio_enabled=False,
         audio_threshold=0.08,
         **cfg_over)

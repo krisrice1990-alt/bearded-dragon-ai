@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
-from tracker import SpikeTracker, box_iou
+from tracker import PetTracker, box_iou
 
 UTC = timezone.utc
 
@@ -49,9 +49,9 @@ class TestBoxIou(unittest.TestCase):
         self.assertTrue(0.0 < value < 1.0)
 
 
-class TestSpikeTracker(unittest.TestCase):
+class TestPetTracker(unittest.TestCase):
     def test_first_detection_starts_one_track(self):
-        tracker = SpikeTracker({})
+        tracker = PetTracker({})
         report = tracker.update(t(), [FakeDet(BOX)])
         self.assertEqual(report["track_id"], 1)
         self.assertTrue(report["is_new"])
@@ -59,7 +59,7 @@ class TestSpikeTracker(unittest.TestCase):
         self.assertTrue(report["matched"])
 
     def test_still_animal_is_same_track_not_new_event(self):
-        tracker = SpikeTracker({})
+        tracker = PetTracker({})
         tracker.update(t(), [FakeDet(BOX)])
         for seconds in (10, 20, 30, 40, 50, 60):
             report = tracker.update(t(seconds), [FakeDet(BOX)])
@@ -68,14 +68,14 @@ class TestSpikeTracker(unittest.TestCase):
             self.assertFalse(report["moved"])
 
     def test_small_move_is_same_track_and_flagged_moved(self):
-        tracker = SpikeTracker({})
+        tracker = PetTracker({})
         tracker.update(t(), [FakeDet(BOX)])
         report = tracker.update(t(10), [FakeDet(BOX_MOVED)])
         self.assertEqual(report["track_id"], 1)
         self.assertTrue(report["moved"])
 
     def test_short_obstruction_keeps_track(self):
-        tracker = SpikeTracker({"track_grace_seconds": 30})
+        tracker = PetTracker({"track_grace_seconds": 30})
         tracker.update(t(), [FakeDet(BOX)])
         missed = tracker.update(t(20), [])
         self.assertEqual(missed["track_id"], 1)
@@ -85,7 +85,7 @@ class TestSpikeTracker(unittest.TestCase):
         self.assertFalse(back["is_new_event"])
 
     def test_long_absence_loses_track_then_new_track(self):
-        tracker = SpikeTracker({"track_grace_seconds": 30})
+        tracker = PetTracker({"track_grace_seconds": 30})
         tracker.update(t(), [FakeDet(BOX)])
         lost = tracker.update(t(40), [])
         self.assertTrue(lost["lost"])
@@ -95,13 +95,13 @@ class TestSpikeTracker(unittest.TestCase):
         self.assertTrue(report["is_new_event"])
 
     def test_best_detection_wins_when_two_boxes(self):
-        tracker = SpikeTracker({})
+        tracker = PetTracker({})
         report = tracker.update(
             t(), [FakeDet(BOX_FAR, 0.5), FakeDet(BOX, 0.9)])
         self.assertEqual(report["box"], BOX)
 
     def test_no_detections_and_no_track_is_quiet(self):
-        tracker = SpikeTracker({})
+        tracker = PetTracker({})
         report = tracker.update(t(), [])
         self.assertIsNone(report["track_id"])
         self.assertFalse(report["lost"])

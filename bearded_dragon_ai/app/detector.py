@@ -628,7 +628,7 @@ def load_labelmap(path: str) -> tuple[str, ...]:
 def cpu_features(cpuinfo_path: str = "/proc/cpuinfo") -> dict:
     """CPU SIMD flags from /proc/cpuinfo (v1.12.0).
 
-    Felisha's Core 2 Duo E7500 has no AVX/AVX2 — the legacy-CPU
+    the Core 2 Duo E7500 test PC has no AVX/AVX2 — the legacy-CPU
     runtime (requirements-legacy-cpu.txt, picked by the
     Dockerfile when the build host lacks AVX2) is what runs
     inference there. This only REPORTS the flags, for

@@ -65,8 +65,8 @@ from selfconfig import settings_fields  # noqa: E402
 from uncertain import UncertainFrameCollector  # noqa: E402
 from webui import PanelState  # noqa: E402
 
-RTSP_URL = "rtsp://spikecam:secretpass@192.168.1.42:554/stream2"
-RTSP_HOST = "192.168.1.42"
+RTSP_URL = "rtsp://testcam:secretpass@192.0.2.42:554/stream2"
+RTSP_HOST = "192.0.2.42"
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 
 
@@ -356,7 +356,7 @@ class TestNoAvxCpu(unittest.TestCase):
         self.assertFalse(feats["avx2"])
 
     def test_dockerfile_picks_legacy_runtime_without_avx2(self):
-        # Felisha's E7500 has no AVX2: the image is built on
+        # the E7500 test PC has no AVX2: the image is built on
         # the host itself, so the Dockerfile checks the build
         # host's cpuinfo and installs the legacy pins
         # (onnxruntime 1.17.3 + numpy 1.26.4, QEMU-verified
@@ -607,7 +607,7 @@ class TestUrlNeverLeaks(unittest.TestCase):
             blob = "\n".join(captured.output)
             self.assertNotIn("secretpass", blob)
             self.assertNotIn(RTSP_URL, blob)
-            self.assertNotIn("192.168.1.42:554", blob)
+            self.assertNotIn("192.0.2.42:554", blob)
 
 
 # -- the owner types the camera; no choice flow any more -----------

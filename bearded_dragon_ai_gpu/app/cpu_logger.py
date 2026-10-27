@@ -10,7 +10,7 @@ This module logs the ADD-ON PROCESS CPU into the add-on log
 itself, in plain words, so a later log file answers "how hot
 was the detector running, and when?".
 
-Design, kept deliberately boring and cheap (Felisha is a 2-core
+Design, kept deliberately boring and cheap (the legacy test PC is a 2-core
 Core 2 Duo, CPU-only detection, and the owner asked for low
 credit / low overhead):
 

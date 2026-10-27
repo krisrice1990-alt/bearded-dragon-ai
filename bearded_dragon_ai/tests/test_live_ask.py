@@ -10,11 +10,11 @@ only showed a live target when the detector was unsure
 Fix, scoped to the ask spot only (no standalone button added):
 - liveTarget now also returns a threshold-passing bearded_dragon
   detection live, with sure=True — the ask says "the AI thinks
-  this is Spike — is that right?" — as well as the old unsure
+  this is the pet — is that right?" — as well as the old unsure
   candidate. A heating_lamp detection alone never asks "Is this
-  Spike?".
+  the pet?".
 - One ask per live moment: answering a live ask suppresses it
-  until the live view stops showing Spike, so a continuing
+  until the live view stops showing the pet, so a continuing
   presence never re-asks every 3s tick.
 - Draw stays inside the ask: "He's there — draw the box" freezes
   liveframe.jpg and files a boxed lesson with its freeze id.
@@ -40,7 +40,11 @@ from webui import _PAGE_HTML  # noqa: E402
 def _page_script():
     m = re.search(r"<script>(.*?)</script>", _PAGE_HTML, re.DOTALL)
     assert m, "panel script not found in _PAGE_HTML"
-    return m.group(1)
+    # v1.12.56: the server substitutes the pet-name tokens at
+    # serve time (webui do_GET); model that here with the
+    # blank-pet_name generic phrases.
+    script = m.group(1).replace("__PET_NAME_CAP__", "Your pet")
+    return script.replace("__PET_NAME__", "your pet")
 
 
 def _excerpt(script):
@@ -176,7 +180,7 @@ const base = (over) => Object.assign({
   // 1. Sure live dragon detection -> ask, "is that right?", buttons.
   let s = base({detections: [{label: "bearded_dragon", confidence: 0.9, box: [0.1, 0.1, 0.5, 0.5]}]});
   sandbox.renderAsk(s);
-  check(askspot.innerHTML.indexOf("Is this Spike?") !== -1, "live ask: sure dragon shows Is this Spike?");
+  check(askspot.innerHTML.indexOf("Is this your pet?") !== -1, "live ask: sure dragon shows Is this your pet?");
   check(askspot.innerHTML.indexOf("is that right?") !== -1, "live ask: sure caption asks is that right?");
   check(askspot.innerHTML.indexOf("askdraw") !== -1, "live ask: draw the box button present");
   check(askspot.innerHTML.indexOf("askyes") !== -1, "live ask: yes button present");
@@ -189,13 +193,13 @@ const base = (over) => Object.assign({
   // 3. Detection leaves, then returns -> ask again (suppression cleared).
   sandbox.renderAsk(base({detections: [], live_candidate: null}));
   sandbox.renderAsk(s);
-  check(askspot.innerHTML.indexOf("Is this Spike?") !== -1, "live ask: ask returns when Spike returns after leaving");
-  // 4. Lamp only -> no Spike ask.
+  check(askspot.innerHTML.indexOf("Is this your pet?") !== -1, "live ask: ask returns when the pet returns after leaving");
+  // 4. Lamp only -> no the pet ask.
   sandbox.renderAsk(base({detections: [{label: "heating_lamp", confidence: 0.95, box: [0, 0, 1, 1]}]}));
-  check(askspot.innerHTML.indexOf("Nothing to ask right now") !== -1, "live ask: lamp alone never asks Is this Spike?");
+  check(askspot.innerHTML.indexOf("Nothing to ask right now") !== -1, "live ask: lamp alone never asks Is this your pet?");
   // 5. Unsure candidate (old path) still asks, not-sure caption.
   sandbox.renderAsk(base({live_candidate: {label: "bearded_dragon", confidence: 0.3, box: [0, 0, 1, 1], uncertain: true}}));
-  check(askspot.innerHTML.indexOf("Is this Spike?") !== -1, "live ask: unsure candidate still asks");
+  check(askspot.innerHTML.indexOf("Is this your pet?") !== -1, "live ask: unsure candidate still asks");
   check(askspot.innerHTML.indexOf("not sure enough") !== -1, "live ask: unsure caption preserved");
   // 6. Uncertain still (no live) untouched: img + answers.
   const still = base({live: false, detections: [], live_candidate: null,
@@ -226,7 +230,7 @@ class LiveAskCase(unittest.TestCase):
     def test_script_markers(self):
         script = _page_script()
         self.assertIn("liveAskSuppressed", script)
-        self.assertIn("the AI thinks this is Spike", script)
+        self.assertIn("the AI thinks this is your pet", script)
         self.assertIn('He\\\'s there — draw the box', script)
         # No standalone draw button: the Teach live card must not
         # gain a second draw entry point outside the ask.

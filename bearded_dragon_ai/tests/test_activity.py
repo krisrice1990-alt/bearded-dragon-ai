@@ -447,7 +447,7 @@ class TestEnvRemoved(TrackerTestCase):
 
     - observe_env no longer exists and new databases carry no
       temp_*/humidity_* columns.
-    - A database created by 1.5.x WITH those columns (Kris's live
+    - A database created by 1.5.x WITH those columns (the owner's live
       /share activity.db) still opens, updates, and exports — the
       legacy columns are simply left unused; nothing is migrated
       destructively.

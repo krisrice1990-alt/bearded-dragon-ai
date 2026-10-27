@@ -42,7 +42,7 @@ def make_media(path: str, with_audio: bool = True, seconds: int = 4):
 
 class TestRtspCommand(unittest.TestCase):
     def test_rtsp_input_uses_tcp(self):
-        cmd = build_rtsp_cmd("rtsp://user:pass@192.168.1.42:554/stream2",
+        cmd = build_rtsp_cmd("rtsp://user:pass@192.0.2.42:554/stream2",
                              audio_fd=3)
         self.assertIn("-rtsp_transport", cmd)
         self.assertIn("tcp", cmd)
@@ -315,7 +315,7 @@ class TestVaapiFallback(RtspSourceCase):
                                b"Cannot open /dev/dri/renderD128"])
             return FakeProc(video=jpeg, alive=True)
 
-        src = RtspSource("rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
+        src = RtspSource("rtsp://testcam:secretpass@192.0.2.42:554/stream2",
                          threshold=0.08, audio_enabled=False,
                          reconnect_delay_s=0.05, _spawn=spawn,
                          vaapi=True)

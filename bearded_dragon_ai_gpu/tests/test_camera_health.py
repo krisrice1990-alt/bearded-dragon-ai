@@ -168,7 +168,7 @@ def worker_config(tmp, **overrides):
         "activity_gap_seconds": 300,
         "frozen_frame_seconds": 600,
         "live_stream_url":
-            "rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
+            "rtsp://testcam:secretpass@192.0.2.42:554/stream2",
         "audio_enabled": False,
         "audio_threshold": 0.08,
     }

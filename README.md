@@ -96,7 +96,7 @@ control edits this add-on's own settings (below). It shows:
   for" chooser for the model, including a one-tap download of
   profile #1's model. Under the live picture, when the AI is
   unsure about what it sees right now, it asks "Is this
-  Spike?": answer Yes, No, or "He's there — draw the box",
+  the pet?": answer Yes, No, or "He's there — draw the box",
   which freezes the frame and lets you drag a rectangle
   around the animal. Pictures the AI was unsure about earlier
   wait in a teach list under the live card — every waiting

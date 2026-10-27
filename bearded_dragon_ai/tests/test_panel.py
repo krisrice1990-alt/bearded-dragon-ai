@@ -385,7 +385,7 @@ class TestPanelHttp(PanelStateCase):
         self.assertEqual(code, 405)
 
     def test_art_hero_over_http(self):
-        # Panel art (v1.9.2): the Spike banner ships with the
+        # Panel art (v1.9.2): the pet banner ships with the
         # code (base64 in app/hero_art.py) and is served as a
         # plain image, and the index page points at it.
         from hero_art import hero_jpeg
@@ -460,7 +460,7 @@ class TestPanelFigmaLook(PanelStateCase):
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
         text = body.decode("utf-8")
-        self.assertIn("Pet Life \u2014 Spike", text)
+        self.assertIn("Pet Life \u2014 your pet", text)
         self.assertIn('id="versionpill"', text)
         self.assertIn("Today at a glance", text)
         self.assertIn('id="today"', text)
@@ -860,7 +860,7 @@ def form_values(fields, **overrides):
         elif kind == "password":
             values[field["key"]] = ""
         elif field["key"] == "snapshot_url":
-            values[field["key"]] = "http://10.0.0.3:1984/api/frame.jpeg?src=spikecam"
+            values[field["key"]] = "http://192.0.2.3:1984/api/frame.jpeg?src=testcam"
         elif field["key"] in ("quiet_hours_start", "quiet_hours_end"):
             # v1.10.0: quiet hours are "HH:MM" or blank — the
             # plain "x" every other str field gets is not a time
@@ -1002,6 +1002,7 @@ class TestPanelSettingsForm(PanelStateCase):
     # with — that table is what renderSettings() builds the menus
     # from, so pinning it pins the rendered form.
     EXPECTED_GROUPS = [
+        ("Your pet", ["pet_name"]),
         ("Camera & scanning",
          ["source_mode", "camera_entity", "scan_interval",
           "snapshot_url", "http_jpeg_scan_interval",
@@ -1068,7 +1069,7 @@ class TestPanelSettingsForm(PanelStateCase):
         groups, text = self._groups_from_page(body)
         titles = [title for title, _keys in groups]
         self.assertNotIn("Teach the AI", titles)
-        self.assertEqual(len(groups), 6)
+        self.assertEqual(len(groups), 7)
         self.assertNotIn("Detection", titles)
         self.assertNotIn("Zones & behaviour", titles)
         flat = [key for _title, keys in groups for key in keys]
@@ -1163,9 +1164,9 @@ class TestPanelSettingsForm(PanelStateCase):
         # menus group 24 keys. v1.12.4 adds the VA-API decode
         # toggle (use_vaapi) to Camera & scanning, so the
         # menus group 25 keys.
-        self.assertEqual(len(OPTION_KINDS), 55)
-        self.assertEqual(len(flat), 29)
-        self.assertEqual(len(set(flat)), 29, "a key is rendered twice")
+        self.assertEqual(len(OPTION_KINDS), 56)
+        self.assertEqual(len(flat), 30)
+        self.assertEqual(len(set(flat)), 30, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
@@ -1520,7 +1521,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 55)
+        self.assertEqual(len(fields), 56)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -1739,7 +1740,7 @@ class TestPanelTeachSpotSaves(PanelStateCase):
 
 
 class TestPanelAskSpot(PanelStateCase):
-    """Ask spot (v1.5.4): the "Is this Spike?" card's data, the
+    """Ask spot (v1.5.4): the "Is this your pet?" card's data, the
     uncertain-frame serving, and POST /answer end-to-end over
     real HTTP. A verdict files the frame as a lesson through
     app/feedback.py — and touches nothing else."""
@@ -1811,7 +1812,7 @@ class TestPanelAskSpot(PanelStateCase):
         self.assertEqual(code, 200)
         text = body.decode("utf-8")
         for marker in (
-                "Is this Spike?",
+                "Is this your pet?",
                 "Yes — that",
                 ">No</button>",
                 "Nothing to ask right now — when the AI",
@@ -2299,7 +2300,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 55)
+        self.assertEqual(len(OPTION_KINDS), 56)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",
@@ -3439,7 +3440,7 @@ class TestWorkerDetectionWiring(PanelStateCase):
             # RTSP only (v1.11.0): frames come from the
             # shared RTSP source, never from Home Assistant.
             "live_stream_url":
-                "rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
+                "rtsp://testcam:secretpass@192.0.2.42:554/stream2",
             "audio_enabled": False,
             "audio_threshold": 0.08,
         }
@@ -3549,7 +3550,7 @@ class TestPanelModelDownload(PanelStateCase):
     BODY = b"\xff\xd8fake-onnx-model-bytes"
     MODEL_NAME = "bearded_dragon.onnx"
     LABELMAP = ("# version: 1\n"
-                "# label map for Spike's models "
+                "# label map for the pet's models "
                 "(bearded_dragon v1.0.0 / v3.0.0)\n"
                 "0 bearded_dragon\n1 heating_lamp\n")
 
@@ -3687,7 +3688,7 @@ class TestPanelModelDownload(PanelStateCase):
         code, body = self.fetch("/")
         self.assertEqual(code, 200)
         text = body.decode("utf-8")
-        self.assertIn("Download Spike", text)
+        self.assertIn("Download your pet", text)
         self.assertIn('id="modeldownload"', text)
         self.assertIn('fetch("model/download"', text)
         self.assertTrue(self.state.status()["model_download_available"])

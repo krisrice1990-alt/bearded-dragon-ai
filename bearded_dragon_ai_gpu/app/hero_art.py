@@ -1,4 +1,4 @@
-"""Spike hero art for the panel (v1.9.2).
+"""Pet hero art for the panel (v1.9.2).
 
 The woodblock-style bearded dragon banner shown at the top of
 the panel, served at GET /art/hero.jpg. Stored as base64 text

@@ -13,7 +13,7 @@ Fix: a window counts as silent when RMS < 0.005 (16x below the
 Panel + full report show RMS to 4 decimals, so tiny vs truly
 zero is visible. Diagnostics surface windows measured and
 ffmpeg alive, so a live bundle can prove deaf vs silent-track
-vs no-track. Spike threshold stays 0.08 — NOT silently lowered:
+vs no-track. the noise-spike threshold stays 0.08 — NOT silently lowered:
 no live evidence shows a real cage noise peaking below 0.08,
 and lowering it to 0.01 would false-trigger on noise floor.
 Samples are still discarded, nothing recorded.

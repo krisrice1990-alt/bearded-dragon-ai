@@ -2,7 +2,7 @@
 filing, per-class counts, populated-set gate, candidate class-set
 approve check, old dragon-line migration, and the mandatory
 incomplete-label confirmation — plus the shipped panel JS
-(object ask has no Yes/No, title is not "Is this Spike?").
+(object ask has no Yes/No, title is not "Is this the pet?").
 
 Everything runs on fixture files in temp dirs — no real
 feedback directory, no network, no HA, no Kaggle.
@@ -270,11 +270,11 @@ class PanelObjectAskCase(unittest.TestCase):
     def test_object_draw_title_is_not_spike(self):
         self.assertIn("Teach a cage object", self.js)
         # The object draw function builds its own title; the
-        # only "Is this Spike?" titles are the dragon ask's.
+        # only "Is this the pet?" titles are the dragon ask's.
         obj_start = self.js.find("function startObjectDraw")
         obj_end = self.js.find("function answerAskObject")
         obj = self.js[obj_start:obj_end]
-        self.assertNotIn("Is this Spike?", obj)
+        self.assertNotIn("Is this __PET_NAME__?", obj)
 
     def test_object_draw_has_no_yes_no_buttons(self):
         obj_start = self.js.find("function startObjectDraw")

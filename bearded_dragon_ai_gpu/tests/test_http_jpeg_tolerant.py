@@ -29,7 +29,7 @@ from http_jpeg_source import HttpJpegSource  # noqa: E402
 from mqtt_pub import MqttPublisher  # noqa: E402
 from uncertain import UncertainFrameCollector  # noqa: E402
 
-GO2RTC_URL = "http://10.0.0.3:1984/api/frame.jpeg?src=spikecam"
+GO2RTC_URL = "http://192.0.2.3:1984/api/frame.jpeg?src=testcam"
 BASK = Detection("bearded_dragon", 0.90, 0.60, 0.10, 0.85, 0.40)
 
 

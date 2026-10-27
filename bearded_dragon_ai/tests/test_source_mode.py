@@ -61,8 +61,8 @@ from selfconfig import OPTION_KINDS, settings_fields  # noqa: E402
 from uncertain import UncertainFrameCollector  # noqa: E402
 from webui import PanelState  # noqa: E402
 
-RTSP_URL = "rtsp://spikecam:secretpass@192.168.1.42:554/stream2"
-RTSP_HOST = "192.168.1.42"
+RTSP_URL = "rtsp://testcam:secretpass@192.0.2.42:554/stream2"
+RTSP_HOST = "192.0.2.42"
 BASK_DETECTION = Detection("bearded_dragon", 0.90, 0.60, 0.10, 0.85, 0.40)
 
 
@@ -343,9 +343,9 @@ class TestSourceModeConfig(unittest.TestCase):
     def test_source_mode_in_defaults_and_options(self):
         self.assertIn("source_mode", DEFAULTS)
         self.assertIn("source_mode", OPTION_KINDS)
-        self.assertEqual(len(OPTION_KINDS), 55)
+        self.assertEqual(len(OPTION_KINDS), 56)
         fields = settings_fields()
-        self.assertEqual(len(fields), 55)
+        self.assertEqual(len(fields), 56)
         by_key = {f["key"]: f for f in fields}
         self.assertEqual(by_key["source_mode"]["kind"], "source_mode")
         self.assertEqual(by_key["source_mode"]["choices"],
@@ -805,9 +805,9 @@ class TestPackaging1120(unittest.TestCase):
         with open(os.path.join(addon, "config.yaml"),
                   encoding="utf-8") as fh:
             cfg = yaml.safe_load(fh)
-        self.assertEqual(str(cfg["version"]), "1.12.55")
+        self.assertEqual(str(cfg["version"]), "1.12.56")
         self.assertEqual(set(cfg["options"]), set(cfg["schema"]))
-        self.assertEqual(len(cfg["options"]), 55)
+        self.assertEqual(len(cfg["options"]), 56)
         self.assertIn("source_mode", cfg["options"])
         self.assertEqual(cfg["options"]["source_mode"], "direct_rtsp")
         self.assertIn("direct_rtsp", str(cfg["schema"]["source_mode"]))
@@ -1163,7 +1163,7 @@ class TestRtspRequirements(unittest.TestCase):
         self.assertIsNotNone(src.last_error)
         self.assertNotIn("secretpass", src.last_error)
         self.assertNotIn(RTSP_URL, src.last_error)
-        self.assertNotIn("192.168.1.42", src.last_error)
+        self.assertNotIn("192.0.2.42", src.last_error)
 
     def test_worker_and_panel_share_one_rtsp_source(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -7,24 +7,24 @@ hold around the same time:
 
 - a loudness spike (from app/audio_listener.py: RMS at/above
   the owner's threshold), and
-- Spike's presence changing and STAYING changed (not seen ->
+- the pet's presence changing and STAYING changed (not seen ->
   seen when put back in, seen -> not seen when taken out).
 
 A loudness spike with no presence change is logged as "heard a
 noise", never as a handling. A presence change with no loud
-noise is not a handling either — it is just Spike appearing or
+noise is not a handling either — it is just the pet appearing or
 disappearing, which the panel already shows.
 
 Timing, because a handling is not instant: the noise happens
 while hands are in the cage; the presence change lands when
-Spike is actually in or out, which can be a minute or two
+the pet is actually in or out, which can be a minute or two
 later. So a spike counts if it falls in the correlation
 window BEFORE the presence change is first seen, and a spike
 up to a minute AFTER a confirmed change still completes it
 (detection can lag the real moment). Presence must hold in
 its new state for `stable_seconds` first, so one flickering
 frame cannot fake a handling — a hand passing in front of
-the camera for a second is not Spike leaving.
+the camera for a second is not the pet leaving.
 
 Pure data, no I/O, no clock of its own — the caller passes
 datetimes, so tests can drive it exactly.
@@ -212,8 +212,8 @@ class HandlingCorrelator:
             "spike_at": _iso(spike_at),
             "spikes": spikes,
             "detail": (
-                f"Possible handling: Spike {what} — loud noise "
-                f"(RMS {rms:.2f}) within {seconds:.0f}s of Spike "
+                f"Possible handling: the pet {what} — loud noise "
+                f"(RMS {rms:.2f}) within {seconds:.0f}s of the pet "
                 f"{seen}. Sound alone cannot prove a handling "
                 f"happened — this is a loud noise plus a presence "
                 f"change at about the same time."

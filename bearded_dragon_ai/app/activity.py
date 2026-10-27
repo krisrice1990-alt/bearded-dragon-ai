@@ -690,7 +690,7 @@ class ActivityTracker:
                                "zone": st.zone})
         # v1.10.0 feeding: continuous feed-zone dwell. The event
         # is labelled POSSIBLE everywhere — time in the feed area
-        # is not proof Spike ate. Confidence is a dwell heuristic
+        # is not proof the pet ate. Confidence is a dwell heuristic
         # (longer dwell + stronger detection = higher), capped
         # at 0.90, and it fires once per visit.
         self._check_feeding(st, class_name, now, events, confidence,
@@ -783,7 +783,7 @@ class ActivityTracker:
         zone_now = self.zone_of(center)
         # v1.10.0 feeding dwell bookkeeping: feed_since starts
         # on the first feed-zone detection of a visit and resets
-        # the moment Spike is seen anywhere else.
+        # the moment the pet is seen anywhere else.
         if zone_now == ZONE_FEED:
             if st.feed_since is None:
                 st.feed_since = now
@@ -925,7 +925,7 @@ class ActivityTracker:
         st.feed_confidence = feed_conf
         detail = (f"Possible feeding: in the feed zone for "
                   f"{int(dwell)}s (confidence {feed_conf:.2f}). "
-                  f"This is a possible event, not proof Spike ate.")
+                  f"This is a possible event, not proof the pet ate.")
         event_id = self.record_event(
             now, class_name, "feeding_possible", zone=ZONE_FEED,
             detail=detail, confidence=feed_conf, snapshot=snapshot)

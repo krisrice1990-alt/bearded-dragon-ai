@@ -25,10 +25,10 @@ Design, in plain words:
   around the old box centre (+-30% of the frame), same
   size first, then a size refinement at the best centre
   (scales 0.7 / 0.85 / 1.0 / 1.2 / 1.45 — reshaping, not
-  just shifting). Spike's detection boxes are masked:
-  candidates overlapping a Spike box by >30% of their
+  just shifting). the pet's detection boxes are masked:
+  candidates overlapping a pet box by >30% of their
   area are skipped, and an object whose old box is mostly
-  covered by Spike is deferred, not proposed.
+  covered by the pet is deferred, not proposed.
 - Gates, all must pass or the object gets NO proposal:
   best combined score >= SCORE_MIN (0.60, STARTING POINT,
   synthetic only — NOT tuned on real cage frames) AND
@@ -40,7 +40,7 @@ Design, in plain words:
   is pure search; the panel counts sightings): the same
   candidate box (centre within 0.03 of the frame, size
   within 0.10) on two consecutive scans before a proposal
-  is published. One frame of Spike walking past cannot
+  is published. One frame of the pet walking past cannot
   propose a move.
 - Proposed only, never silent: a proposal is a dashed
   box on the Cage picture plus per-object Confirm /
@@ -99,7 +99,7 @@ from __future__ import annotations
 import math
 
 # STARTING POINTS (synthetic only — NOT tuned on real cage
-# frames). Real moved-object examples on Felisha are still
+# frames). Real moved-object examples on the legacy test PC are still
 # needed to tune them; the panel must never claim otherwise.
 SCORE_MIN = 0.60
 MARGIN_MIN = 0.10
@@ -124,7 +124,7 @@ WINDOW_FRAC = 0.30
 SEARCH_STEP_PX = 4
 # Size refinement scales (reshaping, not just shifting).
 SCALES = (0.7, 0.85, 1.0, 1.2, 1.45)
-# A candidate overlapping a Spike box by more than this
+# A candidate overlapping a pet box by more than this
 # fraction of its area is skipped (occlusion, not a move).
 SPIKE_OVERLAP_MAX = 0.30
 # 2-scan agreement tolerances (PanelState level).
@@ -266,7 +266,7 @@ def _candidate_box(centre_frac, w_frac, h_frac):
             cx + w_frac / 2.0, cy + h_frac / 2.0]
 
 
-def search_object(frame, template, old_box, spike_boxes=None):
+def search_object(frame, template, old_box, pet_boxes=None):
     """Search ``frame`` for ``template`` near ``old_box``.
 
     Returns {"box", "score", "margin", "scale"} on a pass,
@@ -298,12 +298,12 @@ def search_object(frame, template, old_box, spike_boxes=None):
     ocy = (old_box[1] + old_box[3]) / 2.0
     ow = old_box[2] - old_box[0]
     oh = old_box[3] - old_box[1]
-    spike_boxes = spike_boxes or []
-    # Spike covering the old box mostly: defer, do not guess.
+    pet_boxes = pet_boxes or []
+    # the pet covering the old box mostly: defer, do not guess.
     if any(_overlap_frac(old_box, b) > SPIKE_OVERLAP_MAX
-           for b in spike_boxes):
+           for b in pet_boxes):
         return {"box": None, "score": 0.0, "margin": 0.0,
-                "scale": None, "reason": "occluded by Spike"}
+                "scale": None, "reason": "occluded by the pet"}
     # Same-size pass: centres on a grid inside the window.
     bw_px = max(4, int(round(ow * w)))
     bh_px = max(4, int(round(oh * h)))
@@ -316,7 +316,7 @@ def search_object(frame, template, old_box, spike_boxes=None):
             if (box[0] >= 0.0 and box[1] >= 0.0
                     and box[2] <= 1.0 and box[3] <= 1.0
                     and not any(_overlap_frac(box, b) > SPIKE_OVERLAP_MAX
-                                for b in spike_boxes)):
+                                for b in pet_boxes)):
                 patch = _patch_gray16(gray, box)
                 if patch is not None:
                     candidates.append((_ncc(patch, template_gray),
@@ -342,7 +342,7 @@ def search_object(frame, template, old_box, spike_boxes=None):
                     and _box[2] <= 1.0 and _box[3] <= 1.0):
                 continue
             if any(_overlap_frac(_box, b) > SPIKE_OVERLAP_MAX
-                   for b in spike_boxes):
+                   for b in pet_boxes):
                 continue
             _patch = _patch_gray16(gray, _box)
             if _patch is None:
@@ -384,7 +384,7 @@ def search_object(frame, template, old_box, spike_boxes=None):
                         and box[2] <= 1.0 and box[3] <= 1.0):
                     continue
                 if any(_overlap_frac(box, b) > SPIKE_OVERLAP_MAX
-                       for b in spike_boxes):
+                       for b in pet_boxes):
                     continue
                 patch = _patch_gray16(gray, box)
                 if patch is None:

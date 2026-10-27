@@ -636,6 +636,85 @@ class TestShippedDefaultsAreGeneric(unittest.TestCase):
             )
 
 
+# Personal identifiers that must not appear in the repo's text
+# surfaces at all (v1.12.56, fresh-defaulted scrub: the shipped
+# app contains NONE of the owner's personal information — not in
+# defaults, not in comments, fixtures or docs). The literals are
+# built from fragments so this guard's own source does not carry
+# them in plain form. The account name inside the repo's own
+# URLs (README/model download links) is the repo's address, not
+# personal data, and is deliberately NOT in this set.
+BANNED_TEXT_FRAGMENTS = (
+    "fel" + "isha",
+    "spike" + "cam",
+    "spike" + "sroom",
+    "kris" + "rice420",
+    "kris" + " rice",
+)
+BANNED_ADDRESS_RE = re.compile(r"10\.0\.0\.\d{1,3}")
+
+
+def _text_surfaces():
+    """Repo text surfaces scanned by TestNoPersonalInfoInRepoText:
+    both variants' CHANGELOG.md, config.yaml, DOCS.md (if present)
+    and app/*.py, plus the repo README.md."""
+    surfaces = []
+    for addon in BOTH_ADDON_DIRS:
+        for name in ("CHANGELOG.md", "config.yaml", "DOCS.md"):
+            path = os.path.join(addon, name)
+            if os.path.isfile(path):
+                surfaces.append(path)
+        app_dir = os.path.join(addon, "app")
+        for fn in sorted(os.listdir(app_dir)):
+            if fn.endswith(".py"):
+                surfaces.append(os.path.join(app_dir, fn))
+    readme = os.path.join(REPO, "README.md")
+    if os.path.isfile(readme):
+        surfaces.append(readme)
+    return surfaces
+
+
+class TestNoPersonalInfoInRepoText(unittest.TestCase):
+    """(f) v1.12.56: no personal information in repo text surfaces.
+
+    Companion to TestShippedDefaultsAreGeneric (which guards the
+    option defaults): this guards everything else a person
+    installing from the repo could read — changelogs, comments,
+    docstrings, fixtures in code, and docs.
+    """
+
+    def test_no_banned_identifiers_in_text_surfaces(self):
+        for path in _text_surfaces():
+            text = _read(path).lower()
+            for frag in BANNED_TEXT_FRAGMENTS:
+                self.assertNotIn(
+                    frag, text,
+                    f"{path} contains a banned personal identifier "
+                    f"({frag!r}) — the shipped app must carry none "
+                    "of the owner's personal information",
+                )
+
+    def test_no_owner_lan_address_in_text_surfaces(self):
+        for path in _text_surfaces():
+            hits = BANNED_ADDRESS_RE.findall(_read(path))
+            self.assertEqual(
+                hits, [],
+                f"{path} contains the owner's LAN address "
+                f"{hits} — use documentation-range example "
+                "addresses (192.0.2.x) in fixtures and text",
+            )
+
+    def test_no_private_ip_in_text_surfaces(self):
+        for path in _text_surfaces():
+            hits = PRIVATE_IP_RE.findall(_read(path))
+            self.assertEqual(
+                hits, [],
+                f"{path} contains private-range IP address(es) "
+                f"{hits} — shipped text must use blank values or "
+                "documentation-range examples (192.0.2.x)",
+            )
+
+
 
 if __name__ == "__main__":
     unittest.main()

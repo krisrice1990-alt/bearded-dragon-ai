@@ -1,5 +1,5 @@
 """Live failure 2026-10-26 20:47 NDT (v1.12.47): check-now showed a
-generic 'failed — try again' with Spike visible in a dark IR night
+generic 'failed — try again' with the pet visible in a dark IR night
 frame, audio said 'Listening' with RMS 0.00 and a flat bar while
 the owner was at the cage, and diagnostics said classes
 unavailable + a v3 file 'does NOT match pinned download'.
@@ -102,7 +102,7 @@ class SilentStatusCase(unittest.TestCase):
 
     def test_silent_track_goes_silent_then_loud_returns_listening(self):
         proc = _SwitchableSilentProc()
-        src = RtspAudioSource("rtsp://10.0.0.3:554/stream",
+        src = RtspAudioSource("rtsp://192.0.2.3:554/stream",
                               _spawn=lambda cmd: proc)
         try:
             self.assertTrue(src.start())
@@ -134,12 +134,12 @@ class CheckNowReasonCase(unittest.TestCase):
 
     def test_panel_scan_failed_carries_exception_type_not_url(self):
         def boom():
-            raise RuntimeError("rtsp://user:pass@10.0.0.3/secret boom")
+            raise RuntimeError("rtsp://user:pass@192.0.2.3/secret boom")
         self.state.attach_check_now_runner(boom)
         r = self.state.check_now()
         self.assertEqual(r["reason"], "scan_failed")
         self.assertIn("RuntimeError", r["message"])
-        self.assertNotIn("10.0.0.3", r["message"])
+        self.assertNotIn("192.0.2.3", r["message"])
         self.assertNotIn("secret", r["message"])
 
     def test_shipped_js_shows_reason_beside_message(self):

@@ -86,7 +86,7 @@ add-on entry is "the" add-on: the CPU and GPU entries are
 separate add-ons in Supervisor's eyes, so only run one of them
 at a time (see install steps in `FIX-NOTES.md`).
 
-## Before installing on Felisha — still needed
+## Before installing on the legacy test PC — still needed
 
 The host command output that proves the render node exists
 *today* (a spec sheet is not a substitute):

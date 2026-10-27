@@ -42,7 +42,7 @@ from selfconfig import SelfConfigWriter, settings_fields  # noqa: E402
 from webui import PanelServer, PanelState  # noqa: E402
 import main as worker_main  # noqa: E402
 
-USER = "krisrice420"
+USER = "exampleuser"
 KEY = "FAKE-TEST-KEY-NOT-A-REAL-CREDENTIAL"
 
 

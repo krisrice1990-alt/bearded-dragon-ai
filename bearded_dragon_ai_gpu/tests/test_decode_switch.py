@@ -33,7 +33,7 @@ class TestResolve(unittest.TestCase):
 
 class TestAutoSwitch(unittest.TestCase):
     def _src(self, mode, check, codec=None):
-        return RtspSource("rtsp://u:p@192.168.1.42:554/s", decode_mode=mode,
+        return RtspSource("rtsp://u:p@192.0.2.42:554/s", decode_mode=mode,
                           gpu_check=check, stream_codec=codec, audio_enabled=False)
     def test_auto_with_gpu(self):
         s = self._src("auto", GPU_CHECK, codec="h264")
@@ -85,7 +85,7 @@ class TestOnFailureFallback(unittest.TestCase):
         def spawn(cmd, fd):
             cmds.append(list(cmd))
             return ExitProc() if len(cmds) == 1 else LiveProc()
-        src = RtspSource("rtsp://u:p@192.168.1.42:554/s", decode_mode="on",
+        src = RtspSource("rtsp://u:p@192.0.2.42:554/s", decode_mode="on",
                          gpu_check=GPU_CHECK, stream_codec="h264",
                          audio_enabled=False, reconnect_delay_s=0.05,
                          _spawn=spawn)

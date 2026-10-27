@@ -216,7 +216,7 @@ def run_checks(state: dict) -> list[dict]:
     prov = state.get("model_provenance") or {}
     provider = str(prov.get("provider") or "")
     provider_label = _provider_label(provider)
-    # Legacy CPU (v1.12.0): Felisha's E7500 has no AVX2, so
+    # Legacy CPU (v1.12.0): the E7500 test PC has no AVX2, so
     # the legacy-CPU runtime is what runs inference there —
     # said in the model detail when the host reports no AVX2.
     legacy_note = ""
@@ -280,7 +280,7 @@ def run_checks(state: dict) -> list[dict]:
         checks.append(_check(
             "model", "AI model loaded", "fail",
             "No AI model is loaded — detection is motion only, "
-            "so nothing here is the AI recognising Spike."))
+            "so nothing here is the AI recognising the pet."))
     else:
         checks.append(_check(
             "model", "AI model loaded", "warn",
@@ -291,12 +291,12 @@ def run_checks(state: dict) -> list[dict]:
     if last_det:
         checks.append(_check(
             "detection", "Last successful detection", "ok",
-            f"Spike (or a tracked class) was last detected at {last_det}."))
+            f"The pet (or a tracked class) was last detected at {last_det}."))
     else:
         checks.append(_check(
             "detection", "Last successful detection", "warn",
             "No detection has been recorded yet in this run — "
-            "that can mean Spike is out of view, hiding, or the "
+            "that can mean the pet is out of view, hiding, or the "
             "camera has not delivered a usable frame yet."))
 
     # MQTT.

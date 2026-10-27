@@ -48,7 +48,7 @@ Loop (every ``scan_interval`` seconds):
   7. Audio / handling (v1.11.0): the RTSP source's audio track is
      measured for loudness (RMS, samples discarded — see
      app/audio_listener.py) and the spikes are correlated with
-     Spike's presence changes (app/handling.py). A spike plus a
+     the pet's presence changes (app/handling.py). A spike plus a
      presence change is a POSSIBLE handling event, logged in the
      activity timeline and the panel, and notified when the
      ``handling_possible`` event is enabled. A spike with no
@@ -99,7 +99,7 @@ from cpu_logger import CpuLogger  # noqa: E402
 from detector import cpu_features, make_detector, model_provenance  # noqa: E402
 from diagnostics import AlertDedup, in_quiet_hours, run_checks  # noqa: E402
 from handling import HandlingCorrelator  # noqa: E402
-from tracker import SpikeTracker  # noqa: E402
+from tracker import PetTracker  # noqa: E402
 import learn  # noqa: E402
 import kaggle_cycle  # noqa: E402
 from ha_api import CameraUnavailable, HAError, HomeAssistantAPI  # noqa: E402
@@ -332,7 +332,7 @@ class Worker:
                 self.ha_stream = ha_stream
         elif self.source_mode == "http_jpeg":
             # HTTP-JPEG source: ONE bounded poll per scan cycle to
-            # snapshot_url (go2rtc frame.jpeg for Spike). No RTSP
+            # snapshot_url (go2rtc frame.jpeg for the pet). No RTSP
             # source is built or started, no HA chain runs, and
             # there is never a silent fallback to either — a
             # failed poll is a camera failure, not a switch.
@@ -382,7 +382,7 @@ class Worker:
         # holds its own acquires on the same object.
         self._detection_stream_held = False
         # Audio / handling (v1.11.0): loudness spikes from the
-        # RTSP source's audio track, correlated with Spike's
+        # RTSP source's audio track, correlated with the pet's
         # presence changes (app/handling.py). Tests inject a
         # correlator with a zero stable window.
         self._correlator = correlator if correlator is not None \
@@ -448,11 +448,11 @@ class Worker:
         )
         self.max_snapshots = int(config.get("max_snapshots", 200))
 
-        # v1.10.0: cross-frame tracker (one track — Spike), alert
+        # v1.10.0: cross-frame tracker (one track — the pet), alert
         # dedup, frame-source history, inference reuse, diagnostics.
         # The tracker is one track for the bearded dragon only;
         # the zone tracker below stays the source of zone truth.
-        self.spike_tracker = SpikeTracker(config)
+        self.pet_tracker = PetTracker(config)
         self._alert_dedup = AlertDedup(cooldown_s=3600.0)
         self._source_history: list[dict] = []
         self._last_source: str | None = None
@@ -902,7 +902,7 @@ class Worker:
             "rtsp_reconnects": (
                 int(getattr(self.rtsp_source, "reconnects", 0))
                 if self.rtsp_source is not None else 0),
-            # CPU SIMD (v1.12.0): Felisha's E7500 has no AVX2,
+            # CPU SIMD (v1.12.0): the E7500 test PC has no AVX2,
             # so the legacy-CPU runtime is what runs inference
             # there — reported here so the owner can see it.
             "cpu_avx2": cpu_features()["avx2"],
@@ -1234,7 +1234,7 @@ class Worker:
                 now_dt = datetime.now().astimezone()
                 for cls in self.classes:
                     if cls == "bearded_dragon":
-                        self.spike_tracker.update(now_dt, [])
+                        self.pet_tracker.update(now_dt, [])
                     events = self.tracker.observe(
                         now_dt, cls, None, camera_ok=False)
                     self._handle_activity_events(events)
@@ -1397,7 +1397,7 @@ class Worker:
             if self.tracker is not None:
                 strong = [d for d in cls_dets
                           if d.confidence >= self.threshold]
-                # v1.10.0 cross-frame tracking (Spike only): the
+                # v1.10.0 cross-frame tracking (the pet only): the
                 # tracker dedups the same animal across scans, so
                 # a still dragon is one continuing track, not a
                 # new event every cycle. The centre fed to the
@@ -1405,7 +1405,7 @@ class Worker:
                 track_center = None
                 track_conf = None
                 if cls == "bearded_dragon":
-                    track = self.spike_tracker.update(now_dt, strong)
+                    track = self.pet_tracker.update(now_dt, strong)
                     if track.get("matched") and track.get("center"):
                         track_center = track["center"]
                         track_conf = track.get("confidence")
@@ -1426,7 +1426,7 @@ class Worker:
                     confidence=best_conf)
                 self._handle_activity_events(events)
         # Audio / handling (v1.11.0): loudness spikes from the
-        # RTSP audio track, correlated with Spike's presence.
+        # RTSP audio track, correlated with the pet's presence.
         # The bearded-dragon class is the presence that
         # matters; with no such class, the first class stands
         # in; with no classes at all, nothing is concluded.
@@ -1666,7 +1666,7 @@ class Worker:
 
         v1.10.0: "feeding_possible" notifies (when opted in via
         notify_events — it is a known event only when listed)
-        as a POSSIBLE event, never as "Spike ate". Quiet hours
+        as a POSSIBLE event, never as "the pet ate". Quiet hours
         suppress it, and the dedup suppresses a repeat of the
         same event type for the same class inside an hour.
         """
@@ -1706,7 +1706,8 @@ class Worker:
                 message = (
                     f"{cls}: {reason} This is a possible feeding "
                     f"event from time in the feed zone — it is not "
-                    f"proof Spike ate. Confirm or correct it in the "
+                    f"proof " + pet_display_name(self.config) + " ate. "
+                    f"Confirm or correct it in the "
                     f"panel's Feeding section."
                 )
             else:
@@ -1725,7 +1726,7 @@ class Worker:
     def _handle_audio(self, now_dt, present: bool | None) -> None:
         """Poll loudness spikes and correlate them with presence.
 
-        `present` is Spike's presence this cycle (True/False),
+        `present` is the pet's presence this cycle (True/False),
         or None when no frame arrived (camera down) — a spike
         is still noted then, so it can correlate with a
         presence change once frames return, but nothing is
@@ -1829,9 +1830,11 @@ class Worker:
                     self.ha.notify(
                         service,
                         "Bearded Dragon Detector: possible handling",
-                        f"Spike was possibly {what} around {at_iso}. "
+                        f"{pet_display_name(self.config, cap=True)} was possibly "
+                        f"{what} around {at_iso}. "
                         f"A loud noise was heard at about the same "
-                        f"time as Spike {seen}. This is not proof "
+                        f"time as {pet_display_name(self.config)} {seen}. "
+                        f"This is not proof "
                         f"of a handling — any loud noise plus a "
                         f"presence change can look the same.")
                 except Exception:
@@ -2148,13 +2151,13 @@ class Worker:
         run_once() cycle (fresh frame fetch, detector,
         presence publish, tracker, panel update, snapshot
         on a presence change, uncertain collection), so a
-        found Spike is registered exactly like a timed scan
-        found him. It never files a lesson, never starts a
+        a found pet is registered exactly like a timed scan
+        found it. It never files a lesson, never starts a
         Learn cycle, and never changes the model.
 
         Reasons are only the ones this method can actually
         tell: model_not_loaded (detector is motion-only, so
-        it cannot identify Spike at all \u2014 no scan is run),
+        it cannot identify the pet at all \u2014 no scan is run),
         no_fresh_frame (camera fetch failed / frozen feed),
         below_threshold (the model ran; best dragon score
         was below the presence threshold, or nothing was
@@ -2168,10 +2171,12 @@ class Worker:
         if getattr(self.detector, "mode", "") != "model":
             result = {"ok": False, "found": False,
                       "reason": "model_not_loaded",
-                      "message": "Did not find Spike \u2014 the AI model "
+                      "message": "Did not find " + pet_display_name(self.config)
+                                 + " \u2014 the AI model "
                                  "is not loaded (detection is in "
                                  "motion-only mode, which cannot "
-                                 "identify Spike). Nothing was registered.",
+                                 "identify " + pet_display_name(self.config)
+                                 + "). Nothing was registered.",
                       "box": None, "confidence": None,
                       "frame_at": None, "present": False}
             log.info("check-now: %s", result["message"])
@@ -2205,7 +2210,8 @@ class Worker:
             err = getattr(self, "_last_camera_error", None)
             return {"ok": True, "found": False,
                     "reason": "no_fresh_frame",
-                    "message": "Did not find Spike \u2014 no fresh frame "
+                    "message": "Did not find " + pet_display_name(self.config)
+                                 + " \u2014 no fresh frame "
                                "was available for this check"
                                + (f" ({err})" if err else "")
                                + ". Presence was not changed.",
@@ -2227,21 +2233,24 @@ class Worker:
             if present or best.confidence >= self.threshold:
                 result = {"ok": True, "found": True,
                           "reason": None,
-                          "message": "Found Spike \u2014 confidence "
+                          "message": "Found " + pet_display_name(self.config)
+                                 + " \u2014 confidence "
                                      f"{int(round(best.confidence * 100))}% "
                                      "\u2014 presence registered.",
                           "box": [float(best.x1), float(best.y1),
                                   float(best.x2), float(best.y2)],
                           "confidence": float(best.confidence),
                           "frame_at": frame_at, "present": True}
-                log.info("check-now: found Spike confidence=%s",
+                log.info("check-now: found %s confidence=%s",
+                         pet_display_name(self.config),
                          best.confidence)
                 return result
         if not summary.get("camera_ok", True):
             err = getattr(self, "_last_camera_error", None)
             result = {"ok": True, "found": False,
                       "reason": "no_fresh_frame",
-                      "message": "Did not find Spike \u2014 no fresh frame "
+                      "message": "Did not find " + pet_display_name(self.config)
+                                 + " \u2014 no fresh frame "
                                  "was available for this check"
                                  + (f" ({err})" if err else "")
                                  + ". Presence was not changed.",
@@ -2253,7 +2262,8 @@ class Worker:
             best = max(dragon, key=lambda d: d.confidence)
             result = {"ok": True, "found": False,
                       "reason": "below_threshold",
-                      "message": "Did not find Spike \u2014 the model ran "
+                      "message": "Did not find " + pet_display_name(self.config)
+                                 + " \u2014 the model ran "
                                  "but the best dragon score "
                                  f"({int(round(best.confidence * 100))}%) was "
                                  "below the presence threshold. "
@@ -2266,7 +2276,8 @@ class Worker:
             return result
         result = {"ok": True, "found": False,
                   "reason": "below_threshold",
-                  "message": "Did not find Spike \u2014 the model ran "
+                  "message": "Did not find " + pet_display_name(self.config)
+                                 + " \u2014 the model ran "
                              "on the current frame and reported no "
                              "dragon above the presence threshold. "
                              "Presence was not changed.",
@@ -2313,6 +2324,17 @@ class Worker:
             # of hammering a refusing stream every 10 seconds.
             wait = max(1.0, self.cycle_interval() - elapsed)
             time.sleep(wait)
+
+
+def pet_display_name(config: dict, cap: bool = False) -> str:
+    """Display name for the animal in messages (v1.12.56):
+    the installer's pet_name option when set, otherwise a
+    generic phrase — "your pet", or "Your pet" with
+    cap=True. No name ships with the add-on."""
+    name = str((config or {}).get("pet_name") or "").strip()
+    if name:
+        return name
+    return "Your pet" if cap else "your pet"
 
 
 def panel_settings(config: dict) -> dict:
@@ -2498,6 +2520,9 @@ def main() -> int:
                     (lambda: [tracker.today_snapshot(c)
                               for c in classes])
                     if tracker is not None else None),
+                # Pet name (v1.12.56): panel copy only — the
+                # installer's own name for their animal, or blank.
+                pet_name=str(config.get("pet_name", "")),
             )
             panel.set_meta(
                 scan_interval_s=float(config.get(

@@ -1,9 +1,9 @@
-"""Spike check-now (v1.12.47): one immediate scan, check + report only.
+"""the pet check-now (v1.12.47): one immediate scan, check + report only.
 
 PanelState never runs the detector: it only calls the worker
 runner the worker registers. The worker runs its normal
 run_once() cycle (fresh frame, detector, presence publish,
-tracker, panel update), so a found Spike is registered
+tracker, panel update), so a found the pet is registered
 exactly like a timed scan found him. No lesson is filed,
 no Learn cycle starts, the model never changes here.
 
@@ -138,7 +138,7 @@ def _worker(tmp, det, frame="ok"):
     pub._on_connect(client, None, None, 0)
     collector = UncertainFrameCollector(os.path.join(tmp, "uncertain"), 10)
     cfg = dict(CFG, snapshot_dir=os.path.join(tmp, "snapshots"),
-               live_stream_url="rtsp://x:secretpass@192.168.1.42:554/s",
+               live_stream_url="rtsp://x:secretpass@192.0.2.42:554/s",
                audio_enabled=False, audio_threshold=0.08)
     worker = worker_main.Worker(cfg, FakeHA(), det, pub, collector,
                                 rtsp_source=FakeRtspSource(frame))
@@ -164,7 +164,7 @@ class PanelCheckNowCase(unittest.TestCase):
 
     def test_runner_result_passes_through(self):
         want = {"ok": True, "found": True, "reason": None,
-                "message": "Found Spike", "box": [0.1, 0.2, 0.3, 0.4],
+                "message": "Found the pet", "box": [0.1, 0.2, 0.3, 0.4],
                 "confidence": 0.9, "frame_at": "x", "present": True}
         self.state.attach_check_now_runner(lambda: want)
         self.assertEqual(self.state.check_now(), want)
@@ -190,7 +190,7 @@ class WorkerCheckNowCase(unittest.TestCase):
             self.assertTrue(r["present"])
             self.assertEqual(r["box"], [0.6, 0.3, 0.85, 0.6])
             self.assertAlmostEqual(r["confidence"], 0.90)
-            self.assertIn("Found Spike", r["message"])
+            self.assertIn("Found your pet", r["message"])
             states = [p for t, p, _ in client.published
                       if t.endswith("/bearded_dragon/state")]
             self.assertIn("ON", states)
@@ -245,7 +245,7 @@ class WorkerCheckNowCase(unittest.TestCase):
 class CheckNowPanelWiringCase(unittest.TestCase):
     def test_button_and_endpoint_in_shipped_page(self):
         self.assertIn('id="checknow"', _PAGE_HTML)
-        self.assertIn("Spike is in the cage now", _PAGE_HTML)
+        self.assertIn("__PET_NAME_CAP__ is in the cage now", _PAGE_HTML)
         self.assertIn("api/check-now", _PAGE_HTML)
         self.assertIn("checknowmsg", _PAGE_HTML)
 

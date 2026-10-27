@@ -1,4 +1,4 @@
-"""One-tap download of Spike's model — exactly one pinned file
+"""One-tap download of the pet's model — exactly one pinned file
 per model version (v1.12.3).
 
 The Teach the AI spot can fetch the model itself, so the
@@ -93,7 +93,7 @@ def _model_spec(version: str) -> dict | None:
 #: was trained on the same two classes in the same order.
 LABELMAP_FILENAME = "bearded_dragon.txt"
 LABELMAP_CONTENT = ("# version: 1\n"
-                    "# label map for Spike's models "
+                    "# label map for the pet's models "
                     "(bearded_dragon v1.0.0 / v3.0.0)\n"
                     "0 bearded_dragon\n1 heating_lamp\n")
 
@@ -117,8 +117,8 @@ ERROR_MESSAGE = (
     "Download didn't finish — check the box's internet "
     "and try again."
 )
-SUCCESS_MESSAGE = "Spike's model is downloaded and fingerprint-checked."
-ALREADY_MESSAGE = "Spike's model is already downloaded and checked."
+SUCCESS_MESSAGE = "The model is downloaded and fingerprint-checked."
+ALREADY_MESSAGE = "The model is already downloaded and checked."
 
 
 def _sha256_file(path: str) -> str:
@@ -268,7 +268,7 @@ class ModelDownloader:
             if _sha256_file(tmp_path) != expected_sha:
                 log.error(
                     "model download failed: fingerprint mismatch "
-                    "(the downloaded bytes are not Spike's model)")
+                    "(the downloaded bytes are not the right model)")
                 os.remove(tmp_path)
                 return False
             os.replace(tmp_path, target)

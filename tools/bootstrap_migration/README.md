@@ -23,7 +23,7 @@ both registries, so dragon lines need no remapping.
 ## What it does / does not do
 
 - **Runs on a PC, on a downloaded copy of the dataset.** It is not
-  part of the add-on runtime and never runs on Felisha / Home
+  part of the add-on runtime and never runs on the legacy test PC / Home
   Assistant. It reads no credentials and makes no network calls
   (stdlib only).
 - **Never overwrites the original.** The input tree is read-only.
@@ -65,8 +65,8 @@ taught class.
 
 ## Steps the owner will run later (not done by this tool)
 
-1. On a trusted PC (not on Felisha), download the private Kaggle
-   dataset `Krisrice420/animal-detector-dataset` to a folder, e.g.
+1. On a trusted PC (not on the legacy test PC), download the private Kaggle
+   dataset `exampleuser/animal-detector-dataset` to a folder, e.g.
    `dataset-original/`. Keep that folder untouched — it is the
    rollback copy.
 2. Dry-run first:

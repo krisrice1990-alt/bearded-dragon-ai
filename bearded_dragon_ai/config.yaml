@@ -9,7 +9,7 @@ description: >-
   Learn feature (off by default) sends your answered lesson photos to
   Kaggle for training only when you enable it, and models are
   downloaded from GitHub releases. No subscriptions.
-version: "1.12.55"
+version: "1.12.56"
 slug: bearded_dragon_ai
 init: false
 arch:
@@ -49,6 +49,7 @@ map:
 services:
   - mqtt:want
 options:
+  pet_name: ""
   camera_entity: ""
   scan_interval: 10
   analysis_width: 192
@@ -117,6 +118,7 @@ options:
   feeding_settle_seconds: 60
   log_level: info
 schema:
+  pet_name: str
   camera_entity: str
   scan_interval: int(2,3600)
   analysis_width: int(96,640)

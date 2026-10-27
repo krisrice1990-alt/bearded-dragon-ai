@@ -18,7 +18,7 @@ last error. Video detection is untouched: this listener never
 produces a frame, never gates presence, and a failure here never
 breaks a scan cycle — audio is the bonus, video is the job.
 
-CPU note (Felisha, 2-core, no AVX): audio-only decode is one
+CPU note (the legacy test PC, 2-core, no AVX): audio-only decode is one
 ffmpeg thread, no video decode, no scaling. It runs only when
 ``audio_enabled`` is on; off means no process at all.
 """

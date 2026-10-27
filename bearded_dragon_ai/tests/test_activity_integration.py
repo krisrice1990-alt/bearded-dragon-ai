@@ -98,8 +98,8 @@ class TestActivityConfig(unittest.TestCase):
             self.assertNotIn(key, data["options"])
             self.assertNotIn(key, data["schema"])
             self.assertNotIn(key, OPTION_KINDS)
-        self.assertEqual(len(data["options"]), 55)
-        self.assertEqual(len(OPTION_KINDS), 55)
+        self.assertEqual(len(data["options"]), 56)
+        self.assertEqual(len(OPTION_KINDS), 56)
 
     def test_old_options_file_with_env_keys_still_loads(self):
         # An options.json saved by 1.5.2 still contains the two
@@ -235,7 +235,7 @@ def worker_config(tmp, **overrides):
         "moving_motion_threshold": 0.02,
         "activity_gap_seconds": 300,
         "live_stream_url":
-            "rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
+            "rtsp://testcam:secretpass@192.0.2.42:554/stream2",
         "audio_enabled": False,
         "audio_threshold": 0.08,
     }

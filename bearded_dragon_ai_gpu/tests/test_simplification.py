@@ -64,7 +64,7 @@ global.fetch = async (path, opts) => {
   posts.push(path);
   if (path === "api/learn/status") {
     if (scenario === "not-signed-in") return resp(JSON.stringify({token_set: false, username: ""}));
-    return resp(JSON.stringify({token_set: true, username: "Krisrice420"}));
+    return resp(JSON.stringify({token_set: true, username: "exampleuser"}));
   }
   if (path === "api/learn/prepare") {
     if (scenario === "prepare-fails") return failResp(JSON.stringify({ok: false, message: "no lessons"}));

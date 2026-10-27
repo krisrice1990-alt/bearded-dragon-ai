@@ -133,7 +133,7 @@ module exists, in the narrowest shape that delivers it:
   labelmap read write nothing.
 - Ask spot (v1.5.4; live-first since v1.6.0). In the same
   bottom "Teach the AI" section, a card titled "Is this
-  Spike?" asks about a picture, with the lesson counts
+  __PET_NAME__?" asks about a picture, with the lesson counts
   beneath. Since v1.6.0 the section OPENS with the live view
   (below) and the ask sits directly under the live picture,
   about what is in the live view right now when the running
@@ -208,11 +208,11 @@ module exists, in the narrowest shape that delivers it:
   id, so a lesson can never be filed against a different
   moment than the one drawn on), for a still the photo
   itself.
-  Live AI ask (v1.12.21): when the live AI spots Spike — a threshold-passing
+  Live AI ask (v1.12.21): when the live AI spots the animal — a threshold-passing
   bearded_dragon detection, or an unsure-band live candidate — the Teach ask
-  spot asks "Is this Spike?" about the live view right now, with That's Spike /
+  spot asks "Is this __PET_NAME__?" about the live view right now, with That's __PET_NAME__ /
   No / He's there — draw the box. It does not wait for an uncertain still.
-  One ask per live moment: answering a live ask suppresses it until Spike
+  One ask per live moment: answering a live ask suppresses it until the animal
   leaves the live view and returns, so a continuing presence never spams
   an ask every scan tick. The owner drags a rectangle (mouse or touch),
   can redraw, then saves; app/feedback.py files the picture
@@ -278,7 +278,7 @@ module exists, in the narrowest shape that delivers it:
   settings save.
 - Model download (v1.5.4). When the model folder holds no
   model files, the Teach the AI spot offers one button —
-  "Download Spike's model" — instead of asking the owner to
+  "Download the model" — instead of asking the owner to
   copy files by hand. It posts to POST /model/download under
   the same form token; the caller-supplied downloader
   (app/model_download.py) fetches the pinned release file,
@@ -967,12 +967,12 @@ _PAGE_HTML = r"""
   <div class="updatebanner" id="updatebanner"></div>
   <header>
     <div><h1>Bearded Dragon <span class="accent">Detector</span></h1>
-    <div class="subtitle">Pet Life — Spike</div></div>
+    <div class="subtitle">Pet Life — __PET_NAME__</div></div>
     <div class="headpills"><span id="versionpill" class="verpill" hidden></span><span id="camstate" class="badge"><span class="dot"></span>…</span></div>
   </header>
   <nav class="tabbar" id="tabbar" role="tablist" aria-label="Sections"><button type="button" class="tabbtn active" id="tabbtn-live" role="tab" aria-selected="true" aria-controls="tab-live" data-tab="live">Live</button><button type="button" class="tabbtn" id="tabbtn-presence" role="tab" aria-selected="false" aria-controls="tab-presence" data-tab="presence">Presence</button><button type="button" class="tabbtn" id="tabbtn-teach" role="tab" aria-selected="false" aria-controls="tab-teach" data-tab="teach">Teach</button><button type="button" class="tabbtn" id="tabbtn-zones" role="tab" aria-selected="false" aria-controls="tab-zones" data-tab="zones">Zones</button><button type="button" class="tabbtn" id="tabbtn-settings" role="tab" aria-selected="false" aria-controls="tab-settings" data-tab="settings">Settings</button></nav>
   <section class="tabpane" id="tab-live" role="tabpanel" aria-labelledby="tabbtn-live">
-  <div class="artbanner"><img src="art/hero.jpg" alt="Spike, the bearded dragon"></div>
+  <div class="artbanner"><img src="art/hero.jpg" alt="__PET_NAME_CAP__, the bearded dragon"></div>
   <div class="hero" id="hero">
     <div class="noframe" id="noframe">Waiting for the first frame…</div>
     <span class="chip left"><span class="dot"></span><span id="chipcam">camera</span></span>
@@ -988,7 +988,7 @@ _PAGE_HTML = r"""
   <h2>Audio & handling</h2>
   <div class="panelbox">
     <div id="audio"><span class="sub">Audio listening is off.</span></div>
-    <p class="sub">The detector only measures how loud the room is — no audio is recorded or stored. A loud noise plus Spike appearing or disappearing is logged as a possible handling, never a certainty: sound alone cannot prove what made the noise.</p>
+    <p class="sub">The detector only measures how loud the room is — no audio is recorded or stored. A loud noise plus __PET_NAME__ appearing or disappearing is logged as a possible handling, never a certainty: sound alone cannot prove what made the noise.</p>
   </div>
 
   <h2>Diagnostics &amp; downloads</h2>
@@ -1023,7 +1023,7 @@ _PAGE_HTML = r"""
   <h2>Feeding</h2>
   <div class="panelbox">
     <div id="feeding"><span class="sub">…</span></div>
-    <div class="reportrow"><input id="feednote" type="text" placeholder="Fed Spike — e.g. 5 crickets" style="flex:1"><button id="logfeed" type="button" class="savebtn">Log feeding</button><span class="sub" id="feedmsg"></span></div>
+    <div class="reportrow"><input id="feednote" type="text" placeholder="Fed __PET_NAME__ — e.g. 5 crickets" style="flex:1"><button id="logfeed" type="button" class="savebtn">Log feeding</button><span class="sub" id="feedmsg"></span></div>
   </div>
   </section>
 
@@ -1032,8 +1032,8 @@ _PAGE_HTML = r"""
   <div class="panelbox">
     <div id="teachlive"></div>
     <div class="askspot" id="askspot"></div>
-  <div class="reportrow"><button id="checknow" type="button" class="savebtn">Spike is in the cage now — check now</button><span class="sub" id="checknowmsg"></span></div>
-  <p class="sub">Runs one immediate scan on the current live frame — not the next timed scan — and registers Spike’s presence if found. It does not teach anything — it only checks and registers presence. To teach, use the draw box in this section.</p>
+  <div class="reportrow"><button id="checknow" type="button" class="savebtn">__PET_NAME_CAP__ is in the cage now — check now</button><span class="sub" id="checknowmsg"></span></div>
+  <p class="sub">Runs one immediate scan on the current live frame — not the next timed scan — and registers __PET_NAME__’s presence if found. It does not teach anything — it only checks and registers presence. To teach, use the draw box in this section.</p>
     <div id="teachmanual"></div>
     <div id="teachlist"></div>
     <div id="lessons"></div>
@@ -2027,7 +2027,7 @@ function renderAudio(s){
   if (h){
     const dir = h.direction === "taken_out" ? "taken out of the cage"
       : h.direction === "put_in" ? "put back in the cage" : "handled";
-    html += ' <div class="meta">Last possible handling: Spike ' +
+    html += ' <div class="meta">Last possible handling: __PET_NAME_CAP__ ' +
       esc(dir) + ' — ' + fmtTime(h.at) + '</div>';
   }
   if (st === "listening" || st === "silent"){
@@ -2049,7 +2049,7 @@ function renderAudio(s){
       ' <div class="noise-graph" id="noise-graph">' +
       audioNoiseHistory.map(p =>
         '<i style="height:' + p + '%"></i>').join("") + '</div>' +
-      ' <div class="meta">Live noise — last 60 seconds, one bar per tick. Spike threshold RMS 0.0800 at the marker.</div>';
+      ' <div class="meta">Live noise — last 60 seconds, one bar per tick. Noise-spike threshold RMS 0.0800 at the marker.</div>';
     if (rms === null || !isFinite(rms))
       noiseBarHtml += ' <div class="meta">No noise level yet.</div>';
   }
@@ -2314,7 +2314,7 @@ function renderBehaviour(s){
   const trend = b.trend || [];
   const timeline = b.timeline || [];
   if (!hourly.length && !trend.length && !timeline.length){
-    el.innerHTML = '<span class="sub">No behaviour history yet — activity tracking records it once Spike is seen.</span>';
+    el.innerHTML = '<span class="sub">No behaviour history yet — activity tracking records it once __PET_NAME__ is seen.</span>';
     return;
   }
   let html = "";
@@ -2348,7 +2348,7 @@ function renderActivityToggle(s){
   const on = !!(s.settings && s.settings.activity_enabled);
   if (tg && document.activeElement !== tg) tg.checked = on;
   if (tx) tx.textContent = on
-    ? "Activity tracking is on — behaviour history records as Spike is seen."
+    ? "Activity tracking is on — behaviour history records as __PET_NAME__ is seen."
     : "Activity tracking is off.";
 }
 function renderFeeding(s){
@@ -2359,7 +2359,7 @@ function renderFeeding(s){
   const events = f.events || [];
   let html = "";
   if (events.length){
-    html += '<div class="sub">Possible feeding events (labelled possible — not proof Spike ate):</div>' +
+    html += '<div class="sub">Possible feeding events (labelled possible — not proof __PET_NAME__ ate):</div>' +
       events.map(e => '<div>' + esc(e.ts || "") + ' — possible feeding' +
         (typeof e.confidence === "number" ? ' (confidence ' + e.confidence.toFixed(2) + ')' : '') +
         ' — verdict: ' + esc(e.verdict || "not answered") +
@@ -2453,6 +2453,7 @@ async function logFeeding(){
 // everything. The /api/report and /api/learn-report endpoints
 // stay server-side for compatibility.
 const SETTINGS_GROUPS = [
+  {title: "Your pet", keys: ["pet_name"]},
   {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold"]},
   {title: "AI model", keys: ["model_version"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
@@ -2511,7 +2512,7 @@ function fieldHtmlFor(f, st){
       (f.kind === "source_mode"
         ? '<div class="hint">Which feed detection reads from — you find the camera yourself, there is no auto-detect. Direct RTSP stream: paste the camera\'s RTSP URL below (the healthy go2rtc feed). Home Assistant camera: one exact camera through Home Assistant (held stream, then snapshots) — type its entity id below. HTTP-JPEG: poll the snapshot URL below every http_jpeg_scan_interval seconds (default 2s) — no RTSP reader, no extra stream slot; the URL is shown exactly, never masked. Auto-detect was removed: if your config still says auto-detect, pick one of these two instead.</div>'
         : f.kind === "model_version"
-        ? '<div class="hint">Which AI model detection runs. v1 is the default — and the fallback: if v3 isn\'t downloaded yet, v1 runs instead and the panel says so. v3 is the newer 640px retrain: better on Spike\'s photo, lower overall accuracy.</div>'
+        ? '<div class="hint">Which AI model detection runs. v1 is the default — and the fallback: if v3 isn\'t downloaded yet, v1 runs instead and the panel says so. v3 is the newer 640px retrain: better on __PET_NAME__\'s photo, lower overall accuracy.</div>'
         : "");
   } else if (f.kind === "int" || f.kind === "float" || f.kind === "port"){
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
@@ -2581,7 +2582,7 @@ function modelChooserHtml(s, st, byKey){
       '<div class="hint">No model files in the app folder yet — the AI has nothing to look for.</div>' +
       (s.model_download_available
         ? '<button type="button" class="savebtn" id="modeldownload" data-version="' +
-          pickedVersion + '">Download Spike\'s ' + pickedVersion +
+          pickedVersion + '">Download __PET_NAME__\'s ' + pickedVersion +
           ' model</button><div id="dlmsg"></div>'
         : "") +
       statusLines;
@@ -2619,7 +2620,7 @@ function modelChooserHtml(s, st, byKey){
         ' is picked in Settings (AI model) but isn\'t downloaded ' +
         'yet — v1 is running instead.</div>' +
         '<button type="button" class="savebtn" id="modeldownload" data-version="' +
-        pickedVersion + '">Download Spike\'s ' + pickedVersion +
+        pickedVersion + '">Download __PET_NAME__\'s ' + pickedVersion +
         ' model</button><div id="dlmsg"></div>'
       : "") +
     statusLines + '</div>';
@@ -2744,7 +2745,7 @@ function bindAiToggles(){
     if (out.ok){
       const tx = $("activity-status-text");
       if (tx) tx.textContent = want
-        ? "Activity tracking is on — behaviour history records as Spike is seen."
+        ? "Activity tracking is on — behaviour history records as __PET_NAME__ is seen."
         : "Activity tracking is off.";
       setTimeout(tick, 3000);
     } else { at.checked = !want; tick(); }
@@ -2775,7 +2776,7 @@ function buildAiTogglesCard(){
     '<p class="sub" id="ai-learn-msg"></p>' +
     '<div class="field check"><input type="checkbox" id="learn-auto-promote-toggle"><label for="learn-auto-promote-toggle">Auto-promote on — install a new model automatically when it cleanly passes the gate</label></div>' +
     '<div class="hint">Off by default, and only you can turn it on. With it on, the app retrains overnight and a model that cleanly passes the gate installs itself (old model kept, app restarts to apply it). A model that fails the gate or needs a human review never installs — it stays uninstalled and the morning record in Teach → Learn says why. Turning it on starts no training and installs nothing by itself.</div>' +
-    '<div class="field check"><input type="checkbox" id="activity-enabled-toggle"><label for="activity-enabled-toggle">Activity tracking on — record behaviour history as Spike is seen</label></div>' +
+    '<div class="field check"><input type="checkbox" id="activity-enabled-toggle"><label for="activity-enabled-toggle">Activity tracking on — record behaviour history as __PET_NAME__ is seen</label></div>' +
     '<div class="hint">Turning it on starts recording behaviour history going forward — it does not backfill the past, and it changes nothing about detection, presence, lessons, or Learn. Turning it off stops recording. Like a Settings save, the app restarts to apply it.</div>' +
     '<p class="sub" id="activitymsg"></p>';
   host.appendChild(card);
@@ -2987,7 +2988,7 @@ function renderTeach(s){
     if (dl) dl.addEventListener("click", async () => {
       const msg = $("dlmsg");
       dl.disabled = true;
-      if (msg){ msg.className = ""; msg.textContent = "Downloading Spike's model…"; }
+      if (msg){ msg.className = ""; msg.textContent = "Downloading __PET_NAME__'s model…"; }
       try {
         const r = await fetch("model/download", {method: "POST",
           body: new URLSearchParams({token: FORM_TOKEN,
@@ -3326,7 +3327,7 @@ function renderTeachLive(s){
 let focusedAsk = null;  // {kind, filename} | null
 let drawState = null;   // {target, box, freezeId} while drawing
 // Live AI ask suppression (v1.12.21): answering a live ask sets this, and
-// it clears only when the live view stops showing Spike (no sure dragon
+// it clears only when the live view stops showing the animal (no sure dragon
 // detection and no unsure candidate). One ask per live moment, never an
 // ask every 3s tick for a presence that has already been answered.
 let liveAskSuppressed = false;
@@ -3399,7 +3400,7 @@ function wrapFrac(wrap, ev){
   const cy = Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height));
   return [cx, cy];
 }
-// Ask spot: "Is this Spike?" — since v1.6.0 the question sits
+// Ask spot: "Is this __PET_NAME__?" — since v1.6.0 the question sits
 // directly under the live picture and is about the live view
 // when the detector is unsure about it right now; the teach
 // list's stills and any snapshot open the same ask on
@@ -3446,7 +3447,7 @@ function renderAsk(s){
         : "In the live view right now");
     }
     if (target.kind === "live" && target.sure){
-      meta.push("the AI thinks this is Spike — is that right?");
+      meta.push("the AI thinks this is __PET_NAME__ — is that right?");
       if (target.confidence !== null && target.confidence !== undefined)
         meta.push("the AI was " + Math.round(target.confidence * 100) +
                   "% sure");
@@ -3457,7 +3458,7 @@ function renderAsk(s){
     } else {
       meta.push("Movement set this one aside — the AI isn't on yet");
     }
-    html = '<div class="asktitle">Is this Spike?</div>' + imgHtml +
+    html = '<div class="asktitle">Is this __PET_NAME__?</div>' + imgHtml +
       (meta.length ? '<div class="askmeta">' + esc(meta.join(" · ")) +
                      '</div>' : "") +
       (ai.ai_on ? "" :
@@ -3465,7 +3466,7 @@ function renderAsk(s){
         'for the next training.</div>') +
       '<div class="askbtns">' +
       '<button type="button" class="askbtn" id="askyes">' +
-      (target.kind === "live" ? 'That\'s Spike' : 'Yes — that\'s Spike') +
+      (target.kind === "live" ? 'That\'s __PET_NAME__' : 'Yes — that\'s __PET_NAME__') +
       '</button>' +
       '<button type="button" class="askbtn no" id="askno">No</button>' +
       '<button type="button" class="askbtn draw" id="askdraw">' +
@@ -3476,7 +3477,7 @@ function renderAsk(s){
       '<div class="askcounts">' + esc(countsText) + '</div>';
   } else if (!ai.ai_on){
     key = "off";
-    html = '<div class="asktitle">Is this Spike?</div>' +
+    html = '<div class="asktitle">Is this __PET_NAME__?</div>' +
       '<div class="sub">The ask spot needs AI detection on. Right ' +
       'now the AI is off (motion only), so it never gets unsure ' +
       'about a picture. Pick a model above and, once the AI is ' +
@@ -3485,7 +3486,7 @@ function renderAsk(s){
       '<div class="askcounts">' + esc(countsText) + '</div>';
   } else {
     key = "empty";
-    html = '<div class="asktitle">Is this Spike?</div>' +
+    html = '<div class="asktitle">Is this __PET_NAME__?</div>' +
       '<div class="sub">Nothing to ask right now — when the AI ' +
       'isn\'t sure about a picture, it will show up here.</div>' +
       '<div class="askcounts">' + esc(countsText) + '</div>';
@@ -3510,10 +3511,10 @@ function renderAsk(s){
 }
 // Teach both-ways (v1.12.49): the owner-initiated half of Teach.
 // The AI-asks mode (renderAsk) is unchanged: uncertain frames
-// still ask "Is this Spike?" with yes/no/draw. This second,
+// still ask "Is this __PET_NAME__?" with yes/no/draw. This second,
 // owner-initiated mode lives in the SAME Teach section only
 // (never Live, never Zones): when no question is waiting the
-// owner can still draw around Spike on the latest live frame
+// owner can still draw around the animal on the latest live frame
 // and save it as a boxed lesson. It reuses startDraw +
 // /answer source=live verdict=boxed, so the lesson files
 // exactly like a boxed ask answer: the frozen live frame,
@@ -3550,9 +3551,9 @@ function renderTeachManual(s){
     el.innerHTML =
       '<div class="asktitle">You tell the AI — always here</div>' +
       '<div class="sub">This does not wait for a question. ' +
-      'Draw a box around Spike on the latest frame below and ' +
+      'Draw a box around __PET_NAME__ on the latest frame below and ' +
       'save it as a lesson, as often as you like — day or ' +
-      'night. This is Spike (bearded_dragon), not a lamp and ' +
+      'night. This is __PET_NAME__ (bearded_dragon), not a lamp and ' +
       'not an object. It files exactly like a boxed answer, ' +
       'counts in Lessons you\'ve given, and waits for Learn ' +
       'like every other boxed lesson. It does not train a ' +
@@ -3564,7 +3565,7 @@ function renderTeachManual(s){
       '<img class="askimg" id="teachmanualimg" alt="Latest frame to teach from">' +
       '<div class="sub" id="teachmanualcap">No frame yet — the latest frame will appear here as soon as one arrives.</div>' +
       '<div class="askbtns"><button type="button" class="askbtn draw" ' +
-      'id="teachmanualdraw">Draw around Spike on this frame</button></div><div id="teachmanualmsg"></div>';
+      'id="teachmanualdraw">Draw around __PET_NAME__ on this frame</button></div><div id="teachmanualmsg"></div>';
     const btn = $("teachmanualdraw");
     if (btn) btn.addEventListener("click", async () => {
       const msg = $("teachmanualmsg");
@@ -3686,7 +3687,7 @@ function renderLessons(s){
     if (total > lessons.length)
       html += '<div class="sub">Showing latest ' +
         lessons.length + ' of ' + total + ' lessons</div>';
-    const words = {yes: "Yes — that's Spike", no: "No",
+    const words = {yes: "Yes — that's __PET_NAME__", no: "No",
                    boxed: "Boxed"};
     html += lessons.map(l =>
       '<div class="lessonrow"><img src="lessons/' +
@@ -3713,7 +3714,7 @@ function renderLessons(s){
 // lessons given, frames still waiting. Rendered from the
 // status tick (mode, ai_status, classes, ask, lessons_total);
 // the full text report is the Download link beside it, which
-// Kris hands to Muse as the AI's feedback on what it is
+// the owner hands to their AI assistant as feedback on what it is
 // getting wrong and what it still needs to learn.
 let learningKey = "";
 function renderLearning(s){
@@ -3736,10 +3737,10 @@ function renderLearning(s){
           esc(c.name) + (typeof c.confidence === "number"
             ? " (" + c.confidence.toFixed(2) + ")" : "")).join(", ")
         + '.</div>'
-      : '<div class="sub">Not seeing Spike right now.</div>';
+      : '<div class="sub">Not seeing __PET_NAME__ right now.</div>';
   } else {
     html += '<div>AI detection is <b>off</b> — motion only, no model. '
-      + 'Nothing here is the AI recognising Spike.</div>';
+      + 'Nothing here is the AI recognising __PET_NAME__.</div>';
   }
   html += '<div class="sub">Lessons given: ' + (s.lessons_total || 0)
     + ' (yes ' + (ask.yes || 0) + ', no ' + (ask.no || 0)
@@ -3892,11 +3893,11 @@ async function answerAsk(target, verdict, box, freezeId){
 }
 // Teach a cage object (v1.12.34): owner-initiated ONLY —
 // never auto-generated, because nothing detects objects yet.
-// Same Teach workflow as Spike (picture, draw box, file a
+// Same Teach workflow as the animal (picture, draw box, file a
 // lesson, same Learn cycle) but with a class picker and
 // MULTI-box filing: one frozen frame, one box per taught
 // thing visible in it, each with its frozen class id. The
-// title is never "Is this Spike?" and there are NO Yes/No
+// title is never "Is this __PET_NAME__?" and there are NO Yes/No
 // buttons here — a "No" for one object cannot be expressed
 // in a YOLO label file (empty means nothing is in the
 // picture at all), so object asks offer boxes only. The
@@ -3986,9 +3987,9 @@ async function startObjectDraw(target, startingBox, startingName){
   };
   $("askspot").innerHTML =
     '<div class="asktitle">Teach a cage object</div>' +
-    '<div class="sub">This is NOT Spike\'s ask — there is no Yes or No ' +
+    '<div class="sub">This is NOT __PET_NAME__\'s ask — there is no Yes or No ' +
     'here, only boxes. Pick a class, then drag a rectangle around ' +
-    'that thing. Draw Spike too if he is in the picture (recommended, ' +
+    'that thing. Draw __PET_NAME__ too if in the picture (recommended, ' +
     'not required) — but draw every taught object you can see, or ' +
     'tick the confirmation below, or the save stays off: an ' +
     'unlabelled visible object would be taught as background.</div>' +
@@ -3998,7 +3999,7 @@ async function startObjectDraw(target, startingBox, startingName){
     '<div class="askbtns" id="objclasses">' +
     TEACH_CLASSES.map(c =>
       '<button type="button" class="askbtn" data-objclass="' + c + '">' +
-      esc(c === "bearded_dragon" ? "Spike" : c) + '</button>').join("") +
+      esc(c === "bearded_dragon" ? "__PET_NAME_CAP__" : c) + '</button>').join("") +
     '</div>' +
     '<div class="sub" id="objclasshint">Pick a class first, then drag ' +
     'a rectangle around that thing.</div>' +
@@ -6040,7 +6041,7 @@ if (activityToggle) activityToggle.addEventListener("change", async () => {
   if (out.ok){
     const tx = $("activity-status-text");
     if (tx) tx.textContent = want
-      ? "Activity tracking is on — behaviour history records as Spike is seen."
+      ? "Activity tracking is on — behaviour history records as __PET_NAME__ is seen."
       : "Activity tracking is off.";
     setTimeout(tick, 3000);
   } else { activityToggle.checked = !want; tick(); }
@@ -6114,7 +6115,8 @@ class PanelState:
                  test_connection=None, learn_state_path: str = "", cage_objects_path: str = "",
                  learn_test_runner=None, learn_cycle_starter=None,
                  learn_bootstrapper=None,
-                 object_suggest_model_path: str = "", object_suggest_session=None):
+                 object_suggest_model_path: str = "", object_suggest_session=None,
+                 pet_name: str = ""):
         # "What to look for" chooser (v1.5.3): the folder the panel
         # scans, display-only, for model files the owner can pick
         # as model_path (main.py passes /share/animal_detector).
@@ -6124,10 +6126,16 @@ class PanelState:
         # owner's Yes/No verdicts as training lessons. main.py
         # passes the configured feedback_root; the default is
         # feedback.py's own live default.
+        # Pet name (v1.12.56): the installer's own name for
+        # their animal (the pet_name option), used in panel
+        # copy only. Blank (the shipped default) renders via
+        # pet_display() as a generic phrase — no name is
+        # baked into the add-on.
+        self._pet_name = str(pet_name or "").strip()
         self.feedback_root = feedback_root or feedback.DEFAULT_FEEDBACK_ROOT
         # Model download (v1.5.4): the caller-supplied downloader
         # (app/model_download.ModelDownloader) behind the Teach
-        # spot's "Download Spike's model" button. None means the
+        # spot's "Download the model" button. None means the
         # button is not offered and POST /model/download refuses.
         self._model_downloader = model_downloader
         # Full app report (v1.9.0): the folder crash reports
@@ -7119,11 +7127,11 @@ class PanelState:
                 current = [o for o in self._cage_objects
                            if str(o.get("id", "")) == str(obj_id)]
                 if current:
-                    spike_boxes = [d.get("box")
+                    pet_boxes = [d.get("box")
                                    for d in self._detections
                                    if d.get("box")]
                     new_box, reason = self._object_move_auto_find_locked(
-                        current[0], frame, spike_boxes)
+                        current[0], frame, pet_boxes)
                     if new_box is not None:
                         old_obj = dict(current[0])
                         try:
@@ -7227,7 +7235,7 @@ class PanelState:
                                "then try again.")
             if not self._cage_objects:
                 return False, "No cage objects to re-baseline."
-            spike_boxes = [d.get("box") for d in self._detections
+            pet_boxes = [d.get("box") for d in self._detections
                            if d.get("box")]
             objects = list(self._cage_objects)
             done, moved, uncertain, light_changed, same_place, skipped = [], [], [], [], [], []
@@ -7235,7 +7243,7 @@ class PanelState:
             for obj in list(objects):
                 obj_id = str(obj.get("id", ""))
                 new_box, reason = self._object_move_auto_find_locked(
-                    obj, frame, spike_boxes)
+                    obj, frame, pet_boxes)
                 if new_box is not None:
                     old_obj = dict(obj)
                     try:
@@ -7421,12 +7429,12 @@ class PanelState:
             return False, self._camera_shift_message
         cur_gray = camera_shift.to_gray(frame_arr)
         cur_mode = camera_shift.frame_mode(frame_arr)
-        spike_boxes = [d.get("box") for d in self._detections
+        pet_boxes = [d.get("box") for d in self._detections
                        if d.get("box")]
         result = camera_shift.check_shift_with_scale(
             ref_gray, cur_gray, cur_mode,
             str(ref_meta.get("reference_mode") or cur_mode),
-            spike_boxes)
+            pet_boxes)
         if not result["ok"]:
             self._camera_shift_proposal = None
             self._camera_shift_message = result["reason"]
@@ -7440,7 +7448,7 @@ class PanelState:
             result["residual_shifted"], result["residual_unshifted"],
             self._frame_at, scale=result.get("scale", 1.0),
             ref_gray=ref_gray, cur_gray=cur_gray,
-            spike_boxes=spike_boxes)
+            pet_boxes=pet_boxes)
         if proposal is None:
             self._camera_shift_proposal = None
             self._camera_shift_message = (
@@ -7801,7 +7809,7 @@ class PanelState:
         """
         if frame_arr is None or self._camera_shift_proposal is not None:
             return
-        spike_boxes = [d.get("box") for d in self._detections
+        pet_boxes = [d.get("box") for d in self._detections
                        if d.get("box")]
         try:
             cur_mode = object_move_template_mode(frame_arr)
@@ -7827,7 +7835,7 @@ class PanelState:
                 continue
             try:
                 result = object_move.search_object(
-                    frame_arr, template, obj["box"], spike_boxes)
+                    frame_arr, template, obj["box"], pet_boxes)
             except Exception:
                 continue
             if result.get("box") is None:
@@ -7862,7 +7870,7 @@ class PanelState:
                     "the next scan before proposing it.")
 
     def _object_move_auto_find_locked(self, obj, frame_arr,
-                                        spike_boxes) -> tuple:
+                                        pet_boxes) -> tuple:
         """Explicit Re-baseline only: search for ``obj`` itself.
 
         Caller holds the lock. Returns (new_box, reason):
@@ -7890,7 +7898,7 @@ class PanelState:
             return None, "light changed"
         try:
             result = object_move.search_object(
-                frame_arr, template, obj["box"], spike_boxes)
+                frame_arr, template, obj["box"], pet_boxes)
         except Exception:
             return None, "search failed"
         if result.get("box") is None:
@@ -8328,13 +8336,22 @@ class PanelState:
             "ok": False, "detail": "Test returned an unexpected result.",
             "cameras": []}
 
+    def pet_display(self, cap: bool = False) -> str:
+        """Display name for the animal in panel copy
+        (v1.12.56): the installer's pet_name when set,
+        otherwise a generic phrase — "your pet", or
+        "Your pet" with cap=True."""
+        if self._pet_name:
+            return self._pet_name
+        return "Your pet" if cap else "your pet"
+
     def log_feeding(self, note: str) -> tuple[bool, str]:
         """v1.10.0: one manual feeding-log entry via the tracker."""
         if self._tracker is None:
             return False, "Feeding log is not available — activity tracking is off."
         note = str(note or "").strip()
         if not note:
-            return False, "Write what Spike was fed first."
+            return False, "Write what " + self.pet_display() + " was fed first."
         entry_id = self._tracker.log_feeding(
             datetime.now().astimezone(), source="manual", note=note)
         if entry_id is None:
@@ -9770,7 +9787,8 @@ class PanelState:
             what = ("taken out" if direction == "taken_out"
                     else "put in" if direction == "put_in"
                     else "handled")
-            line("Last possible handling: Spike " + what + " at "
+            line("Last possible handling: " + self.pet_display(cap=True)
+                 + " " + what + " at "
                  + str(handling.get("at") or "unknown time")
                  + " — a loud noise plus a presence change, "
                  "not proof of a handling.")
@@ -9855,7 +9873,7 @@ class PanelState:
         timeline = behaviour.get("timeline") or []
         if not hourly and not trend and not timeline:
             line("No behaviour history yet — activity tracking "
-                 "records it once Spike is seen.")
+                 "records it once " + self.pet_display() + " is seen.")
         else:
             if hourly:
                 line("Today by hour (minutes basking / hide / feed):")
@@ -9885,7 +9903,7 @@ class PanelState:
         feeding_events = behaviour.get("feeding_events") or []
         if feeding_events:
             line("Possible feeding events (labelled possible — "
-                 "not proof Spike ate):")
+                 "not proof " + self.pet_display() + " ate):")
             for entry in feeding_events[:10]:
                 conf = entry.get("confidence")
                 line(f"  {entry.get('ts')}: possible feeding"
@@ -10044,7 +10062,7 @@ class PanelState:
         (1) whether the AI is actually detecting with its model
         right now, and (2) how its learning is going — lessons
         given, frames still waiting, and what it is getting
-        wrong. Kris hands this to Muse, and Muse uses it to help
+        wrong. The owner hands this to their AI assistant, which uses it to help
         the AI learn (more lessons of a kind, a retrain, a
         threshold change). So it is built ONLY from what
         status() already reports plus the feedback store
@@ -10101,7 +10119,8 @@ class PanelState:
         else:
             line("Model file: none configured (motion only)")
             line("No AI model configured — detection is motion "
-                 "only, so nothing here is the AI recognising Spike.")
+                 "only, so nothing here is the AI recognising "
+                 + self.pet_display() + ".")
         classes = ai.get("classes")
         line("Classes: " + (", ".join(classes) if classes
                              else "unavailable (labelmap cannot be read)"))
@@ -10181,7 +10200,8 @@ class PanelState:
         section("What the AI is telling Muse")
         no_lessons = [l for l in lessons
                       if l.get("verdict") == "no"]
-        line("Times corrected (said Spike, was wrong): "
+        line("Times corrected (said " + self.pet_display()
+             + ", was wrong): "
              f"{ask.get('no', 0)}")
         for lesson in no_lessons[:10]:
             line("  " + str(lesson.get("ts") or "unknown time")
@@ -10578,7 +10598,11 @@ def _make_handler(state: PanelState):
         def do_GET(self):  # noqa: N802 (handler API name)
             path = urlparse(self.path).path
             if path in ("/", "/index.html"):
-                page = _PAGE_HTML.replace("__PANEL_TOKEN__", state.form_token)
+                page = (_PAGE_HTML
+                        .replace("__PANEL_TOKEN__", state.form_token)
+                        .replace("__PET_NAME_CAP__",
+                                 state.pet_display(cap=True))
+                        .replace("__PET_NAME__", state.pet_display()))
                 self._send(200, page.encode("utf-8"),
                            "text/html; charset=utf-8")
             elif path == "/api/status":
@@ -10704,7 +10728,7 @@ def _make_handler(state: PanelState):
                 else:
                     self._send(200, data, "image/jpeg")
             elif path == "/art/hero.jpg":
-                # Panel art (v1.9.2): the Spike banner at the
+                # Panel art (v1.9.2): the pet banner at the
                 # top of the page. The bytes live in
                 # app/hero_art.py as base64 text, so the art
                 # ships with the code — nothing extra to upload,
@@ -11339,7 +11363,7 @@ def _make_handler(state: PanelState):
                                  "camera_shift":
                                      state.camera_shift_view()})
             elif path == "/api/check-now":
-                # Spike check-now (v1.12.47): one immediate
+                # Check-now (v1.12.47): one immediate
                 # scan on the current live frame, via the
                 # worker runner. Token-guarded. Check +
                 # report only \u2014 no teaching, no Learn.

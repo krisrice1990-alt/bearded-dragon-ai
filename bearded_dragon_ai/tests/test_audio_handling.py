@@ -8,7 +8,7 @@ the picture, so the camera pays exactly one of its two stream
 slots. The add-on measures loudness (RMS) per short window and
 discards the samples — no audio is ever recorded or stored.
 
-A loudness spike PLUS a Spike presence change around the same
+A loudness spike PLUS a pet presence change around the same
 time is a *possible* handling event ("put in" / "taken out");
 a spike with no presence change is logged as "heard a noise",
 never as a handling. Sound alone cannot prove a handling
@@ -68,7 +68,7 @@ ADDON = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 TZ = timezone(timedelta(hours=-3))
 T0 = datetime(2026, 10, 25, 12, 0, 0, tzinfo=TZ)
-RTSP_URL = "rtsp://spikecam:secretpass@192.168.1.42:554/stream2"
+RTSP_URL = "rtsp://testcam:secretpass@192.0.2.42:554/stream2"
 
 
 def pcm_bytes(level: float, seconds: float = 0.5) -> bytes:
@@ -137,10 +137,10 @@ class TestValidRtspUrl(unittest.TestCase):
 
     def test_rtsp_urls_ok(self):
         self.assertTrue(valid_rtsp_url(RTSP_URL))
-        self.assertTrue(valid_rtsp_url("rtsp://192.168.1.42/stream1"))
+        self.assertTrue(valid_rtsp_url("rtsp://192.0.2.42/stream1"))
 
     def test_other_schemes_rejected(self):
-        self.assertFalse(valid_rtsp_url("http://192.168.1.42/stream"))
+        self.assertFalse(valid_rtsp_url("http://192.0.2.42/stream"))
         self.assertFalse(valid_rtsp_url("https://example.com/audio"))
         self.assertFalse(valid_rtsp_url("/tmp/test.mp4"))
         self.assertFalse(valid_rtsp_url("rtsp://"))
@@ -259,7 +259,7 @@ class TestHandlingCorrelator(unittest.TestCase):
         corr.note_presence(T0, True)
         corr.note_presence(T0 + timedelta(seconds=5), False)
         corr.note_presence(T0 + timedelta(seconds=40), False)
-        # Spike 20s after the confirmed change: still the same handling.
+        # the pet 20s after the confirmed change: still the same handling.
         events = corr.note_spike(T0 + timedelta(seconds=60), 0.28)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["direction"], "taken_out")
@@ -310,7 +310,7 @@ class TestAudioConfig(unittest.TestCase):
         self.assertTrue(validate_config(cfg)["audio_enabled"])
 
     def test_live_stream_url_must_be_rtsp(self):
-        for bad in ("http://192.168.1.42/stream",
+        for bad in ("http://192.0.2.42/stream",
                     "https://example.com/x",
                     "rtsp://",
                     "rtsp://user:pass@host with space/stream"):
@@ -337,13 +337,13 @@ class TestAudioConfig(unittest.TestCase):
         with open(os.path.join(ADDON, "config.yaml"),
                   encoding="utf-8") as fh:
             data = yaml.safe_load(fh)
-        self.assertEqual(data["version"], "1.12.55")
+        self.assertEqual(data["version"], "1.12.56")
         self.assertEqual(data["name"], "Bearded Dragon Detector")
         self.assertEqual(data["panel_title"], "Bearded Dragon Detector")
         options = data["options"]
         schema = data["schema"]
         self.assertEqual(set(options), set(schema))
-        self.assertEqual(len(options), 55)
+        self.assertEqual(len(options), 56)
         for key in options:
             self.assertIn(key, DEFAULTS, f"{key} missing from DEFAULTS")
         self.assertEqual(options["audio_enabled"], False)
@@ -361,7 +361,7 @@ class TestAudioConfig(unittest.TestCase):
         schema = text.split("schema:", 1)[1]
         keys = re.findall(r"(?m)^  ([a-z_0-9]+):", schema)
         self.assertEqual(set(keys), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 55)
+        self.assertEqual(len(OPTION_KINDS), 56)
         fields = {f["key"]: f for f in settings_fields()}
         self.assertEqual(fields["audio_enabled"]["kind"], "bool")
         self.assertEqual(fields["audio_threshold"]["kind"], "float")
@@ -576,19 +576,19 @@ class WorkerHandlingCase(unittest.TestCase):
 
     def test_spike_plus_taken_out_notifies_and_logs(self):
         worker = self.make_worker()
-        worker.run_once()  # Spike seen: baseline presence.
+        worker.run_once()  # the pet seen: baseline presence.
         self.assertEqual(worker.run_once()["present"]["bearded_dragon"],
                          True)
         # Loud noise now (spike queued on the fake source).
         worker.rtsp_source = FakeRtspSource([{
             "at": datetime.now(timezone.utc), "rms": 0.30}])
         worker.run_once()
-        # Spike is taken out of the cage.
+        # the pet is taken out of the cage.
         self.det.detections = []
         worker.run_once()
         self.assertEqual(worker.run_once()["present"]["bearded_dragon"],
                          False)
-        # Timeline: a possible-handling event for Spike.
+        # Timeline: a possible-handling event for the pet.
         timeline = self.tracker.timeline("bearded_dragon", limit=20)
         handling = [e for e in timeline
                     if e["type"] == "handling_possible"]
@@ -617,7 +617,7 @@ class WorkerHandlingCase(unittest.TestCase):
         old_spike = datetime.now(timezone.utc) - timedelta(seconds=200)
         worker = self.make_worker(audio_spikes=[
             {"at": old_spike, "rms": 0.30}])
-        worker.run_once()  # Spike seen; old spike sweeps to noise.
+        worker.run_once()  # the pet seen; old spike sweeps to noise.
         timeline = self.tracker.timeline("bearded_dragon", limit=20)
         noise = [e for e in timeline if e["type"] == "noise_heard"]
         self.assertEqual(len(noise), 1)
@@ -670,7 +670,7 @@ class TestPanelAudio(unittest.TestCase):
             audio_last_handling={
                 "type": "handling_possible", "direction": "put_in",
                 "at": "2026-10-25T12:00:30-03:00", "rms": 0.3,
-                "detail": "Possible handling: Spike put back in."})
+                "detail": "Possible handling: the pet put back in."})
         audio = self.state.status()["audio"]
         self.assertTrue(audio["enabled"])
         self.assertEqual(audio["status"], "listening")
@@ -697,7 +697,7 @@ class TestPanelAudio(unittest.TestCase):
             audio_last_handling={
                 "type": "handling_possible", "direction": "taken_out",
                 "at": "2026-10-25T12:00:30-03:00", "rms": 0.3,
-                "detail": "Possible handling: Spike taken out."})
+                "detail": "Possible handling: the pet taken out."})
         report = self.state.full_report()
         self.assertIn("Bearded Dragon Detector — full report", report)
         self.assertIn("Audio & handling", report)

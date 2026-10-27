@@ -1,4 +1,4 @@
-"""Cage Update picture bug (owner report, live on Felisha, 1.12.36):
+"""Cage Update picture bug (owner report, live on the legacy test PC, 1.12.36):
 owner hit Cage "Update picture", message said "Cage picture
 updated", but the picture still did NOT change to the moved-
 camera view. Live tab DOES work, so the camera + live stream

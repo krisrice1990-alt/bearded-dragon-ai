@@ -146,7 +146,7 @@ class TestFeedingPossible(unittest.TestCase):
             self.assertEqual(len(possible), 1)
             self.assertIn("Possible", possible[0]["reason"])
             self.assertNotIn("ate", possible[0]["reason"].replace(
-                "not proof Spike ate", ""))
+                "not proof the pet ate", ""))
             self.assertLessEqual(possible[0]["confidence"], 0.90)
             # Still in the feed zone: no second event.
             events = tracker.observe(base_time(12, 2, 5), CLS, FEED,
@@ -284,7 +284,7 @@ class TestWorkerV110(unittest.TestCase):
             "basking_settle_seconds": 0,
             "activity_enabled": False,
             "live_stream_url":
-                "rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
+                "rtsp://testcam:secretpass@192.0.2.42:554/stream2",
             "audio_enabled": False,
             "audio_threshold": 0.08,
         }

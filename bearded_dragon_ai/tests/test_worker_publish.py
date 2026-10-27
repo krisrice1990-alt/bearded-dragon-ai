@@ -160,7 +160,7 @@ class TestPublishOnChange(unittest.TestCase):
         cfg = dict(
             CFG,
             snapshot_dir=os.path.join(tmp, "snapshots"),
-            live_stream_url="rtsp://spikecam:secretpass@192.168.1.42:554/stream2",
+            live_stream_url="rtsp://testcam:secretpass@192.0.2.42:554/stream2",
             audio_enabled=False,
             audio_threshold=0.08)
         # RTSP only (v1.11.0): frames come from the shared

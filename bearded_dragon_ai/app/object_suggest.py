@@ -36,7 +36,7 @@ app/yolox_nano.onnx in both builds. Expected SHA-256:
 c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d
 Source: https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx
 Legacy load verified on VM under onnxruntime 1.17.3 + numpy
-1.26.4 (the app's legacy pins); real Felisha hardware test is
+1.26.4 (the app's legacy pins); real legacy-PC hardware test is
 still owed, and on armv7 (no onnxruntime wheel) the suggester
 simply reports "not available" instead of breaking the panel.
 """

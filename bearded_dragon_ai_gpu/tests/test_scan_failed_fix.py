@@ -1,6 +1,6 @@
 """Scan-failed ProgrammingError fix (v1.12.52).
 
-Owner live failure 2026-10-26 22:31 NDT, Teach tab: Spike
+Owner live failure 2026-10-26 22:31 NDT, Teach tab: the pet
 clearly visible in a fresh IR night frame, yet check-now
 said "The immediate scan failed — nothing was registered.
 Try again. (reason: scan_failed, detail: ProgrammingError)"
@@ -14,7 +14,7 @@ sqlite3.connect() defaults to check_same_thread=True, so
 any tracker DB use from the HTTP thread raised exactly
 "SQLite objects created in a thread can only be used in
 that same thread" — a ProgrammingError — and check-now
-caught it as scan_failed, even though Spike was visible.
+caught it as scan_failed, even though the pet was visible.
 
 Fix: the tracker connection is opened with
 check_same_thread=False and every public DB-touching
@@ -170,7 +170,7 @@ class ScanFailedFixCase(unittest.TestCase):
     def test_check_now_from_panel_thread_with_tracker_finds_spike(self):
         # The live shape: tracker built on the main thread,
         # check-now called from a different (panel HTTP) thread,
-        # Spike visible at 0.90. Pre-fix: scan_failed /
+        # the pet visible at 0.90. Pre-fix: scan_failed /
         # ProgrammingError. Post-fix: found, presence ON.
         with tempfile.TemporaryDirectory() as tmp:
             client = FakeClient()
@@ -181,7 +181,7 @@ class ScanFailedFixCase(unittest.TestCase):
             collector = UncertainFrameCollector(
                 os.path.join(tmp, "uncertain"), 10)
             cfg = dict(CFG, snapshot_dir=os.path.join(tmp, "snapshots"),
-                       live_stream_url="rtsp://x:secretpass@192.168.1.42:554/s",
+                       live_stream_url="rtsp://x:secretpass@192.0.2.42:554/s",
                        audio_enabled=False, audio_threshold=0.08)
             det = ModelDetector([Detection("bearded_dragon", 0.90,
                                             0.6, 0.3, 0.85, 0.6)])

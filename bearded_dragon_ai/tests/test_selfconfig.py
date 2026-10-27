@@ -234,7 +234,7 @@ class TestFieldsMatchSchema(unittest.TestCase):
         self.assertEqual(by_key["basking_zone"]["kind"], "zone")
         self.assertEqual(by_key["zones_json"]["kind"], "zones_json")
         # 43 upstream options + 8 Learn on its own options.
-        self.assertEqual(len(OPTION_KINDS), 55)
+        self.assertEqual(len(OPTION_KINDS), 56)
 
 
 class TestZonesJsonSync(unittest.TestCase):

@@ -30,7 +30,7 @@ from rtsp_source import RtspSource  # noqa: E402
 from selfconfig import OPTION_KINDS, settings_fields  # noqa: E402
 from webui import PanelServer, PanelState  # noqa: E402
 
-RTSP_URL = "rtsp://spikecam:secretpass@192.168.1.42:554/stream2"
+RTSP_URL = "rtsp://testcam:secretpass@192.0.2.42:554/stream2"
 JPEG = b"\xff\xd8fake-frame\xff\xd9"
 
 
@@ -73,7 +73,7 @@ class TestVaapiToggleConfig(unittest.TestCase):
         by_key = {f["key"]: f for f in fields}
         self.assertEqual(by_key["decode_mode"]["kind"], "decode_mode")
         self.assertEqual(by_key["decode_mode"]["choices"], ["auto", "off", "on"])
-        self.assertEqual(len(OPTION_KINDS), 55)
+        self.assertEqual(len(OPTION_KINDS), 56)
 
     def test_schema_and_defaults(self):
         with open(os.path.join(
@@ -83,8 +83,8 @@ class TestVaapiToggleConfig(unittest.TestCase):
         self.assertEqual(doc["version"], "1.12.52")
         self.assertEqual(doc["options"]["decode_mode"], "auto")  # GPU build only
         self.assertEqual(doc["schema"]["decode_mode"], "list(auto|off|on)")
-        self.assertEqual(len(doc["options"]), 55)
-        self.assertEqual(len(doc["schema"]), 55)
+        self.assertEqual(len(doc["options"]), 56)
+        self.assertEqual(len(doc["schema"]), 56)
 
     def test_validate_accepts_modes_rejects_the_rest(self):
         for good in ("auto", "off", "on"):

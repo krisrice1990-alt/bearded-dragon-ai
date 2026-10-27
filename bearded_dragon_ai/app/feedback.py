@@ -5,7 +5,7 @@ near-miss frame via app/uncertain.py (band [uncertainty_low,
 confidence_threshold), default dir /data/uncertain). This module is
 the other half of that loop: it lists those unanswered frames for the
 sidebar panel, and files the owner's Yes/No answer — "Is this
-Spike?" — together with its picture as a LESSON for the next
+the pet?" — together with its picture as a LESSON for the next
 training run, under /share/animal_detector/feedback/ by default:
 
     feedback/
