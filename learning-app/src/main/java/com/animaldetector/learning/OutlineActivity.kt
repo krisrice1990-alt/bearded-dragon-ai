@@ -1,6 +1,7 @@
 package com.animaldetector.learning
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -22,11 +23,13 @@ class OutlineActivity : Activity() {
     private lateinit var sendButton: android.widget.Button
     private var photoFile: File? = null
     private var eventId: String? = null
+    private var teachMode: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val path = intent.getStringExtra(EXTRA_PHOTO_PATH)
         eventId = intent.getStringExtra(EXTRA_EVENT_ID)
+        teachMode = intent.getStringExtra(EXTRA_MODE) == MODE_TEACH
         val file = path?.let { File(it) }
         photoFile = file
         val settings = SettingsStore(this)
@@ -66,12 +69,20 @@ class OutlineActivity : Activity() {
                 draw.box = null
                 refreshSendState()
             })
-            sendButton = primaryButton("Send this to the AI") { send() }
+            sendButton = primaryButton(
+                if (teachMode) "Use this outline as your answer" else "Send this to the AI"
+            ) { send() }
             col.addView(sendButton)
-            col.addView(bigButton("Retake photo") {
-                photoFile?.delete()
-                finish()
-            })
+            if (teachMode) {
+                // The picture is the question store's working copy —
+                // its lifecycle belongs to the store, never deleted here.
+                col.addView(bigButton("Back without answering") { finish() })
+            } else {
+                col.addView(bigButton("Retake photo") {
+                    photoFile?.delete()
+                    finish()
+                })
+            }
             setContentView(scroll)
         }
         refreshSendState()
@@ -86,13 +97,26 @@ class OutlineActivity : Activity() {
     }
 
     private fun send() {
-        val src = photoFile ?: return
-        val id = eventId ?: return
         val box = draw.box
         if (box == null || !box.isValid()) {
             refreshSendState()
             return
         }
+        if (teachMode) {
+            // Teach mode (prep §3.4): return the box to the question
+            // screen, which composes the answer. NO lesson Example,
+            // NO PhotoDedupe, NO images/ copy, NO source deletion.
+            setResult(RESULT_OK, Intent().apply {
+                putExtra(EXTRA_BOX_X, box.x)
+                putExtra(EXTRA_BOX_Y, box.y)
+                putExtra(EXTRA_BOX_W, box.w)
+                putExtra(EXTRA_BOX_H, box.h)
+            })
+            finish()
+            return
+        }
+        val src = photoFile ?: return
+        val id = eventId ?: return
         sendButton.isEnabled = false
         statusText.text = "Preparing the photo…"
         thread {
@@ -162,5 +186,13 @@ class OutlineActivity : Activity() {
     companion object {
         const val EXTRA_PHOTO_PATH = "photo_path"
         const val EXTRA_EVENT_ID = "event_id"
+        const val EXTRA_MODE = "mode"
+        const val MODE_LESSON = "lesson"
+        const val MODE_TEACH = "teach"
+        const val EXTRA_QUESTION_ID = "question_id"
+        const val EXTRA_BOX_X = "box_x"
+        const val EXTRA_BOX_Y = "box_y"
+        const val EXTRA_BOX_W = "box_w"
+        const val EXTRA_BOX_H = "box_h"
     }
 }
