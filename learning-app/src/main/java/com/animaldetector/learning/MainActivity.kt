@@ -26,6 +26,7 @@ class MainActivity : Activity() {
     private lateinit var settings: SettingsStore
     private lateinit var statusText: TextView
     private lateinit var queueChip: TextView
+    private lateinit var teachChip: TextView
     private lateinit var introBanner: TextView
     private lateinit var updateBanner: TextView
 
@@ -141,12 +142,17 @@ class MainActivity : Activity() {
             statusCard.addView(statusText)
             queueChip = text("", 14f, Ui.DIM)
             statusCard.addView(queueChip)
+            teachChip = text("", 14f, Ui.DIM)
+            statusCard.addView(teachChip)
             col.addView(statusCard)
             col.addView(primaryButton(
                 "📷 Take a photo of ${pairing?.petDisplay() ?: "your pet"}") { takePhoto() })
             col.addView(primaryButton("🖼 Use a saved picture") { pickSavedPhoto() })
             col.addView(navItem("▤", Ui.PURPLE, "Waiting / Sent", "Photos waiting to send, and the sent ones") {
                 startActivity(Intent(this@MainActivity, QueueActivity::class.java))
+            })
+            col.addView(navItem("?", Ui.ORANGE, "Teach — answer the AI", "Questions the AI is unsure about") {
+                startActivity(Intent(this@MainActivity, TeachListActivity::class.java))
             })
             col.addView(navItem("⚙", Ui.DIM, "Connection & updates", "Connection status, re-connect, app updates") {
                 startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
@@ -179,6 +185,8 @@ class MainActivity : Activity() {
         checkForUpdateQuietly()
         // Auto-send on app open (offline queue drains itself).
         SendRunner.kick(this) { refreshHome() }
+        // Same for the teach inbox: a bounded sync session per kick.
+        TeachRunner.kick(this) { refreshHome() }
     }
 
     /** Store a pairing delivered by the panel button/link, then verify it. */
@@ -273,6 +281,17 @@ class MainActivity : Activity() {
             pairing != null -> "Nothing waiting to send"
             else -> ""
         }
+        val tdb = TeachDb(this)
+        val teachWaiting = tdb.all().count {
+            !it.withdrawn && it.state == TeachState.READY
+        }
+        tdb.close()
+        teachChip.text = when {
+            pairing == null -> ""
+            teachWaiting == 1 -> "1 question waiting for your answer"
+            teachWaiting > 1 -> "$teachWaiting questions waiting for your answer"
+            else -> ""
+        }
         if (!settings.v2IntroShown && settings.pairing() == null &&
             (settings.hasLegacySettings())) {
             introBanner.visibility = View.VISIBLE
@@ -289,6 +308,7 @@ class MainActivity : Activity() {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     SendRunner.kick(this@MainActivity) { refreshHome() }
+                    TeachRunner.kick(this@MainActivity) { refreshHome() }
                 }
             })
         } catch (e: Exception) {
