@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.59 — Phone lessons from the Dragon Learner app (main variant only, GPU version unchanged)
+
+The main variant's 1.12.59 adds phone lessons from the Dragon Learner app (a "Connect Dragon Learner" group in Settings, pairing over the existing MQTT connection, phone photos filed into the same learning as panel lessons). This feature is not included in the GPU variant in this version, and this variant's version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.58 — Motion on/off switch in Settings (GPU variant, version unchanged)
 
 This variant received the same motion_enabled switch as the main variant's 1.12.58 (new Motion group in Settings, on by default; off removes the motion fallback so an unloadable model is an honest unavailable state that publishes nothing, with the third-state wording across panel, diagnostics and report), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.

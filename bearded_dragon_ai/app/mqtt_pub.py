@@ -143,6 +143,13 @@ class MqttPublisher:
         self.availability_topic = f"animal_detector/{self.node}/availability"
         self.activity_enabled = bool(activity_enabled)
         self._client = client  # injectable for tests
+        # Phone lessons (v1.12.59, opt-in via enable_phone_lessons):
+        # the handler callable(topic, payload_bytes) for the
+        # learning contract v2 topics. None (the default) means the
+        # publisher is exactly the publish-only presence publisher
+        # it has always been — discovery output is identical either
+        # way; this feature adds NO sensors.
+        self._phone_lessons_handler = None
 
     # -- topics / discovery payloads ------------------------------------
     def state_topic(self, class_name: str) -> str:
@@ -167,6 +174,21 @@ class MqttPublisher:
 
     def diagnostics_topic(self, sensor_key: str) -> str:
         return f"animal_detector/{self.node}/diagnostics/{sensor_key}"
+
+    # -- phone lessons (learning contract v2, v1.12.59) -------------
+    def learning_v2_frame_topic(self) -> str:
+        return f"animal_detector/{self.node}/learning/v2/frame/+"
+
+    def learning_v2_meta_topic(self) -> str:
+        return f"animal_detector/{self.node}/learning/v2/meta/+"
+
+    def learning_v2_ack_topic(self, event_id: str) -> str:
+        return f"animal_detector/{self.node}/learning/v2/ack/{event_id}"
+
+    def learning_v2_topics(self) -> list[str]:
+        """The two v2 subscription patterns (frame + meta)."""
+        return [self.learning_v2_frame_topic(),
+                self.learning_v2_meta_topic()]
 
     def _device_block(self) -> dict:
         entity = str(self.camera_entity or "").strip()
@@ -283,6 +305,8 @@ class MqttPublisher:
             client.tls_set()  # system CA store, hostname verified
         client.will_set(self.availability_topic, payload="offline", qos=1, retain=True)
         client.on_connect = self._on_connect
+        if self._phone_lessons_handler is not None:
+            client.on_message = self._on_message
         host = self.settings["host"]
         port = int(self.settings["port"])
         try:
@@ -306,6 +330,57 @@ class MqttPublisher:
         client.publish(self.availability_topic, "online", qos=1, retain=True)
         for topic, payload in self.discovery_messages():
             client.publish(topic, payload, qos=1, retain=True)
+        if self._phone_lessons_handler is not None:
+            # (Re)subscribe on every connect: paho subscriptions
+            # do not survive a reconnect with a clean session.
+            self._subscribe_phone_lessons(client)
+
+    # -- phone lessons: opt-in subscribe (v1.12.59) -------------------
+    def enable_phone_lessons(self, handler) -> None:
+        """Opt in to receiving phone-lesson messages.
+
+        ``handler`` is a callable(topic, payload_bytes). Once
+        enabled, the contract v2 frame/meta topics are subscribed
+        on the existing connection (in _on_connect, so reconnects
+        resubscribe). Discovery messages are unchanged whether or
+        not this is called — the feature adds no sensors.
+        """
+        self._phone_lessons_handler = handler
+        if self._client is not None:
+            self._client.on_message = self._on_message
+            self._subscribe_phone_lessons(self._client)
+
+    def _subscribe_phone_lessons(self, client) -> None:
+        subscribe = getattr(client, "subscribe", None)
+        if subscribe is None:
+            return
+        subscribe([(topic, 1) for topic in self.learning_v2_topics()])
+
+    def _on_message(self, client, userdata, msg) -> None:
+        """Dispatch an inbound message to the phone-lessons handler.
+
+        Runs on paho's network thread: a handler failure is logged,
+        never propagated — it must not kill the loop or the worker.
+        """
+        if self._phone_lessons_handler is None:
+            return
+        try:
+            self._phone_lessons_handler(msg.topic, msg.payload)
+        except Exception:
+            log.exception(
+                "phone lesson handler failed for topic %s", msg.topic)
+
+    def publish_phone_ack(self, event_id: str, ack: dict) -> None:
+        """Publish one filing ack for a phone lesson (QoS 1, not
+        retained — an ack is a moment in time, not a state)."""
+        if self._client is None:
+            raise MqttError("publish attempted before connect()")
+        self._client.publish(
+            self.learning_v2_ack_topic(event_id),
+            json.dumps(ack),
+            qos=1,
+            retain=False,
+        )
 
     def disconnect(self) -> None:
         if self._client is None:

@@ -805,7 +805,7 @@ class TestPackaging1120(unittest.TestCase):
         with open(os.path.join(addon, "config.yaml"),
                   encoding="utf-8") as fh:
             cfg = yaml.safe_load(fh)
-        self.assertEqual(str(cfg["version"]), "1.12.58")
+        self.assertEqual(str(cfg["version"]), "1.12.59")
         self.assertEqual(set(cfg["options"]), set(cfg["schema"]))
         self.assertEqual(len(cfg["options"]), 57)
         self.assertIn("source_mode", cfg["options"])

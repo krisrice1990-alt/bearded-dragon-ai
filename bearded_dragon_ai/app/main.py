@@ -111,6 +111,7 @@ from http_jpeg_source import (  # noqa: E402
 from rtsp_audio_source import RtspAudioSource  # noqa: E402
 from model_download import ModelDownloader  # noqa: E402
 from mqtt_pub import MqttError, MqttPublisher, resolve_mqtt_settings  # noqa: E402
+import phone_lessons  # noqa: E402
 from selfconfig import SelfConfigWriter, UpdateChecker, settings_fields  # noqa: E402
 from uncertain import UncertainFrameCollector  # noqa: E402
 from webui import PanelServer, PanelState  # noqa: E402
@@ -2447,6 +2448,57 @@ def connect_mqtt_publisher(config, ha, classes, *,
             sleep(delay)
 
 
+#: Phone pairing (v1.12.59): the pairing token file sits beside
+#: the feedback folder (in /share/animal_detector by default) —
+#: never in the add-on options, so no config schema churn and no
+#: blank-means-keep password dance.
+PAIRING_FILE_NAME = "pairing.json"
+
+
+def pairing_file_path(config: dict) -> str:
+    feedback_root = str(
+        config.get("feedback_root", "/share/animal_detector/feedback"))
+    parent = os.path.dirname(feedback_root.rstrip("/")) or "/"
+    return os.path.join(parent, PAIRING_FILE_NAME)
+
+
+def build_pairing_payload(config: dict, ha, node: str,
+                          pairing_token: str):
+    """The phone pairing payload (design: dragon-learning v2).
+
+    Returns (payload, None) or (None, plain_reason). The broker
+    values come from resolve_mqtt_settings AT CALL TIME — the
+    Supervisor MQTT service may hold the real credentials while
+    the config options are empty, and the panel's own (masked)
+    copy of the settings must never be used for this. The payload
+    is a secret: it is served only through the authenticated
+    panel's Connect section, never logged, and never placed in
+    /api/status or any report.
+    """
+    try:
+        settings = resolve_mqtt_settings(config, ha)
+    except MqttError:
+        return None, (
+            "No MQTT broker is set up — the detector needs one "
+            "before a phone can connect.")
+    payload = {
+        "v": 2,
+        "kind": "dragon_learning_pairing",
+        "ha_label": "Home Assistant · Bearded Dragon Detector",
+        "mqtt": {
+            "host": settings["host"],
+            "port": int(settings["port"]),
+            "tls": bool(settings["use_tls"]),
+            "username": settings["username"],
+            "password": settings["password"],
+        },
+        "node": node,
+        "pairing_token": pairing_token,
+        "pet_name": str(config.get("pet_name", "") or "").strip(),
+    }
+    return payload, None
+
+
 def main() -> int:
     try:
         config = load_config()
@@ -2505,6 +2557,36 @@ def main() -> int:
         except MqttError as exc:
             log.error("MQTT unavailable: %s", exc)
             return 2
+        # Phone lessons (v1.12.59): the Dragon Learning phone app
+        # publishes photo+outline lessons on the broker this
+        # publisher already uses; the handler files them into the
+        # same feedback/ lessons the panel's Teach spot writes.
+        # The pairing token is a per-install secret kept in /share
+        # (never in options, never logged); the holder dict lets a
+        # panel rotation take effect without a restart.
+        pairing_path = pairing_file_path(config)
+        pairing_holder = {
+            "token": phone_lessons.load_or_create_pairing_token(
+                pairing_path),
+        }
+        phone_handler = phone_lessons.PhoneLessonHandler(
+            str(config.get("feedback_root",
+                           "/share/animal_detector/feedback")),
+            lambda: pairing_holder["token"],
+        )
+        publisher.enable_phone_lessons(
+            lambda topic, payload: phone_handler.handle(
+                topic, payload, publisher.publish_phone_ack))
+
+        def pairing_provider():
+            return build_pairing_payload(
+                config, ha, publisher.node, pairing_holder["token"])
+
+        def pairing_rotator():
+            pairing_holder["token"] = \
+                phone_lessons.rotate_pairing_token(pairing_path)
+            return pairing_holder["token"]
+
         collector = UncertainFrameCollector(
             config.get("uncertain_dir", "/data/uncertain"),
             max_frames=int(config.get("max_uncertain_frames", 200)),
@@ -2571,6 +2653,14 @@ def main() -> int:
                 # Pet name (v1.12.56): panel copy only — the
                 # installer's own name for their animal, or blank.
                 pet_name=str(config.get("pet_name", "")),
+                # Phone pairing (v1.12.59): the Connect section's
+                # payload provider (real broker values at tap time
+                # — see build_pairing_payload), the token rotator
+                # behind Reset pairing, and the phone-lesson stats
+                # for the section's filed count.
+                pairing_provider=pairing_provider,
+                pairing_rotator=pairing_rotator,
+                phone_lesson_stats=phone_handler.stats,
             )
             panel.set_meta(
                 scan_interval_s=float(config.get(

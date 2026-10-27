@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.59 — Phone lessons from the Dragon Learner app
+
+Settings gains a "Connect Dragon Learner" group. The Dragon Learner phone app (version 0.2.0 or newer) does one thing: you take a photo of your pet with your phone, outline the animal, and send it. Tapping the group's Connect button on the phone opens the app already paired — no addresses or passwords to type; the same pairing is also shown as a QR code for a phone scanning a computer screen, and as a copyable link. Pairing uses a per-install pairing token (stored in the add-on's own data, resettable from the section) on top of the existing authenticated MQTT connection; no new ports are opened. Photos sent from the phone are filed into the same learning as lessons taught in this panel — they count toward the Learn trigger and are merged into training the same way. The add-on confirms each photo only once it is actually filed, so the app never marks a photo delivered before it is. This feature needs the Dragon Learner app 0.2.0 or newer; the GPU variant does not include it in this version.
+
 ## 1.12.58 — Motion on/off switch in Settings
 
 Settings gains a Motion group with a "Motion detection" switch (new option motion_enabled, on by default, so existing installs behave exactly as before). The switch controls only the backup detector that runs when the AI model can't load; the AI's own picture checks are never affected by it, and the hint under the switch says exactly that. With the switch off, a model that can't load no longer falls back to motion: detection shows as unavailable ("AI unavailable — motion is off"), nothing is published rather than a fake absence, and activity time counts as unknown. Panel status, check-now, diagnostics and the full report name the new state instead of calling it motion-only. The activity tracker's active/rest split is unchanged — it is measured from the AI's detection boxes, not from pixel motion, so the switch does not touch it.

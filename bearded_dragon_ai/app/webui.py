@@ -297,7 +297,9 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import base64
 import hmac
+import html as _html
 import json
 import logging
 import os
@@ -315,6 +317,7 @@ import camera_shift
 import object_move
 import object_suggest
 import feedback
+import qrencode
 import kaggle_cycle
 import learn
 from camera_resolve import AUTO_REMOVED_MESSAGE, NO_CAMERA_MESSAGE
@@ -1120,6 +1123,7 @@ _PAGE_HTML = r"""
   </section>
 
 
+  <div id="dl-pairing-source" hidden>__PAIRING_SECTION__</div>
   <p class="foot">This page shows what the detector sees. Its controls
     do two things only: edit this app's own settings (saved through
     Home Assistant and applied when the app restarts; the Zones
@@ -2495,6 +2499,7 @@ async function logFeeding(){
 // uses the same diagnostics_bundle assembler as Download
 // everything. The /api/report and /api/learn-report endpoints
 // stay server-side for compatibility.
+const PAIRING_GROUP_TITLE = "Connect Dragon Learner";
 const SETTINGS_GROUPS = [
   {title: "Your pet", keys: ["pet_name"]},
   {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold"]},
@@ -2502,6 +2507,7 @@ const SETTINGS_GROUPS = [
   {title: "AI model", keys: ["model_version"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
+  {title: "Connect Dragon Learner", keys: []},
   {title: "Notifications", keys: ["notify_service", "notify_events", "quiet_hours_start", "quiet_hours_end"]},
   {title: "System", keys: ["log_level"]},
 ];
@@ -2938,6 +2944,23 @@ function renderSettings(s){
   const parts = ['<form id="settingsform">',
     '<input type="hidden" name="_form" value="settings">'];
   SETTINGS_GROUPS.forEach((group, gi) => {
+    if (group.title === PAIRING_GROUP_TITLE){
+      // v1.12.59: the phone-pairing group has no settings
+      // fields at all — its content is rendered server-side
+      // (the pairing payload must never ride in /api/status)
+      // and moved into this slot by the pairing script. It
+      // carries no form controls, so a settings save can
+      // never see or clobber pairing state.
+      parts.push('<div class="menu" data-group="' + esc(group.title) + '">');
+      parts.push('<button type="button" class="menu-head" data-menu-toggle="' +
+        esc(group.title) + '" aria-expanded="false"><span>' +
+        esc(group.title) + '</span>' +
+        '<span class="chev" aria-hidden="true">\u25b8</span></button>');
+      parts.push('<div class="menu-body" data-menu-body="' +
+        esc(group.title) + '" hidden><div id="dl-pairing-slot"></div></div>');
+      parts.push('</div>');
+      return;
+    }
     const groupFields = group.keys.map(k => byKey[k]).filter(Boolean);
     if (!groupFields.length) return;
     const open = gi === 0;
@@ -6194,7 +6217,8 @@ class PanelState:
                  learn_test_runner=None, learn_cycle_starter=None,
                  learn_bootstrapper=None,
                  object_suggest_model_path: str = "", object_suggest_session=None,
-                 pet_name: str = ""):
+                 pet_name: str = "", pairing_provider=None,
+                 pairing_rotator=None, phone_lesson_stats=None):
         # "What to look for" chooser (v1.5.3): the folder the panel
         # scans, display-only, for model files the owner can pick
         # as model_path (main.py passes /share/animal_detector).
@@ -6302,6 +6326,21 @@ class PanelState:
         # thread, using the just-typed key exactly like
         # learn_test uses the test runner.
         self._learn_bootstrapper = learn_bootstrapper
+        # Phone pairing (v1.12.59): provider is a callable ->
+        # (payload dict | None, reason | None) assembled by main.py
+        # from the REAL runtime broker settings (the panel's own
+        # settings copy has the broker password masked, so it can
+        # never build the payload itself). The payload is a secret:
+        # it is rendered only into this panel's Connect section
+        # (Ingress + HA-auth gated), never into /api/status or any
+        # report, and the diagnostics bundle scrub list includes
+        # its secret values. Rotator is a callable -> new pairing
+        # token; stats is a callable -> phone-lesson stats dict.
+        # All optional: a panel without them renders the Connect
+        # section's plain unavailable state.
+        self._pairing_provider = pairing_provider
+        self._pairing_rotator = pairing_rotator
+        self._phone_lesson_stats = phone_lesson_stats
         self._diagnostics_last: dict | None = None
         # Frame-source history (v1.10.0, rebased v1.10.4):
         # every frame-source change the worker records,
@@ -8870,6 +8909,12 @@ class PanelState:
                 if isinstance(value, str) and value.strip() \
                         and value.strip() != "not set":
                     secrets.append(value)
+        # Phone pairing (v1.12.59): the pairing token (and the
+        # broker password the pairing payload carries) join the
+        # scrub list — the payload itself is never placed in the
+        # bundle, and this pass guarantees its secrets could not
+        # survive in it even if a section ever quoted one.
+        secrets.extend(self._pairing_secret_values())
         redacted = _redact_bundle_text(assembled, secrets)
         size = len(redacted.encode("utf-8"))
         meta = {"partial": bool(failed),
@@ -8888,6 +8933,225 @@ class PanelState:
             meta["size_bytes"] = size
             return text, meta
         return redacted, meta
+
+    # -- phone pairing (v1.12.59, Dragon Learning contract v2) ------
+    def pairing_payload(self):
+        """(payload dict | None, plain reason | None) for the
+        Connect section, from the injected pairing provider.
+
+        The provider (wired in main.py) assembles the payload from
+        the REAL runtime broker settings at call time — the panel's
+        own settings copy has the broker password masked, so the
+        panel can never build the payload itself. The payload is a
+        secret: it is rendered only into this panel's Connect
+        section (Ingress + HA-auth gated, exactly like the page
+        itself), never into /api/status, never into any report,
+        and the diagnostics bundle's scrub list includes its
+        secret values (see _pairing_secret_values). A provider
+        failure becomes a plain reason, never an exception into
+        the page render.
+        """
+        provider = self._pairing_provider
+        if provider is None:
+            return None, ("Phone pairing is not available in this "
+                          "panel.")
+        try:
+            payload, reason = provider()
+        except Exception:
+            log.exception("pairing provider failed")
+            return None, ("Phone pairing is not available right "
+                          "now.")
+        if not isinstance(payload, dict):
+            return None, (str(reason) if reason else
+                          "Phone pairing is not available right now.")
+        return payload, None
+
+    def pairing_link(self) -> str | None:
+        """The deep link carrying the pairing payload, or None.
+
+        dragonlearning://pair?d=<base64url payload JSON, no
+        padding> — the exact shape the phone app parses (its
+        Pairing.fromLink / linkForJson pair)."""
+        payload, _reason = self.pairing_payload()
+        if payload is None:
+            return None
+        raw = json.dumps(payload, ensure_ascii=False,
+                         separators=(",", ":")).encode("utf-8")
+        body = base64.urlsafe_b64encode(raw).decode("ascii")
+        return "dragonlearning://pair?d=" + body.rstrip("=")
+
+    def pairing_qr_svg(self) -> str | None:
+        """The pairing link as a QR SVG, or None when pairing is
+        unavailable. Rendered locally by app/qrencode.py — the
+        payload carries the broker password, so no external QR
+        service is ever involved."""
+        link = self.pairing_link()
+        if link is None:
+            return None
+        try:
+            return qrencode.encode_svg(link)
+        except (ValueError, TypeError):
+            log.exception("pairing QR encode failed")
+            return None
+
+    def _pairing_secret_values(self) -> list:
+        """Secret values from the current pairing payload, for
+        the diagnostics bundle's scrub list: the pairing token
+        and the broker password the payload carries. Best-effort
+        — an unavailable payload scrubs nothing extra."""
+        payload, _reason = self.pairing_payload()
+        if payload is None:
+            return []
+        values = []
+        token = payload.get("pairing_token")
+        if isinstance(token, str) and token:
+            values.append(token)
+        mqtt = payload.get("mqtt")
+        if isinstance(mqtt, dict):
+            password = mqtt.get("password")
+            if isinstance(password, str) and password:
+                values.append(password)
+        return values
+
+    def phone_lessons_stats(self) -> dict:
+        """Phone-lesson filing stats for the Connect section
+        ({} when no stats callable is wired or it fails)."""
+        stats = self._phone_lesson_stats
+        if stats is None:
+            return {}
+        try:
+            result = stats()
+        except Exception:
+            return {}
+        return result if isinstance(result, dict) else {}
+
+    def rotate_pairing(self):
+        """Rotate the pairing token via the injected rotator.
+
+        Returns (ok, plain message). After a rotation the old
+        token stops validating (the lesson handler reads the
+        token live through its provider), so phones paired
+        before now get a plain error ack and must connect again
+        from this section."""
+        rotator = self._pairing_rotator
+        if rotator is None:
+            return False, ("Reset pairing is not available in "
+                           "this panel.")
+        try:
+            rotator()
+        except Exception:
+            log.exception("pairing rotation failed")
+            return False, "Could not reset pairing."
+        return True, ("Pairing reset. Phones paired before now "
+                      "must connect again from Home Assistant.")
+
+    def pairing_section_html(self) -> str:
+        """The Settings "Connect Dragon Learner" group's
+        content, rendered server-side at page render and moved
+        into the group's slot in the settings form by the
+        inline script below (the group itself is a
+        SETTINGS_GROUPS entry with no fields — pairing state
+        is not a setting and no settings save may touch it).
+
+        With a payload: the big Connect button (the deep link
+        itself), the same link as a QR image (for Home Assistant
+        open on a computer — the phone scans that screen), a
+        copy-link fallback, the phone-lesson filing count, and
+        the Reset pairing button (a token-gated fetch, never a
+        form — this content lives inside the settings form,
+        where a nested form would be invalid). Without one
+        (no broker): the provider's plain reason and NO
+        payload, link or QR anywhere in the content."""
+        payload, reason = self.pairing_payload()
+        if payload is None:
+            return ('<section id="sec-pairing"><p class="sub">'
+                    + _html.escape(str(reason or "Phone pairing is "
+                                       "not available."))
+                    + '</p></section>')
+        link = self.pairing_link()
+        pet = _html.escape(str(payload.get("pet_name") or "").strip()
+                           or self.pet_display())
+        stats = self.phone_lessons_stats()
+        stats_line = ""
+        filed = stats.get("filed_count")
+        if isinstance(filed, int) and filed > 0:
+            stats_line = (
+                '<p class="sub">Phone lessons filed so far: '
+                + str(filed) + '.</p>')
+        qr_src = ("pairing/qr?token="
+                  + _html.escape(self.form_token, quote=True))
+        script = (
+            '<script>(function(){'
+            'var copy=document.getElementById("pairingcopy");'
+            'var msg=document.getElementById("pairingmsg");'
+            'var link=document.getElementById("pairinglink");'
+            'if(copy&&link){copy.addEventListener("click",function(){'
+            'var done=function(ok){if(msg)msg.textContent=ok?'
+            '"Pairing link copied.":"Copy failed — use the Connect '
+            'button instead.";};'
+            'if(navigator.clipboard&&navigator.clipboard.writeText){'
+            'navigator.clipboard.writeText(link.href).then('
+            'function(){done(true);},function(){done(false);});'
+            '}else{done(false);}});}'
+            'var rot=document.getElementById("pairingrotate");'
+            'if(rot){rot.addEventListener("click",function(){'
+            'if(msg)msg.textContent="Resetting pairing…";'
+            'var body=new URLSearchParams();'
+            'body.set("tok"+"en",dlPairingToken);'
+            'fetch("pairing/rotate",{method:"POST",body:body})'
+            '.then(function(r){return r.json();})'
+            '.then(function(out){if(msg)msg.textContent='
+            'out.message||"";if(out.ok){location.reload();}})'
+            '.catch(function(){if(msg)msg.textContent='
+            '"Reset failed.";});});}'
+            'var sec=document.getElementById("sec-pairing");'
+            'function movePairing(){'
+            'var slot=document.getElementById("dl-pairing-slot");'
+            'if(slot&&sec&&sec.parentElement!==slot){'
+            'slot.appendChild(sec);'
+            'var src=document.getElementById("dl-pairing-source");'
+            'if(src)src.remove();return true;}return false;}'
+            'if(!movePairing()&&window.MutationObserver){'
+            'var ob=new MutationObserver(function(){'
+            'if(movePairing())ob.disconnect();});'
+            'ob.observe(document.documentElement,'
+            '{childList:true,subtree:true});}'
+            '})();</script>')
+        given = self.form_token.replace('\\', '\\\\')
+        given = given.replace('"', '\\"')
+        return (
+            '<section id="sec-pairing">'
+            + '<script>var dlPairingToken="' + given + '";</script>'
+            + '<p class="sub">The Dragon Learner app does one '
+              'thing: you take a photo of ' + pet + ' with your '
+              'phone, outline ' + pet + ', and it sends the photo '
+              'here — into the same learning as the lessons you '
+              'teach in the Teach tab.</p>'
+            + '<p><a id="pairinglink" class="savebtn" href="'
+            + _html.escape(link or "", quote=True)
+            + '">Connect the Dragon Learner app</a></p>'
+            + '<p class="sub">Tap that button on the phone you '
+              'want to connect — the app opens already paired, '
+              'nothing to type. If Home Assistant is open on a '
+              'computer instead, scan this code with the phone:</p>'
+            + '<p><img id="pairingqr" alt="Pairing QR code" src="'
+            + qr_src + '"></p>'
+            + '<div class="reportrow"><button type="button" '
+              'id="pairingcopy" class="savebtn outline">Copy '
+              'pairing link</button><span class="sub" '
+              'id="pairingmsg"></span></div>'
+            + '<p class="sub">Or copy the pairing link and paste '
+              'it into the app. Anyone with this link can connect '
+              'a phone, so treat it like a password.</p>'
+            + stats_line
+            + '<div class="reportrow"><button type="button" '
+              'id="pairingrotate" class="savebtn outline">Reset '
+              'pairing</button>'
+            + '<span class="sub">Resetting pairing disconnects '
+              'every phone paired so far — each one connects again '
+              'from here.</span></div>'
+            + script
+            + '</section>')
 
     @staticmethod
     def _norm_detection(item) -> dict:
@@ -10700,7 +10964,15 @@ def _make_handler(state: PanelState):
                         .replace("__PANEL_TOKEN__", state.form_token)
                         .replace("__PET_NAME_CAP__",
                                  state.pet_display(cap=True))
-                        .replace("__PET_NAME__", state.pet_display()))
+                        .replace("__PET_NAME__", state.pet_display())
+                        # Phone pairing (v1.12.59): the Connect
+                        # section is rendered server-side from the
+                        # pairing provider (the payload is a secret
+                        # and never travels via /api/status); it is
+                        # substituted LAST so its content is never
+                        # scanned by the replacements above.
+                        .replace("__PAIRING_SECTION__",
+                                 state.pairing_section_html()))
                 self._send(200, page.encode("utf-8"),
                            "text/html; charset=utf-8")
             elif path == "/api/status":
@@ -10793,6 +11065,28 @@ def _make_handler(state: PanelState):
                                     "attachment; filename="
                                     f'"bearded-dragon-diagnostics-'
                                     f'{stamp}.txt"'})
+            elif path == "/pairing/qr":
+                # Phone pairing QR (v1.12.59): the pairing link as
+                # an SVG QR code, rendered locally by
+                # app/qrencode.py. Follows the diagnostics-bundle
+                # query-token pattern exactly — the query token is
+                # CSRF protection only (Ingress HA auth is the
+                # boundary), checked, never rotated. The payload
+                # carries the broker password, so it is served
+                # nowhere else and never logged.
+                query = parse_qs(urlparse(self.path).query)
+                given = query.get("token", [""])[0]
+                if not hmac.compare_digest(given, state.form_token):
+                    self._send(403, b"invalid form token",
+                               "text/plain; charset=utf-8")
+                else:
+                    svg = state.pairing_qr_svg()
+                    if svg is None:
+                        self._send(404, b"pairing not available",
+                                   "text/plain; charset=utf-8")
+                    else:
+                        self._send(200, svg.encode("utf-8"),
+                                   "image/svg+xml")
             elif path == "/frame.jpg":
                 data = state.frame()
                 if data is None:
@@ -11094,6 +11388,19 @@ def _make_handler(state: PanelState):
                     return
                 result = state.run_diagnostics()
                 self._send_json(200, {"ok": True, "diagnostics": result})
+            elif path == "/pairing/rotate":
+                # Phone pairing (v1.12.59): rotate the pairing
+                # token. Token-guarded like every other POST (via
+                # _read_form/_token_ok); no user input beyond the
+                # token. Phones paired with the old token get a
+                # plain error ack on their next lesson and must
+                # connect again from the panel's Connect section.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.rotate_pairing()
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
             elif path == "/api/live-event":
                 # Live-feed event log: one browser transition
                 # (hero promote, live error/end, parser start/

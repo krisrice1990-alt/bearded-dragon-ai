@@ -140,9 +140,12 @@ class TestUnreachableBroker(unittest.TestCase):
 class FakePublisher:
     """Publisher stand-in: connect() succeeds unless scripted."""
 
+    node = "direct_rtsp"
+
     def __init__(self, fail=False):
         self.fail = fail
         self.connected = False
+        self.phone_lessons_handler = None
 
     def connect(self):
         if self.fail:
@@ -151,6 +154,14 @@ class FakePublisher:
 
     def disconnect(self):
         self.connected = False
+
+    def enable_phone_lessons(self, handler):
+        # v1.12.59: main() wires phone lessons onto the publisher
+        # right after connect; the stand-in records the handler.
+        self.phone_lessons_handler = handler
+
+    def publish_phone_ack(self, event_id, ack):
+        pass
 
 
 HELPER_CFG = {

@@ -576,6 +576,9 @@ class TestPanelHaRedesign(PanelStateCase):
             # so snapshots can be taught on without going back
             # to Live. v1.12.19: the Live gallery is gone — Teach
             # is now the only gallery, and it is a to-teach queue.
+            # v1.12.59: phone pairing is NOT a page section —
+            # it is a group inside Settings (owner's placement
+            # ruling), so no heading appears here for it.
             "Teach the AI", "Snapshots", "Learning progress",
             # In-app Kaggle login section, in the Teach tab
             # after Learning progress, before Zones.
@@ -1018,6 +1021,10 @@ class TestPanelSettingsForm(PanelStateCase):
         ("Connection (MQTT)",
          ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username",
           "mqtt_password", "discovery_prefix"]),
+        # v1.12.59: the phone-pairing group — a SETTINGS_GROUPS
+        # entry with NO keys (pairing state is not a setting);
+        # its content is rendered server-side into the group.
+        ("Connect Dragon Learner", []),
         ("Notifications",
          ["notify_service", "notify_events", "quiet_hours_start",
           "quiet_hours_end"]),
@@ -1070,7 +1077,9 @@ class TestPanelSettingsForm(PanelStateCase):
         groups, text = self._groups_from_page(body)
         titles = [title for title, _keys in groups]
         self.assertNotIn("Teach the AI", titles)
-        self.assertEqual(len(groups), 8)
+        # 9 groups since v1.12.59 added the field-less
+        # "Connect Dragon Learner" pairing group.
+        self.assertEqual(len(groups), 9)
         self.assertNotIn("Detection", titles)
         self.assertNotIn("Zones & behaviour", titles)
         flat = [key for _title, keys in groups for key in keys]
