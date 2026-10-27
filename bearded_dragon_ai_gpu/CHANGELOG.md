@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.67 — Teach-to-phone (GPU variant, version unchanged)
+
+The main variant's 1.12.67 (Teach questions answered from the Dragon Learner phone app, with the pictures sealed under the pairing token) does not apply to this variant — it has no phone connection — so this variant is unchanged and its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.66 — "Latest frame" tag shrink (GPU variant, version unchanged)
 
 This variant received the same fix as the main variant's 1.12.66 (the two pills at the top of the Live picture — camera name and the frame/mode pill — are about half their former height via tighter padding and spacing, with text kept at the panel's 12px legibility floor; they stay pinned to the top of the picture, changed only where they already appeared, and nothing else in any view changed), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.

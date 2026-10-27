@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.67 — Teach questions can now be answered on the phone (Dragon Learner)
+
+The detector's "Is this Spike?" questions can now also be answered in the Dragon Learner phone app, not only in this panel. The add-on sends its newest uncertain pictures (at most 20) to the paired phone over the same paired, authenticated MQTT connection the app already uses for lessons, and the phone's answers — Yes, No, or a drawn box — file as lessons from the original camera frame, exactly as a panel answer does; an answer given in the panel withdraws the question from the phone, and the reverse. Each picture is sealed (encrypted) before it is published, under keys derived from the current pairing token: only the paired phone can open it, changing the pairing re-seals every waiting picture under the new token and makes answers from the old pairing worthless, and a picture whose rotation tag could misalign a drawn box is never sent (it stays answerable here). The panel's Teach behaviour is unchanged, detection is untouched, and nothing new listens for connections — the add-on still only connects out. This is the main variant only; the GPU variant is unchanged.
+
 ## 1.12.66 — "Latest frame" tag shrunk so it stops covering the picture
 
 On the Live tab, the two small pills at the top of the picture — the camera name on the left and the frame pill on the right ("Latest frame", "Snapshots", or the LIVE wording) — are now about half their former height: tighter padding, tighter spacing, and text kept at the panel's 12px legibility floor instead of shrinking it. They stay pinned to the top of the picture exactly where they were, and they only changed where they already appear — no picture gained a tag it did not have, and no other view changed. Nothing else moves: the picture, the detection box, and every other page are untouched. The GPU variant received the same fix; its version stays at 1.12.52.

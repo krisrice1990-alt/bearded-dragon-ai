@@ -112,6 +112,7 @@ from rtsp_audio_source import RtspAudioSource  # noqa: E402
 from model_download import ModelDownloader  # noqa: E402
 from mqtt_pub import MqttError, MqttPublisher, resolve_mqtt_settings  # noqa: E402
 import phone_lessons  # noqa: E402
+import teach_phone  # noqa: E402
 from selfconfig import SelfConfigWriter, UpdateChecker, settings_fields  # noqa: E402
 from uncertain import UncertainFrameCollector  # noqa: E402
 from webui import PanelServer, PanelState  # noqa: E402
@@ -915,7 +916,23 @@ class Worker:
             # so the legacy-CPU runtime is what runs inference
             # there — reported here so the owner can see it.
             "cpu_avx2": cpu_features()["avx2"],
+            # Teach-to-phone (teach contract v1): the sync
+            # engine + answer handler counters, attached by
+            # main() as teach_phone_stats (a stand-in worker
+            # without the attribute reports None — no teach
+            # check runs, exactly as before this feature).
+            "teach_phone": self._teach_phone_stats(),
         }
+
+    def _teach_phone_stats(self):
+        provider = getattr(self, "teach_phone_stats", None)
+        if provider is None:
+            return None
+        try:
+            result = provider()
+        except Exception:
+            return None
+        return result if isinstance(result, dict) else None
 
     def run_diagnostics(self) -> dict:
         """Run all checks; returns {checks, summary, at}."""
@@ -2584,6 +2601,31 @@ def main() -> int:
         publisher.enable_phone_lessons(
             lambda topic, payload: phone_handler.handle(
                 topic, payload, publisher.publish_phone_ack))
+        # Teach-to-phone (teach contract v1): the panel's Teach
+        # queue becomes answerable in the phone app over this same
+        # connection and pairing. The sync engine publishes the
+        # waiting questions (sealed view copies, retained) and
+        # mirrors withdrawals; the answer handler files phone
+        # answers through the same feedback.py functions the
+        # panel's /answer calls. Same pairing holder — a panel
+        # rotation takes effect for Teach at the same instant as
+        # for lessons, answers and picture-sealing alike.
+        teach_handler = teach_phone.TeachAnswerHandler(
+            str(config.get("uncertain_dir", "/data/uncertain")),
+            str(config.get("feedback_root",
+                           "/share/animal_detector/feedback")),
+            lambda: pairing_holder["token"],
+        )
+        teach_sync = teach_phone.TeachQuestionSync(
+            str(config.get("uncertain_dir", "/data/uncertain")),
+            lambda: pairing_holder["token"],
+            publisher,
+        )
+        teach_handler.after_filed = teach_sync.note_filed
+        publisher.enable_teach(
+            lambda topic, payload: teach_handler.handle(
+                topic, payload, publisher.publish_teach_ack),
+            on_reconnect=teach_sync.reconcile)
 
         def pairing_provider():
             return build_pairing_payload(
@@ -2726,11 +2768,41 @@ def main() -> int:
                 panel_server = None
         if tracker is not None:
             worker.export_activity()
+        # Teach-to-phone diagnostics: the worker's diagnostics
+        # state reads this provider (getattr — stand-in workers
+        # in tests simply don't have it and report no teach
+        # check, exactly as before this feature).
+        def _teach_stats():
+            merged = teach_sync.stats()
+            merged.update(teach_handler.stats())
+            return merged
+
+        worker.teach_phone_stats = _teach_stats
+        # Teach sync loop: a plain daemon thread polling the
+        # uncertain dir every SYNC_INTERVAL_S — Teach is not
+        # realtime, and the (re)connect reconcile covers the
+        # moments that matter sooner. A failed pass is logged
+        # and retried next interval; it must never take the
+        # detector down.
+        teach_stop = threading.Event()
+
+        def _teach_loop():
+            while not teach_stop.is_set():
+                try:
+                    teach_sync.sync_once()
+                except Exception:
+                    log.exception("teach sync pass failed")
+                teach_stop.wait(teach_phone.SYNC_INTERVAL_S)
+
+        teach_thread = threading.Thread(
+            target=_teach_loop, daemon=True, name="teach-sync")
+        teach_thread.start()
         try:
             worker.run_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            teach_stop.set()
             # The RTSP source belongs to the worker: stop it
             # here so its ffmpeg session is released on exit.
             worker.stop_sources()

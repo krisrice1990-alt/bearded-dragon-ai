@@ -432,6 +432,34 @@ def run_checks(state: dict) -> list[dict]:
             "Audio listening is on but no audio has arrived yet "
             "— the camera's RTSP audio stream may still be "
             "connecting."))
+    # Teach-to-phone (teach contract v1): informational only,
+    # and only when the run wired the stats in — a state with
+    # no teach_phone entry gets no new check, exactly as
+    # before this feature existed.
+    teach = state.get("teach_phone")
+    if isinstance(teach, dict):
+        skipped_bits = []
+        if teach.get("skipped_oversize"):
+            skipped_bits.append(
+                f"{int(teach['skipped_oversize'])} too large to "
+                "send")
+        if teach.get("skipped_orientation"):
+            skipped_bits.append(
+                f"{int(teach['skipped_orientation'])} with a "
+                "rotation tag (panel-only)")
+        if teach.get("skipped_bad_image"):
+            skipped_bits.append(
+                f"{int(teach['skipped_bad_image'])} unreadable")
+        detail = (
+            f"{int(teach.get('published') or 0)} of "
+            f"{int(teach.get('awaiting') or 0)} waiting Teach "
+            "questions are published (sealed) to the paired "
+            f"phone; {int(teach.get('answers_filed') or 0)} "
+            "answers filed from the phone this run.")
+        if skipped_bits:
+            detail += " Skipped: " + "; ".join(skipped_bits) + "."
+        checks.append(_check(
+            "teach_phone", "Teach to phone", "ok", detail))
     return checks
 
 

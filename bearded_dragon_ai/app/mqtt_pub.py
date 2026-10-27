@@ -150,6 +150,13 @@ class MqttPublisher:
         # it has always been — discovery output is identical either
         # way; this feature adds NO sensors.
         self._phone_lessons_handler = None
+        # Teach-to-phone (teach contract v1, opt-in via
+        # enable_teach): the answer handler callable(topic,
+        # payload_bytes) plus an on-(re)connect reconcile hook
+        # for the question sync engine. Same deal as phone
+        # lessons: no new sensors, discovery output identical.
+        self._teach_handler = None
+        self._teach_reconnect = None
 
     # -- topics / discovery payloads ------------------------------------
     def state_topic(self, class_name: str) -> str:
@@ -189,6 +196,22 @@ class MqttPublisher:
         """The two v2 subscription patterns (frame + meta)."""
         return [self.learning_v2_frame_topic(),
                 self.learning_v2_meta_topic()]
+
+    # -- teach-to-phone (teach contract v1) -------------------------
+    def teach_v1_question_topic(self, question_id: str) -> str:
+        return f"animal_detector/{self.node}/teach/v1/question/{question_id}"
+
+    def teach_v1_meta_topic(self, question_id: str) -> str:
+        return f"animal_detector/{self.node}/teach/v1/meta/{question_id}"
+
+    def teach_v1_queue_topic(self) -> str:
+        return f"animal_detector/{self.node}/teach/v1/queue"
+
+    def teach_v1_answer_topic(self) -> str:
+        return f"animal_detector/{self.node}/teach/v1/answer/+"
+
+    def teach_v1_ack_topic(self, question_id: str) -> str:
+        return f"animal_detector/{self.node}/teach/v1/ack/{question_id}"
 
     def _device_block(self) -> dict:
         entity = str(self.camera_entity or "").strip()
@@ -305,7 +328,8 @@ class MqttPublisher:
             client.tls_set()  # system CA store, hostname verified
         client.will_set(self.availability_topic, payload="offline", qos=1, retain=True)
         client.on_connect = self._on_connect
-        if self._phone_lessons_handler is not None:
+        if self._phone_lessons_handler is not None \
+                or self._teach_handler is not None:
             client.on_message = self._on_message
         host = self.settings["host"]
         port = int(self.settings["port"])
@@ -334,6 +358,16 @@ class MqttPublisher:
             # (Re)subscribe on every connect: paho subscriptions
             # do not survive a reconnect with a clean session.
             self._subscribe_phone_lessons(client)
+        if self._teach_handler is not None:
+            self._subscribe_teach(client)
+            if self._teach_reconnect is not None:
+                # Full reconcile on every (re)connect: republish
+                # the current question set (SPEC §7) — retained
+                # state on the broker is never trusted blindly.
+                try:
+                    self._teach_reconnect()
+                except Exception:
+                    log.exception("teach reconcile on connect failed")
 
     # -- phone lessons: opt-in subscribe (v1.12.59) -------------------
     def enable_phone_lessons(self, handler) -> None:
@@ -356,12 +390,45 @@ class MqttPublisher:
             return
         subscribe([(topic, 1) for topic in self.learning_v2_topics()])
 
+    # -- teach-to-phone: opt-in subscribe ----------------------------
+    def enable_teach(self, handler, on_reconnect=None) -> None:
+        """Opt in to teach contract v1 traffic.
+
+        ``handler`` is a callable(topic, payload_bytes) for the
+        teach/v1 answer topic; ``on_reconnect`` (optional) runs
+        after every (re)connect's resubscribe so the sync engine
+        can reconcile the retained question set. Discovery
+        messages are unchanged — the feature adds no sensors."""
+        self._teach_handler = handler
+        self._teach_reconnect = on_reconnect
+        if self._client is not None:
+            self._client.on_message = self._on_message
+            self._subscribe_teach(self._client)
+
+    def _subscribe_teach(self, client) -> None:
+        subscribe = getattr(client, "subscribe", None)
+        if subscribe is None:
+            return
+        subscribe([(self.teach_v1_answer_topic(), 1)])
+
     def _on_message(self, client, userdata, msg) -> None:
-        """Dispatch an inbound message to the phone-lessons handler.
+        """Dispatch an inbound message to the right handler.
 
         Runs on paho's network thread: a handler failure is logged,
         never propagated — it must not kill the loop or the worker.
+        Teach answers are recognised by their topic namespace;
+        everything else goes to the phone-lessons handler (the
+        only other inbound traffic there has ever been).
         """
+        topic = str(getattr(msg, "topic", "") or "")
+        if self._teach_handler is not None and topic.startswith(
+                f"animal_detector/{self.node}/teach/v1/answer/"):
+            try:
+                self._teach_handler(topic, msg.payload)
+            except Exception:
+                log.exception(
+                    "teach answer handler failed for topic %s", topic)
+            return
         if self._phone_lessons_handler is None:
             return
         try:
@@ -377,6 +444,66 @@ class MqttPublisher:
             raise MqttError("publish attempted before connect()")
         self._client.publish(
             self.learning_v2_ack_topic(event_id),
+            json.dumps(ack),
+            qos=1,
+            retain=False,
+        )
+
+    # -- teach-to-phone publishes (teach contract v1) ----------------
+    def publish_teach_question(self, question_id: str,
+                               sealed_payload: bytes) -> None:
+        """One SEALED question view copy (QoS 1, retained — the
+        retention is what lets an offline phone pick up waiting
+        questions when it next connects)."""
+        if self._client is None:
+            raise MqttError("publish attempted before connect()")
+        self._client.publish(
+            self.teach_v1_question_topic(question_id),
+            bytes(sealed_payload),
+            qos=1,
+            retain=True,
+        )
+
+    def publish_teach_meta(self, question_id: str, meta: dict) -> None:
+        """One question meta (QoS 1, retained), published after
+        its question frame — meta arrival is the commit point."""
+        if self._client is None:
+            raise MqttError("publish attempted before connect()")
+        self._client.publish(
+            self.teach_v1_meta_topic(question_id),
+            json.dumps(meta),
+            qos=1,
+            retain=True,
+        )
+
+    def withdraw_teach_question(self, question_id: str) -> None:
+        """Retract one question: zero-byte retained publishes on
+        both its topics (the standard retained tombstone)."""
+        if self._client is None:
+            raise MqttError("publish attempted before connect()")
+        for topic in (self.teach_v1_question_topic(question_id),
+                      self.teach_v1_meta_topic(question_id)):
+            self._client.publish(topic, b"", qos=1, retain=True)
+
+    def publish_teach_queue(self, queue: dict) -> None:
+        """The retained queue totals (QoS 1). The sync engine
+        publishes this LAST in every pass — see SPEC §4.3."""
+        if self._client is None:
+            raise MqttError("publish attempted before connect()")
+        self._client.publish(
+            self.teach_v1_queue_topic(),
+            json.dumps(queue),
+            qos=1,
+            retain=True,
+        )
+
+    def publish_teach_ack(self, question_id: str, ack: dict) -> None:
+        """Publish one filing ack for a teach answer (QoS 1, not
+        retained — an ack is a moment in time, not a state)."""
+        if self._client is None:
+            raise MqttError("publish attempted before connect()")
+        self._client.publish(
+            self.teach_v1_ack_topic(question_id),
             json.dumps(ack),
             qos=1,
             retain=False,
