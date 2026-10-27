@@ -9,7 +9,7 @@ description: >-
   Learn feature (off by default) sends your answered lesson photos to
   Kaggle for training only when you enable it, and models are
   downloaded from GitHub releases. No subscriptions.
-version: "1.12.57"
+version: "1.12.58"
 slug: bearded_dragon_ai
 init: false
 arch:
@@ -55,6 +55,7 @@ options:
   analysis_width: 192
   motion_threshold: 25
   min_blob_area: 120
+  motion_enabled: true
   confidence_threshold: 0.45
   basking_zone: [0.55, 0.05, 0.95, 0.45]
   hide_zone: [0.02, 0.55, 0.3, 0.95]
@@ -124,6 +125,7 @@ schema:
   analysis_width: int(96,640)
   motion_threshold: int(5,100)
   min_blob_area: int(20,5000)
+  motion_enabled: bool
   confidence_threshold: float(0.1,0.99)
   basking_zone: [float]
   hide_zone: [float]

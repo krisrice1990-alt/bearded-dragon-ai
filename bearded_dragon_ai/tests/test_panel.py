@@ -1009,6 +1009,7 @@ class TestPanelSettingsForm(PanelStateCase):
           "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds",
           "analysis_width", "live_stream_url", "use_vaapi",
           "audio_enabled", "audio_threshold"]),
+        ("Motion", ["motion_enabled"]),
         ("AI model", ["model_version"]),
         ("Snapshots & storage",
          ["snapshot_on_event", "max_snapshots",
@@ -1069,7 +1070,7 @@ class TestPanelSettingsForm(PanelStateCase):
         groups, text = self._groups_from_page(body)
         titles = [title for title, _keys in groups]
         self.assertNotIn("Teach the AI", titles)
-        self.assertEqual(len(groups), 7)
+        self.assertEqual(len(groups), 8)
         self.assertNotIn("Detection", titles)
         self.assertNotIn("Zones & behaviour", titles)
         flat = [key for _title, keys in groups for key in keys]
@@ -1163,10 +1164,11 @@ class TestPanelSettingsForm(PanelStateCase):
         # model menu back slim — model_version only — so the
         # menus group 24 keys. v1.12.4 adds the VA-API decode
         # toggle (use_vaapi) to Camera & scanning, so the
-        # menus group 25 keys.
-        self.assertEqual(len(OPTION_KINDS), 56)
-        self.assertEqual(len(flat), 30)
-        self.assertEqual(len(set(flat)), 30, "a key is rendered twice")
+        # menus group 25 keys. v1.12.58 adds the Motion menu
+        # (motion_enabled), so the menus group 31 keys.
+        self.assertEqual(len(OPTION_KINDS), 57)
+        self.assertEqual(len(flat), 31)
+        self.assertEqual(len(set(flat)), 31, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
@@ -1521,7 +1523,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 56)
+        self.assertEqual(len(fields), 57)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -2300,7 +2302,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 56)
+        self.assertEqual(len(OPTION_KINDS), 57)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",

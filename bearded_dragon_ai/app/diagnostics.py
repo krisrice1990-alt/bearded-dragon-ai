@@ -277,10 +277,18 @@ def run_checks(state: dict) -> list[dict]:
             checks.append(_check(
                 "model", "AI model loaded", "warn", detail))
     elif state.get("model_loaded") is False:
+        if state.get("motion_enabled") is False:
+            _model_detail = (
+                "No AI model is loaded and motion is off — "
+                "detection is unavailable, so nothing here is "
+                "the AI recognising the pet.")
+        else:
+            _model_detail = (
+                "No AI model is loaded — detection is motion "
+                "only, so nothing here is the AI recognising "
+                "the pet.")
         checks.append(_check(
-            "model", "AI model loaded", "fail",
-            "No AI model is loaded — detection is motion only, "
-            "so nothing here is the AI recognising the pet."))
+            "model", "AI model loaded", "fail", _model_detail))
     else:
         checks.append(_check(
             "model", "AI model loaded", "warn",

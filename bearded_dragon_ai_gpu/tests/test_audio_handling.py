@@ -343,7 +343,7 @@ class TestAudioConfig(unittest.TestCase):
         options = data["options"]
         schema = data["schema"]
         self.assertEqual(set(options), set(schema))
-        self.assertEqual(len(options), 56)
+        self.assertEqual(len(options), 57)
         for key in options:
             self.assertIn(key, DEFAULTS, f"{key} missing from DEFAULTS")
         self.assertEqual(options["audio_enabled"], False)
@@ -361,7 +361,7 @@ class TestAudioConfig(unittest.TestCase):
         schema = text.split("schema:", 1)[1]
         keys = re.findall(r"(?m)^  ([a-z_0-9]+):", schema)
         self.assertEqual(set(keys), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 56)
+        self.assertEqual(len(OPTION_KINDS), 57)
         fields = {f["key"]: f for f in settings_fields()}
         self.assertEqual(fields["audio_enabled"]["kind"], "bool")
         self.assertEqual(fields["audio_threshold"]["kind"], "float")

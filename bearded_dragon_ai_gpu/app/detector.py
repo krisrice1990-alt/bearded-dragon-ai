@@ -6,6 +6,10 @@ Two backends, one interface (``detect(frame) -> list[Detection]``):
   Finds moving blobs and reports them as generic ``motion``. It does NOT
   know what any animal looks like and never claims to.
 
+- :class:`UnavailableDetector` — no backend at all (v1.12.58): the
+  owner switched motion off and no AI model is running, so detection
+  is honestly unavailable instead of falling back to motion.
+
 - :class:`OnnxDetector` — the trained-model backend. Runs a user-supplied
   YOLO ONNX model (trained on labeled photos from the owner's own camera)
   and reports real class detections over the FULL frame on every scan —
@@ -98,6 +102,30 @@ class MotionDetector:
             return []
         conf = float(blob_px / max(1, int(mask.sum())))
         return [Detection("motion", conf, x1 / w, y1 / h, x2 / w, y2 / h)]
+
+
+class UnavailableDetector:
+    """No detector at all (v1.12.58): motion is switched off and
+    no AI model is running, so there is honestly nothing to
+    detect with.
+
+    Exists so make_detector still returns a detector object —
+    its callers rely on .mode / .class_names / .provenance —
+    while the mode string says plainly that detection is
+    unavailable. detect() returns [] as a backstop only: the
+    Worker gates on this mode and publishes nothing, so an
+    unavailable detector can never become a fake "absent".
+    """
+
+    #: mode string shown in the UI / MQTT so status is labelled accurately
+    mode = "unavailable"
+
+    def __init__(self, class_names: tuple[str, ...] = ()):
+        self.class_names = tuple(class_names)
+        self.model_error: str | None = None
+
+    def detect(self, frame) -> list:
+        return []
 
 
 def _largest_blob_box(mask: np.ndarray):
@@ -445,7 +473,11 @@ def model_provenance(detector, config: dict,
     cfg = dict(config or {})
     mode = str(getattr(detector, "mode", "") or "")
     engine = "motion"
-    if mode == "model":
+    if mode == "unavailable":
+        # v1.12.58: no detector is running at all — the default
+        # above must never mislabel that state as motion.
+        engine = "unavailable"
+    elif mode == "model":
         # ONNX vs NCNN is decided by machine architecture at
         # load (see make_detector); the detector's provider
         # attribute says which one actually loaded.
@@ -801,6 +833,9 @@ def make_detector(config: dict):
     Returns ``(detector, mode_description)``. If a model path is configured
     but the model cannot run, falls back to motion and says so in the mode
     description — the UI must never claim model detection it isn't doing.
+    With motion switched off (``motion_enabled`` false) there is no
+    fallback: the unavailable detector is returned instead, with the
+    model error (when there is one) recorded as the reason.
 
     The model runs with a low internal floor (``uncertainty_low``) so the
     caller can see near-miss candidates; presence decisions use
@@ -864,10 +899,40 @@ def make_detector(config: dict):
             det.provenance = model_provenance(det, config)
             return det, "model"
         except DetectorUnavailable as exc:
-            log.warning("model detector unavailable (%s); using motion", exc)
+            log.warning("model detector unavailable (%s)", exc)
             model_error = str(exc)
     else:
         model_error = fallback_reason
+    if not bool(config.get("motion_enabled", True)):
+        # Motion off (v1.12.58): no fallback detector. What runs
+        # instead is an honest "unavailable" — the model error (if
+        # any) is the reason, and the Worker's gate on this mode
+        # publishes nothing rather than a fake absence. The class
+        # names are still read from the label map when one is
+        # readable, so the panel and the tracked classes stay the
+        # owner's real ones.
+        names: tuple[str, ...] = ()
+        _labelmap_path = (config.get("labelmap_path") or "").strip()
+        if not _labelmap_path and model_path:
+            _cand = os.path.join(
+                os.path.dirname(model_path), "bearded_dragon.txt")
+            if os.path.isfile(_cand):
+                _labelmap_path = _cand
+        if _labelmap_path:
+            try:
+                names, _lm_version = load_labelmap_versioned(
+                    _labelmap_path)
+            except Exception:
+                names = ()
+        reason = model_error or (
+            "no AI model is configured"
+            if not model_path else "the AI model could not be loaded")
+        unavailable = UnavailableDetector(class_names=names)
+        unavailable.model_error = f"{reason} — motion is off"
+        unavailable.provenance = model_provenance(
+            unavailable, config, model_error=unavailable.model_error)
+        log.warning("detector unavailable (%s)", unavailable.model_error)
+        return unavailable, "unavailable"
     motion = MotionDetector(
         threshold=int(config.get("motion_threshold", 25)),
         min_blob_area=int(config.get("min_blob_area", 120)),
@@ -879,4 +944,7 @@ def make_detector(config: dict):
     motion.model_error = model_error
     motion.provenance = model_provenance(
         motion, config, model_error=model_error)
+    if model_path:
+        log.warning(
+            "model unavailable — using motion fallback (%s)", model_error)
     return motion, mode

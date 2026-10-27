@@ -89,6 +89,12 @@ DEFAULTS = {
     "analysis_width": 192,
     "motion_threshold": 25,
     "min_blob_area": 120,
+    # Motion fallback switch (v1.12.58): ON (default) keeps the
+    # motion backup detector for when the AI model can't load;
+    # OFF removes the fallback — a model that can't load is an
+    # honest "unavailable" instead. It never gates the AI's
+    # own picture checks.
+    "motion_enabled": True,
     "confidence_threshold": 0.45,
     "basking_zone": [0.55, 0.05, 0.95, 0.45],
     "hide_zone": [0.02, 0.55, 0.30, 0.95],
@@ -555,6 +561,7 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigError(
             "frozen_frame_seconds must be between 0 and 86400 seconds")
 
+    cfg["motion_enabled"] = bool(cfg.get("motion_enabled", True))
     cfg["activity_enabled"] = bool(cfg["activity_enabled"])
     cfg["panel_enabled"] = bool(cfg["panel_enabled"])
     # live_stream_url (v1.11.0, RTSP-only; v1.12.0: RTSP

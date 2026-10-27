@@ -343,9 +343,9 @@ class TestSourceModeConfig(unittest.TestCase):
     def test_source_mode_in_defaults_and_options(self):
         self.assertIn("source_mode", DEFAULTS)
         self.assertIn("source_mode", OPTION_KINDS)
-        self.assertEqual(len(OPTION_KINDS), 56)
+        self.assertEqual(len(OPTION_KINDS), 57)
         fields = settings_fields()
-        self.assertEqual(len(fields), 56)
+        self.assertEqual(len(fields), 57)
         by_key = {f["key"]: f for f in fields}
         self.assertEqual(by_key["source_mode"]["kind"], "source_mode")
         self.assertEqual(by_key["source_mode"]["choices"],
@@ -805,9 +805,9 @@ class TestPackaging1120(unittest.TestCase):
         with open(os.path.join(addon, "config.yaml"),
                   encoding="utf-8") as fh:
             cfg = yaml.safe_load(fh)
-        self.assertEqual(str(cfg["version"]), "1.12.57")
+        self.assertEqual(str(cfg["version"]), "1.12.58")
         self.assertEqual(set(cfg["options"]), set(cfg["schema"]))
-        self.assertEqual(len(cfg["options"]), 56)
+        self.assertEqual(len(cfg["options"]), 57)
         self.assertIn("source_mode", cfg["options"])
         self.assertEqual(cfg["options"]["source_mode"], "direct_rtsp")
         self.assertIn("direct_rtsp", str(cfg["schema"]["source_mode"]))

@@ -876,6 +876,7 @@ class Worker:
             "mqtt_connected": None,
             "storage_free_mb": free_mb,
             "storage_path": "/share",
+            "motion_enabled": bool(self.config.get("motion_enabled", True)),
             "activity_enabled": bool(self.config.get("activity_enabled")),
             "activity_db_ok": self.tracker is not None,
             # Inference source (v1.12.0): what diagnostics
@@ -1357,6 +1358,47 @@ class Worker:
                     stale=True,
                     failures_today=self._failures_today,
                     camera_error=self._last_camera_error,
+                    candidate=None,
+                    detections=[],
+                    source_history=list(self._source_history),
+                    inference_reused=self._inference_reused,
+                    inference_runs=self._inference_runs,
+                    **self._panel_state())
+            return summary
+
+        # Detector unavailable (v1.12.58): motion is off and the
+        # AI model is not running, so this cycle cannot detect
+        # anything. Like a camera failure, that is NOT an absent
+        # animal: publish nothing, the tracker counts the time as
+        # unknown, and the panel shows the unavailable mode with
+        # no detections. The camera itself is fine — it fetched
+        # the frame this gate sits behind.
+        if getattr(self.detector, "mode", "") == "unavailable":
+            summary["detector_ok"] = False
+            now_dt = datetime.now().astimezone()
+            # Presence is unknown (no detector at all), so audio
+            # concludes nothing — same as the camera-down path.
+            self._handle_audio(now_dt, None)
+            heartbeat_due = (
+                time.monotonic() - self._last_publish_at) >= self.heartbeat
+            if self.tracker is not None:
+                # The tracker counts detector-down time as
+                # unknown; it never opens or closes a session
+                # because of it.
+                for cls in self.classes:
+                    if cls == "bearded_dragon":
+                        self.pet_tracker.update(now_dt, [])
+                    events = self.tracker.observe(
+                        now_dt, cls, None, camera_ok=False)
+                    self._handle_activity_events(events)
+                self._publish_activity(heartbeat_due)
+                self.export_activity()
+            self._publish_diagnostics(heartbeat_due)
+            if self.panel is not None:
+                self.panel.update(
+                    camera_ok=True,
+                    failures_today=self._failures_today,
+                    camera_error=None,
                     candidate=None,
                     detections=[],
                     source_history=list(self._source_history),
@@ -1995,7 +2037,8 @@ class Worker:
         Learn cycle, and never changes the model.
 
         Reasons are only the ones this method can actually
-        tell: model_not_loaded (detector is motion-only, so
+        tell: model_not_loaded (detector is motion-only, or
+        unavailable with motion off, so
         it cannot identify the pet at all \u2014 no scan is run),
         no_fresh_frame (camera fetch failed / frozen feed),
         below_threshold (the model ran; best dragon score
@@ -2008,14 +2051,19 @@ class Worker:
         reported as the reason.
         """
         if getattr(self.detector, "mode", "") != "model":
+            if getattr(self.detector, "mode", "") == "unavailable":
+                _why = ("the AI model is not loaded and motion "
+                        "is off, so detection is unavailable")
+            else:
+                _why = ("the AI model is not loaded (detection "
+                        "is in motion-only mode, which cannot "
+                        "identify "
+                        + pet_display_name(self.config) + ")")
             result = {"ok": False, "found": False,
                       "reason": "model_not_loaded",
                       "message": "Did not find " + pet_display_name(self.config)
-                                 + " \u2014 the AI model "
-                                 "is not loaded (detection is in "
-                                 "motion-only mode, which cannot "
-                                 "identify " + pet_display_name(self.config)
-                                 + "). Nothing was registered.",
+                                 + " \u2014 " + _why
+                                 + ". Nothing was registered.",
                       "box": None, "confidence": None,
                       "frame_at": None, "present": False}
             log.info("check-now: %s", result["message"])

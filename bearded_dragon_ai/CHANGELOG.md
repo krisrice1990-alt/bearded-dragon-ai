@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.58 — Motion on/off switch in Settings
+
+Settings gains a Motion group with a "Motion detection" switch (new option motion_enabled, on by default, so existing installs behave exactly as before). The switch controls only the backup detector that runs when the AI model can't load; the AI's own picture checks are never affected by it, and the hint under the switch says exactly that. With the switch off, a model that can't load no longer falls back to motion: detection shows as unavailable ("AI unavailable — motion is off"), nothing is published rather than a fake absence, and activity time counts as unknown. Panel status, check-now, diagnostics and the full report name the new state instead of calling it motion-only. The activity tracker's active/rest split is unchanged — it is measured from the AI's detection boxes, not from pixel motion, so the switch does not touch it.
+
 ## 1.12.57 — Live detection box names your pet on the live view
 
 The detection box drawn over the Live tab's camera picture (and the Teach live card) now labels the animal with the name from the pet_name setting when one is set, together with the detection's real confidence percentage; the dashed "maybe" box carries the same name, and a blank pet_name keeps the class label. The label flips inside the box when the box sits near the top of the frame, so the name is never clipped by the picture's edge. Through a brief live-stream stall, a stream picture that stays on screen keeps its box and its "from the check" caption instead of dropping them.

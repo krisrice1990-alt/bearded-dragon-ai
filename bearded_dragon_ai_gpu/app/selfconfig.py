@@ -94,6 +94,7 @@ OPTION_KINDS = {
     "camera_entity": "str",
     "scan_interval": "int",
     "analysis_width": "int",
+    "motion_enabled": "bool",
     "motion_threshold": "int",
     "min_blob_area": "int",
     "confidence_threshold": "float",

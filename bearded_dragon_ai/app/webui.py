@@ -2498,6 +2498,7 @@ async function logFeeding(){
 const SETTINGS_GROUPS = [
   {title: "Your pet", keys: ["pet_name"]},
   {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold"]},
+  {title: "Motion", keys: ["motion_enabled"]},
   {title: "AI model", keys: ["model_version"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
@@ -2514,11 +2515,19 @@ function fieldHtmlFor(f, st){
     // of the rule: only a host whose container can see a GPU
     // may turn this on.
     const displayLabel = k === "use_vaapi"
-      ? "Use VA-API hardware decode" : label(k);
+      ? "Use VA-API hardware decode"
+      : k === "motion_enabled" ? "Motion detection" : label(k);
     return '<div class="field check"><input type="checkbox" id="f_' + k +
       '" name="' + k + '"' + (v ? " checked" : "") + '><label for="f_' + k +
       '">' + esc(displayLabel) + '</label></div>' +
-      (k === "audio_enabled"
+      (k === "motion_enabled"
+        ? '<div class="hint">The backup detector that runs when ' +
+          'the AI model can\'t load \u2014 it reports movement ' +
+          'only, never the animal itself. This switch never ' +
+          'affects the AI\'s own picture checks. Off: if the ' +
+          'model can\'t load, detection shows as unavailable ' +
+          'instead of falling back to motion.</div>'
+        : k === "audio_enabled"
         ? '<div class="hint">Listen to the camera\'s microphone ' +
           'for handling noises. Off by default — no audio is ' +
           'recorded or stored. In HTTP-JPEG mode the AI hears a separate audio-only RTSP listener while video stays on HTTP-JPEG.</div>'
@@ -2605,13 +2614,23 @@ function fieldHtmlFor(f, st){
 // lines. It renders inside the teach spot's own mini-form and
 // posts as model_path through the same POST /settings — no new
 // endpoint, no new write path.
+// AI state in plain words (v1.12.58): three honest states \u2014
+// the model is running, motion is the detector, or (motion
+// switched off and no model running) detection is unavailable.
+// No surface may call the third state "motion only".
+function aiStateText(ai){
+  if (ai && ai.ai_on) return "ON — model";
+  if (ai && ai.mode === "unavailable")
+    return "OFF — AI unavailable — motion is off";
+  return "OFF — motion only";
+}
 function modelChooserHtml(s, st, byKey){
   const ai = s.ai_status || {};
   const files = Array.isArray(s.model_files) ? s.model_files : [];
   const current = st["model_path"] || "";
   const statusLines =
     '<div class="hint">AI detection: ' +
-    (ai.ai_on ? "ON — model" : "OFF — motion only") + '</div>' +
+    aiStateText(ai) + '</div>' +
     '<div class="hint">Looking for: ' +
     (ai.classes && ai.classes.length
       ? esc(ai.classes.join(", ")) : "class names unavailable") +
@@ -2631,7 +2650,9 @@ function modelChooserHtml(s, st, byKey){
       statusLines;
   }
   const opts = ['<option value=""' + (current ? "" : " selected") +
-    '>None — motion only</option>'];
+    '>' + (ai.mode === "unavailable"
+      ? "None — no model (motion is off)"
+      : "None — motion only") + '</option>'];
   let matched = false;
   for (const mf of files){
     const sel = mf.path === current;
@@ -3064,9 +3085,12 @@ function renderTeach(s){
     $("teach").innerHTML =
       '<div class="field"><label>What to look for</label><div>' +
       (current ? esc(String(current).split("/").pop())
-               : "None — motion only") + '</div></div>' +
+               : ai.mode === "unavailable"
+                 ? "None — no model (motion is off)"
+                 : "None — motion only")
+      + '</div></div>' +
       '<div class="hint">AI detection: ' +
-      (ai.ai_on ? "ON — model" : "OFF — motion only") + '</div>' +
+      aiStateText(ai) + '</div>' +
       '<div class="hint">Looking for: ' +
       (ai.classes && ai.classes.length
         ? esc(ai.classes.join(", ")) : "class names unavailable") +
@@ -3522,7 +3546,11 @@ function renderAsk(s){
     key = "off";
     html = '<div class="asktitle">Is this __PET_NAME__?</div>' +
       '<div class="sub">The ask spot needs AI detection on. Right ' +
-      'now the AI is off (motion only), so it never gets unsure ' +
+      (ai.mode === "unavailable"
+        ? 'now the AI is unavailable — motion is off — so it ' +
+          'never gets unsure '
+        : 'now the AI is off (motion only), so it never gets ' +
+          'unsure ') +
       'about a picture. Pick a model above and, once the AI is ' +
       'running, the pictures it is not sure about will show up ' +
       'here.</div>' +
@@ -3669,6 +3697,9 @@ function renderTeachList(s){
             ? "the AI was " + Math.round(f.confidence * 100) +
               "% sure — not sure enough"
             : "no score recorded")
+        : ai.mode === "unavailable"
+        ? "set aside earlier, while motion was on — the AI " +
+          "isn't on now (motion is off)"
         : "from motion — Movement set this one aside — " +
           "the AI isn't on yet";
       const focused = focusedAsk &&
@@ -3782,7 +3813,11 @@ function renderLearning(s){
         + '.</div>'
       : '<div class="sub">Not seeing __PET_NAME__ right now.</div>';
   } else {
-    html += '<div>AI detection is <b>off</b> — motion only, no model. '
+    html += ai.mode === "unavailable"
+      ? '<div>AI detection is <b>unavailable</b> — no model is '
+        + 'running and motion is off. Nothing here is the AI '
+        + 'recognising __PET_NAME__.</div>'
+      : '<div>AI detection is <b>off</b> — motion only, no model. '
       + 'Nothing here is the AI recognising __PET_NAME__.</div>';
   }
   html += '<div class="sub">Lessons given: ' + (s.lessons_total || 0)
@@ -8799,7 +8834,9 @@ class PanelState:
                    else "unknown (no update check result)")
         model_path = str(self._settings.get("model_path") or "").strip()
         model_name = (os.path.basename(model_path) if model_path
-                      else "none (motion only)")
+                      else "none (motion only)"
+                      if self.mode != "unavailable"
+                      else "none (AI unavailable — motion is off)")
         if stale:
             diag_line = ("Diagnostics: stale — last run at "
                          + (diag_at or "never")
@@ -9289,6 +9326,8 @@ class PanelState:
         base["ai_status"] = {
             "mode": self.mode,
             "ai_on": self.mode == "model",
+            "motion_enabled": bool(
+                self._settings.get("motion_enabled", True)),
             "model_path": _model_path,
             "classes": _model_class_names(_model_path, _labelmap_path),
             # Model provenance (v1.12.0): the real inference
@@ -9713,6 +9752,8 @@ class PanelState:
         ai = st.get("ai_status") or {}
         line("Mode: " + str(st.get("mode") or "unknown")
              + (" (AI model on)" if ai.get("ai_on")
+                else " (AI unavailable — motion is off)"
+                if ai.get("mode") == "unavailable"
                 else " (motion only)"))
         model_path = str(ai.get("model_path") or "").strip()
         if model_path:
@@ -9732,7 +9773,10 @@ class PanelState:
                      + ("yes" if digest == _pin
                         else "no — a different model is configured"))
         else:
-            line("Model file: none configured (motion only)")
+            line("Model file: none configured ("
+                 + ("AI unavailable — motion is off"
+                    if ai.get("mode") == "unavailable"
+                    else "motion only") + ")")
             line("Pinned model SHA-256: " + EXPECTED_SHA256)
         classes = ai.get("classes")
         line("Classes: " + (", ".join(classes) if classes
@@ -10141,6 +10185,8 @@ class PanelState:
         ai = st.get("ai_status") or {}
         line("Mode: " + str(st.get("mode") or "unknown")
              + (" (AI model on)" if ai.get("ai_on")
+                else " (AI unavailable — motion is off)"
+                if ai.get("mode") == "unavailable"
                 else " (motion only)"))
         model_path = str(ai.get("model_path") or "").strip()
         if model_path:
@@ -10160,10 +10206,19 @@ class PanelState:
                      + ("yes" if digest == _pin
                         else "no — a different model is configured"))
         else:
-            line("Model file: none configured (motion only)")
-            line("No AI model configured — detection is motion "
-                 "only, so nothing here is the AI recognising "
-                 + self.pet_display() + ".")
+            line("Model file: none configured ("
+                 + ("AI unavailable — motion is off"
+                    if ai.get("mode") == "unavailable"
+                    else "motion only") + ")")
+            if ai.get("mode") == "unavailable":
+                line("No AI model configured and motion is off "
+                     "— detection is unavailable, so nothing "
+                     "here is the AI recognising "
+                     + self.pet_display() + ".")
+            else:
+                line("No AI model configured — detection is "
+                     "motion only, so nothing here is the AI "
+                     "recognising " + self.pet_display() + ".")
         classes = ai.get("classes")
         line("Classes: " + (", ".join(classes) if classes
                              else "unavailable (labelmap cannot be read)"))
