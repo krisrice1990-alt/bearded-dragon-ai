@@ -40,17 +40,7 @@ class LabelsTest {
         assertFalse(Labels.isValidBehaviourTag("sleeping"))
     }
 
-    @Test fun exportFilterDropsUnverifiedAndUncertain() {
-        val base = Example(id = "1", capturedAt = "2026-10-24T17:00:00Z",
-            confirmedLabel = Labels.BEARDED_DRAGON, verification = Labels.CONFIRMED)
-        val records = listOf(
-            base,
-            base.copy(id = "2", verification = Labels.UNCONFIRMED),
-            base.copy(id = "3", verification = Labels.CORRECTED, behaviourTag = "uncertain"),
-            base.copy(id = "4", verification = Labels.CORRECTED, behaviourTag = "basking")
-        )
-        val kept = Exporter.exportable(records, includeUnverified = false).map { it.id }
-        assertEquals(listOf("1", "4"), kept)
-        assertEquals(4, Exporter.exportable(records, includeUnverified = true).size)
-    }
+    // v2: the Exporter is deleted with the export feature, so its filter
+    // test went with it. The send queue's verified-only gate is pinned
+    // by QueueLogicTest.sendableNeedsConfirmedBox instead.
 }
