@@ -91,6 +91,11 @@ class FakeKaggle:
             _write_tree(_arg(cmd, "-p"), self.existing_tree)
             return FakeProc(0, "downloaded")
         if cmd[1:3] == ["datasets", "status"]:
+            if not self.existing_tree:
+                # The real CLI fails status for a dataset that
+                # does not exist (404) — the download-failure
+                # probe in ensure_dataset_ready relies on it.
+                return FakeProc(1, "", "404 Not Found")
             return FakeProc(0, json.dumps(
                 {"status": "ready", "current_version_number": self.version}))
         if cmd[1:3] == ["datasets", "version"]:

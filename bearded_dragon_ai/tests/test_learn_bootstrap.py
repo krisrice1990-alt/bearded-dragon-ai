@@ -183,6 +183,11 @@ class BootstrapFakeKaggle:
             self.version += 1
             return FakeProc(0, "version created")
         if cmd[1:3] == ["datasets", "status"]:
+            if self.spec is None:
+                # The real CLI fails status for a dataset that
+                # does not exist (404) — the download-failure
+                # probe in ensure_dataset_ready relies on it.
+                return FakeProc(1, "", "404 Not Found")
             return FakeProc(0, json.dumps(
                 {"status": "ready",
                  "current_version_number": self.version}))

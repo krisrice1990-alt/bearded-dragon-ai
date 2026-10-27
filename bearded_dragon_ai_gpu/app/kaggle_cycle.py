@@ -631,6 +631,7 @@ def run_train_cycle(config: dict, feedback_root: str, state_path: str,
     state["cycle_running"] = True
     state["status"] = "training"
     learn.save_state(state_path, state)
+    merge_report = None
     try:
         # Package: use the panel-prepared package when it is
         # fresh (re-merging it would find zero new lessons —
@@ -649,6 +650,7 @@ def run_train_cycle(config: dict, feedback_root: str, state_path: str,
             report = learn.merge_lessons(feedback_root, package_dir,
                                          watermark_path=os.path.join(
                                              base, "watermark.json"))
+            merge_report = report
             lesson_count = len(report["merged"])
         if lesson_count == 0:
             raise CycleError("no new lessons to train on")
@@ -730,8 +732,39 @@ def run_train_cycle(config: dict, feedback_root: str, state_path: str,
         return {"ok": True, "status": "awaiting_approval", "gate": gate}
     except CycleError as exc:
         state["cycle_running"] = False
-        state["status"] = "failed"
         state["last_error"] = str(exc)
+        # Aftermath for dataset-step failures: the package was
+        # merged and the watermark advanced BEFORE the dataset
+        # step ran, so leaving the state "failed" with the
+        # package unrecorded wedges those lessons — Prepare
+        # will not keep a package whose status is not
+        # "prepared" (it tells the user to teach first), and a
+        # bare Start re-merges, finds zero new lessons, and
+        # fails again. When the failure happened at the dataset
+        # step and the staged package is still on disk, hand
+        # the package back as "prepared" so the SAME lessons
+        # can be retried with Start once the cause (sign-in,
+        # connection) is fixed. The run itself still reports
+        # failed, and later-step failures (kernel, gate) keep
+        # the plain "failed" state they have always had.
+        if ((state.get("cycle") or {}).get("step") == "dataset"
+                and lesson_count > 0
+                and os.path.isfile(
+                    os.path.join(package_dir, "data.yaml"))):
+            state["status"] = "prepared"
+            if not isinstance(state.get("package"), dict):
+                state["package"] = {
+                    "merged": lesson_count,
+                    "skipped": len(merge_report["skipped"])
+                    if merge_report else 0,
+                    "rebox_queue": len(merge_report["rebox_queue"])
+                    if merge_report else 0,
+                    "days": merge_report["days"]
+                    if merge_report else [day],
+                    "out_dir": package_dir,
+                }
+        else:
+            state["status"] = "failed"
         learn.save_state(state_path, state)
         return {"ok": False, "status": "failed", "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 - cycle must never wedge

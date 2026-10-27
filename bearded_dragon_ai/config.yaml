@@ -9,7 +9,7 @@ description: >-
   Learn feature (off by default) sends your answered lesson photos to
   Kaggle for training only when you enable it, and models are
   downloaded from GitHub releases. No subscriptions.
-version: "1.12.67"
+version: "1.12.68"
 slug: bearded_dragon_ai
 init: false
 arch:

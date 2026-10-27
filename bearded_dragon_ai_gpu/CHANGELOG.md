@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.68 — Kaggle upload fix (GPU variant, version unchanged)
+
+This variant received the parts of the main variant's 1.12.68 Kaggle fixes that exist in its code (the dataset-step failure now hands the packaged lessons back as "prepared" so a retry uses the same lessons instead of stranding them; this variant has no sign-in dataset bootstrap, so the create/upload and exists-but-not-downloaded fixes are main-variant only), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.67 — Teach-to-phone (GPU variant, version unchanged)
 
 The main variant's 1.12.67 (Teach questions answered from the Dragon Learner phone app, with the pictures sealed under the pairing token) does not apply to this variant — it has no phone connection — so this variant is unchanged and its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
