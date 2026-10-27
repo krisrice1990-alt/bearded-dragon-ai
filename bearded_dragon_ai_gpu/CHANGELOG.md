@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.63 — Detection label clipping and arrow wording (GPU variant, version unchanged)
+
+This variant received the same two panel fixes as the main variant's 1.12.63 (the detection box's label now shifts left to stay fully inside the picture when the animal is near the right-hand edge, instead of being clipped; and two pointer lines that showed the raw characters "\u2192" now show a real arrow), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.62 — Audio silent-track hunt and diagnostics wording (GPU variant, version unchanged)
 
 This variant received the same audio fixes as the main variant's 1.12.62 (the audio-only RTSP listener no longer decodes only the stream's first audio track forever: a track that produces nothing but near-silence for a full minute is abandoned for the next track, up to track 4, then it settles back on the first; and the diagnostics audio check no longer says "no audio has arrived yet" for states where a track is arriving but silent, or where a no-track error was recorded), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.

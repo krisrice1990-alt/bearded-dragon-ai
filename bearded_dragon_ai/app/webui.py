@@ -1090,7 +1090,7 @@ _PAGE_HTML = r"""
   <h2>Behaviour history</h2>
   <div class="panelbox">
     <p class="sub" id="activity-status-text">Activity tracking is off.</p>
-    <p class="sub">AI switches, including activity tracking, are now in Settings \u2192 AI toggles.</p>
+    <p class="sub">AI switches, including activity tracking, are now in Settings → AI toggles.</p>
     <div id="behaviour"><span class="sub">…</span></div>
   </div>
 
@@ -1165,7 +1165,7 @@ _PAGE_HTML = r"""
         <button type="button" id="learn-logout" class="savebtn outline">Log out (wipes key)</button>
       </div>
     </form>
-    <p class="sub">The Learning switch is now in Settings \u2192 AI toggles. Signing in, retrain buttons, and the Learn report stay here.</p>
+    <p class="sub">The Learning switch is now in Settings → AI toggles. Signing in, retrain buttons, and the Learn report stay here.</p>
     <p class="sub">Test login checks the username and key you typed — it trains nothing and uploads nothing, and it saves nothing. Sign in saves them, then the app restarts to apply it, like a Settings save.</p>
     <div class="reportrow">
       <button type="button" id="learn-prepare" class="savebtn">Prepare package</button>
@@ -1981,6 +1981,25 @@ function paintDetections(overlay, caption, s, stream){
     if (b[1] < 0.07) chip.style.top = "4px";
     box.appendChild(chip);
     overlay.appendChild(box);
+    // Horizontal clamp (v1.12.63): the chip is sized by
+    // its text and anchored to the box's left edge, so a
+    // box near the frame's right edge pushes the chip
+    // past that edge, where the picture's overflow clips
+    // the name away (the v1.12.61 checklist's open item;
+    // the flip above only handled the top edge). Shift
+    // the chip left just enough to end inside the frame
+    // — never past the frame's left edge — and leave the
+    // CSS default alone when the chip already fits.
+    const frameW = overlay.clientWidth;
+    if (frameW > 0 && chip.offsetWidth > 0){
+      const over = box.offsetLeft + chip.offsetLeft +
+        chip.offsetWidth - frameW;
+      if (over > 0){
+        let nl = chip.offsetLeft - over;
+        if (box.offsetLeft + nl < 0) nl = -box.offsetLeft;
+        chip.style.left = nl + "px";
+      }
+    }
   }
   if (stream && drawn.length && caption){
     const at = s.detection_frame_at || s.frame_at;
