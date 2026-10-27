@@ -414,5 +414,71 @@ class TestLearnToggle(LearnPanelCase):
 
 
 
+class TestLearnAutoPromote(LearnPanelCase):
+    """v1.12.53 Auto-promote ON/OFF toggle (Settings AI toggles
+    card). Same pattern as the Learning switch: sign-in-gated,
+    own Supervisor options key, own endpoint, no name
+    attribute, deferred restart. Turning it on starts no
+    training and installs nothing by itself."""
+
+    def test_page_contains_auto_promote_toggle(self):
+        code, body = self.fetch("/")
+        text = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        # Settings AI toggles card (JS-built), not static HTML.
+        html, js = text.split("<script>", 1)
+        self.assertNotIn('id="learn-auto-promote-toggle"', html)
+        self.assertIn('id="learn-auto-promote-toggle"', js)
+        self.assertIn("Auto-promote on", js)
+
+    def test_auto_promote_on_without_signin_refuses(self):
+        code, body = self.post_learn(
+            "/api/learn/auto-promote", {"learn_auto_promote": "true"})
+        self.assertEqual(code, 400)
+        self.assertIn("Sign in to Kaggle first", body.decode("utf-8"))
+        self.assertFalse(any(p.endswith("/options")
+                             for _m, p, _pl in self.calls))
+
+    def test_auto_promote_on_then_off_persists_and_updates_status(self):
+        code, body = self.post_learn("/api/learn/signin",
+            {"learn_kaggle_username": USER, "learn_kaggle_api_key": KEY})
+        self.assertEqual(code, 200, body)
+        code, body = self.post_learn(
+            "/api/learn/auto-promote", {"learn_auto_promote": "true"})
+        self.assertEqual(code, 200, body)
+        self.assertIn("Auto-promote turned on", body.decode("utf-8"))
+        self.assertNotIn(KEY, body.decode("utf-8"))
+        options_calls = [pl for _m, p, pl in self.calls
+                         if p.endswith("/options")]
+        self.assertTrue(options_calls[-1]["options"]["learn_auto_promote"])
+        self.assertTrue(self.state._settings["learn_auto_promote"])
+        code, body = self.fetch("/api/learn/status")
+        payload = json.loads(body)
+        self.assertTrue(payload["auto_promote"])
+        self.assertNotIn(KEY, body.decode("utf-8"))
+        code, body = self.post_learn(
+            "/api/learn/auto-promote", {"learn_auto_promote": "false"})
+        self.assertEqual(code, 200, body)
+        self.assertIn("Auto-promote turned off", body.decode("utf-8"))
+        options_calls = [pl for _m, p, pl in self.calls
+                         if p.endswith("/options")]
+        self.assertFalse(options_calls[-1]["options"]["learn_auto_promote"])
+        code, body = self.fetch("/api/learn/status")
+        payload = json.loads(body)
+        self.assertFalse(payload["auto_promote"])
+
+    def test_auto_promote_invalid_value_refuses(self):
+        code, _body = self.post_learn(
+            "/api/learn/auto-promote", {"learn_auto_promote": "maybe"})
+        self.assertEqual(code, 400)
+
+    def test_auto_promote_requires_form_token(self):
+        data = urllib.parse.urlencode(
+            {"learn_auto_promote": "true", "token": "wrong-token"}).encode("utf-8")
+        code, _body = self.fetch("/api/learn/auto-promote",
+                                 method="POST", data=data)
+        self.assertIn(code, (400, 403))
+
+
 if __name__ == "__main__":
     unittest.main()

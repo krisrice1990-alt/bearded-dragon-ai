@@ -83,7 +83,7 @@ import sys
 import threading
 import time
 import traceback
-from datetime import datetime
+from datetime import date, datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -1874,13 +1874,16 @@ class Worker:
         except Exception:
             log.exception("learn trigger check failed")
 
-    def start_learn_cycle(self) -> tuple[bool, str]:
+    def start_learn_cycle(self, nightly: bool = False) -> tuple[bool, str]:
         """Start a retrain cycle in a background thread (the
         panel only triggers it — the panel never holds the
         real Kaggle key, so it cannot run the cycle itself).
         Detection keeps running; the cycle's own thread does
         the Kaggle work and records its result in learn state.
-        A cycle already running refuses a second start."""
+        A cycle already running refuses a second start.
+        ``nightly`` marks a cycle the nightly runner started:
+        its completion writes the dated morning record. A
+        manually started cycle never writes that record."""
         state = learn.load_state(learn.DEFAULT_STATE_PATH)
         if state.get("cycle_running"):
             return False, "A retrain cycle is already running."
@@ -1892,19 +1895,40 @@ class Worker:
                            "the Learn section first.")
         import threading
         thread = threading.Thread(target=self._run_learn_cycle,
+                                  kwargs={"nightly": nightly},
                                   daemon=True)
         thread.start()
+        if bool(self.config.get("learn_auto_promote")):
+            return True, ("Retrain cycle started — it trains on "
+                          "Kaggle's GPU. A model that cleanly passes "
+                          "the gate installs itself (Auto-promote is "
+                          "on); one that fails or needs review stays "
+                          "uninstalled for the morning. Detection "
+                          "keeps running meanwhile.")
         return True, ("Retrain cycle started — it trains on "
                       "Kaggle's GPU and asks for your approval "
                       "before installing anything. Detection "
                       "keeps running meanwhile.")
 
-    def _run_learn_cycle(self) -> None:
+    def _run_learn_cycle(self, nightly: bool = False) -> None:
         # v1.12.25 diagnosability: the cycle result used to be
         # discarded, so a normal failure was silent in the log
         # and only visible (generically) in the panel. Log the
         # terminal result — it carries no key, only status and
         # the safe CycleError reason.
+        #
+        # v1.12.53 auto-promote + morning record: when a cycle
+        # ends awaiting approval with a clean PASS gate and
+        # Auto-promote is on, the candidate installs itself
+        # through the panel's existing approve path (same
+        # checks, new versioned file, old model kept, deferred
+        # restart to apply). FAIL or NEEDS_HUMAN_REVIEW never
+        # installs — the running model stays. A nightly cycle
+        # also writes its dated morning record here, whatever
+        # the outcome; a manual cycle never writes that record
+        # (but still auto-promotes when the switch is on).
+        # Any failure in this hook is logged and never breaks
+        # detection — the cycle already recorded its own result.
         try:
             result = kaggle_cycle.run_train_cycle(
                 self.config,
@@ -1916,6 +1940,194 @@ class Worker:
                      result.get("reason"))
         except Exception:
             log.exception("learn cycle failed")
+            if nightly:
+                self._record_nightly_failure("cycle failed unexpectedly")
+            return
+        if nightly:
+            self._finish_nightly_cycle(result)
+        elif bool(self.config.get("learn_auto_promote")):
+            self._maybe_auto_promote(result)
+
+    def _maybe_auto_promote(self, result: dict) -> tuple[bool, str]:
+        """Install a clean-PASS candidate when Auto-promote is
+        on, through the panel's existing approve path. Returns
+        (ok, message). FAIL / NEEDS_HUMAN_REVIEW / a missing
+        panel / a missing candidate never installs — the
+        running model stays and the message says why. Raises
+        nothing: every failure is a returned message."""
+        try:
+            gate = (result.get("gate") or {}) if isinstance(result, dict) else {}
+            if not isinstance(result, dict) or result.get("status") != "awaiting_approval":
+                return False, "no candidate awaiting approval"
+            if gate.get("outcome") != "PASS":
+                return False, ("gate did not cleanly pass "
+                               f"({gate.get('outcome') or 'unknown'}) "
+                               "— nothing installed")
+            if not bool(self.config.get("learn_auto_promote")):
+                return False, "Auto-promote is off — nothing installed"
+            panel = getattr(self, "panel", None)
+            if panel is None or not hasattr(panel, "learn_approve"):
+                return False, ("panel unavailable — Auto-promote "
+                               "needs the panel; candidate left "
+                               "awaiting approval")
+            return panel.learn_approve()
+        except Exception as exc:  # noqa: BLE001 - never break detection
+            log.exception("auto-promote failed")
+            return False, f"auto-promote failed: {exc}"
+
+    def _finish_nightly_cycle(self, result: dict) -> None:
+        """Write the dated morning record for a nightly cycle
+        that just finished, and clear the pending flag. The
+        record is written even when auto-promote refuses or
+        fails — the morning shows what happened, not a
+        silence. Raises nothing."""
+        try:
+            state = learn.load_state(learn.DEFAULT_STATE_PATH)
+            day = str(state.get("last_nightly_date")
+                      or date.today().isoformat())
+            gate = (result.get("gate") or {}) if isinstance(result, dict) else {}
+            outcome = gate.get("outcome") if isinstance(gate, dict) else None
+            status = result.get("status") if isinstance(result, dict) else None
+            if status == "awaiting_approval" and outcome == "PASS":
+                if not bool(self.config.get("learn_auto_promote")):
+                    # The owner flipped Auto-promote off mid-cycle:
+                    # nothing failed, the candidate simply waits
+                    # for manual approval like before.
+                    state = learn.record_nightly(
+                        state, "held",
+                        "Auto-promote is off — candidate awaits approval",
+                        day)
+                else:
+                    ok, message = self._maybe_auto_promote(result)
+                    if ok:
+                        state = learn.load_state(learn.DEFAULT_STATE_PATH)
+                        promoted = (state.get("promoted_model") or {})
+                        version = str(promoted.get("model_version") or "")
+                        detail = version or "new model"
+                        state = learn.record_nightly(
+                            state, "installed", detail, day)
+                    else:
+                        state = learn.record_nightly(
+                            state, "failed", message, day)
+            elif status == "awaiting_approval":
+                # NEEDS_HUMAN_REVIEW (or an unknown outcome):
+                # held for the owner, candidate stays put.
+                reasons = "; ".join(
+                    str(r) for r in (gate.get("reasons") or []))
+                detail = reasons or "needs a human review"
+                state = learn.record_nightly(state, "held", detail, day)
+            elif isinstance(gate, dict) and outcome == "REFUSE":
+                reasons = "; ".join(
+                    str(r) for r in (gate.get("reasons") or []))
+                state = learn.record_nightly(
+                    state, "refused",
+                    reasons or "gate refused", day)
+            else:
+                reason = (result.get("reason") if isinstance(result, dict)
+                          else None) or str(
+                              state.get("last_error") or "unknown reason")
+                state = learn.record_nightly(state, "failed", reason, day)
+            learn.save_state(learn.DEFAULT_STATE_PATH, state)
+            log.info("learn nightly record: %s", state["nightly"]["text"])
+        except Exception:
+            log.exception("learn nightly record failed")
+        finally:
+            # The night is over whatever happened above: never
+            # leave a stale pending flag for a later restart to
+            # misread as an interrupted nightly cycle.
+            try:
+                state = learn.load_state(learn.DEFAULT_STATE_PATH)
+                if state.get("nightly_pending"):
+                    state["nightly_pending"] = False
+                    learn.save_state(learn.DEFAULT_STATE_PATH, state)
+            except Exception:
+                pass
+
+    def _record_nightly_failure(self, reason: str) -> None:
+        """Morning record for a nightly cycle that died outside
+        run_train_cycle itself (an unexpected exception in the
+        runner). Never raises."""
+        try:
+            state = learn.load_state(learn.DEFAULT_STATE_PATH)
+            day = str(state.get("last_nightly_date")
+                      or date.today().isoformat())
+            state = learn.record_nightly(state, "failed", reason, day)
+            learn.save_state(learn.DEFAULT_STATE_PATH, state)
+        except Exception:
+            log.exception("learn nightly failure record failed")
+        finally:
+            try:
+                state = learn.load_state(learn.DEFAULT_STATE_PATH)
+                if state.get("nightly_pending"):
+                    state["nightly_pending"] = False
+                    learn.save_state(learn.DEFAULT_STATE_PATH, state)
+            except Exception:
+                pass
+
+    def _learn_nightly_check(self, today: date | None = None) -> None:
+        """Nightly Learn runner (v1.12.53): at most one
+        attempt per calendar day, only when learning is on,
+        signed in, AND Auto-promote is on. A night with no
+        new lessons skips quietly (no GPU run) and records
+        "skipped" for the morning. A night whose trigger
+        fired starts one cycle through start_learn_cycle
+        (which itself refuses a second concurrent cycle).
+        Any failure here is logged and never breaks detection.
+        """
+        try:
+            today = today or date.today()
+            day = today.isoformat()
+            config = self.config
+            if not bool(config.get("learn_enabled")):
+                return
+            if not bool(config.get("learn_auto_promote")):
+                return
+            if not (str(config.get("learn_kaggle_username") or "").strip()
+                    and str(config.get("learn_kaggle_api_key") or "").strip()):
+                return
+            state = learn.load_state(learn.DEFAULT_STATE_PATH)
+            if state.get("last_nightly_date") == day:
+                return
+            if state.get("cycle_running"):
+                return
+            check = learn.daily_trigger_check(
+                config,
+                str(config.get(
+                    "feedback_root", "/share/animal_detector/feedback")),
+                learn.DEFAULT_STATE_PATH, today=today)
+            state = learn.load_state(learn.DEFAULT_STATE_PATH)
+            status = state.get("status")
+            # Start when the check fired just now, OR when the
+            # state already says triggered/prepared: the daily
+            # trigger check runs once per day and is usually
+            # consumed by _learn_trigger_check earlier in this
+            # same loop pass, so "already checked today" + a
+            # triggered/prepared status means it fired today.
+            fired = bool(check.get("checked") and check.get("fire"))
+            ready = status in ("triggered", "prepared")
+            if fired or ready:
+                state["last_nightly_date"] = day
+                state["nightly_pending"] = True
+                learn.save_state(learn.DEFAULT_STATE_PATH, state)
+                ok, message = self.start_learn_cycle(nightly=True)
+                if not ok:
+                    # Start refused after our checks (a race with
+                    # a manual start): the night was attempted,
+                    # but no cycle is outstanding — clear the
+                    # pending flag so a later restart does not
+                    # misread it as an interrupted nightly cycle.
+                    state = learn.load_state(learn.DEFAULT_STATE_PATH)
+                    state["nightly_pending"] = False
+                    learn.save_state(learn.DEFAULT_STATE_PATH, state)
+                    log.info("learn nightly start refused: %s", message)
+                return
+            state["last_nightly_date"] = day
+            state = learn.record_nightly(
+                state, "skipped",
+                "no new lessons reached the retrain threshold yet", day)
+            learn.save_state(learn.DEFAULT_STATE_PATH, state)
+        except Exception:
+            log.exception("learn nightly check failed")
 
     def check_now(self) -> dict:
         """One immediate scan on the current live frame.
@@ -2071,6 +2283,11 @@ class Worker:
             except Exception:  # keep the worker alive across surprises
                 log.exception("poll cycle failed")
             self._learn_trigger_check()
+            # Nightly Learn (v1.12.53): at most one attempt per
+            # day, only when learning + sign-in + Auto-promote
+            # are all on. Never breaks detection (the check
+            # itself catches everything and only logs).
+            self._learn_nightly_check()
             # CPU logger (v1.12.43): one cheap /proc read per
             # cycle; the logger itself throttles writes to
             # 60 s + spike crossings, so this never spams.

@@ -1,14 +1,16 @@
 """AI toggle switches consolidated into one Settings card (v1.12.28).
 
-Narrowed scope: switches ONLY. The two AI on/off switches that
+Narrowed scope: switches ONLY. The AI on/off switches that
 used to live in other tabs — Learning (Teach -> Learn) and
 Activity tracking (Presence -> Behaviour history) — now live in
-one "AI toggles" card in Settings, and nowhere else. Model
-choice (v1/v3 + Download), Kaggle sign-in, and Prepare/Start/
-Approve buttons were NOT moved and stay where they were.
-AI detection on/off is not a switch at all: it is derived from
-the model choice ("None — motion only" vs a model file), so
-there is no third switch to move.
+one "AI toggles" card in Settings, and nowhere else. Auto-promote
+(v1.12.53) joined the same card: it is a third switch, same
+pattern (own toggle endpoint, own Supervisor options key, no
+name attribute). Model choice (v1/v3 + Download), Kaggle
+sign-in, and Prepare/Start/Approve buttons were NOT moved and
+stay where they were. AI detection on/off is not a switch at
+all: it is derived from the model choice ("None — motion only"
+vs a model file), so there is no fourth switch to move.
 
 Pins:
 - Served static HTML (before <script>) contains neither
@@ -130,9 +132,14 @@ class TestAiTogglesCard(AiTogglesCase):
         self.assertIn("Activity tracking on", js)
         self.assertIn("api/learn/toggle", js)
         self.assertIn("api/activity/toggle", js)
+        # Auto-promote (v1.12.53): third switch, same pattern.
+        self.assertEqual(js.count('id="learn-auto-promote-toggle"'), 1)
+        self.assertIn("Auto-promote on", js)
+        self.assertIn("api/learn/auto-promote", js)
         # Not settings-form fields: no name attribute anywhere.
         self.assertNotIn('name="learn_enabled"', _html + js)
         self.assertNotIn('name="activity_enabled"', _html + js)
+        self.assertNotIn('name="learn_auto_promote"', _html + js)
         # Model choice was NOT moved into the card: the card's
         # own HTML (between its innerHTML assignment and the
         # activitymsg line) contains no model chooser.

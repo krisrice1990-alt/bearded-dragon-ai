@@ -1044,13 +1044,14 @@ _PAGE_HTML = r"""
 
   <h2 id="sec-learn">Sign in to Kaggle</h2>
   <div class="panelbox" id="learn">
-    <p class="sub">Teach the AI, in one tap: send your taught lessons to Kaggle to teach a new model. A new model is never installed until you approve it in Advanced.</p>
+    <p class="sub">Teach the AI, in one tap: send your taught lessons to Kaggle to teach a new model. A new model is never installed until you approve it in Advanced — unless Auto-promote is on in Settings → AI toggles, in which case a model that cleanly passes the gate installs itself overnight.</p>
     <div class="reportrow">
       <button type="button" id="learn-send" class="savebtn">Send to Kaggle to teach</button>
       <button type="button" id="learn-advanced-toggle" class="savebtn outline">Advanced</button>
     </div>
     <p id="learn-login-status"><span class="sub">Not signed in to Kaggle.</span></p>
     <p class="sub" id="learn-status-text">Learning is off.</p>
+    <p class="sub" id="learn-nightly-text"></p>
     <p class="sub" id="learnmsg"></p>
     <div id="learn-advanced" hidden>
     <p class="sub">This is how the detector learns on its own. Kaggle has no
@@ -2711,6 +2712,20 @@ function bindAiToggles(){
     const out = await learnPost("api/learn/toggle", params, msgEl);
     if (out.ok) setTimeout(loadLearn, 3000); else { lt.checked = !want; loadLearn(); }
   });
+  // Auto-promote (v1.12.53): same pattern as the Learning
+  // switch — its own toggle endpoint, its own Supervisor
+  // options key, no name attribute so a Settings save can
+  // never carry or clear it. Turning it on does not start
+  // a cycle and installs nothing by itself.
+  const ap = $("learn-auto-promote-toggle");
+  if (ap) ap.addEventListener("change", async () => {
+    const want = ap.checked;
+    const params = new URLSearchParams();
+    params.set("learn_auto_promote", want ? "true" : "false");
+    const msgEl = $("ai-learn-msg") || $("learnmsg");
+    const out = await learnPost("api/learn/auto-promote", params, msgEl);
+    if (out.ok) setTimeout(loadLearn, 3000); else { ap.checked = !want; loadLearn(); }
+  });
   const at = $("activity-enabled-toggle");
   if (at) at.addEventListener("change", async () => {
     const want = at.checked;
@@ -2731,6 +2746,9 @@ function renderAiToggles(s){
   const lt = $("learn-enabled-toggle");
   if (lt && document.activeElement !== lt && typeof st.learn_enabled !== "undefined")
     lt.checked = !!st.learn_enabled;
+  const ap = $("learn-auto-promote-toggle");
+  if (ap && document.activeElement !== ap && typeof st.learn_auto_promote !== "undefined")
+    ap.checked = !!st.learn_auto_promote;
   const at = $("activity-enabled-toggle");
   if (at && document.activeElement !== at && typeof st.activity_enabled !== "undefined")
     at.checked = !!st.activity_enabled;
@@ -2744,8 +2762,10 @@ function buildAiTogglesCard(){
     '<h2>AI toggles</h2>' +
     '<p class="sub">All AI on/off switches in one place. Model choice, Kaggle sign-in, and retrain buttons stay where they were — only the switches moved here.</p>' +
     '<div class="field check"><input type="checkbox" id="learn-enabled-toggle"><label for="learn-enabled-toggle">Learning on — send learning pictures to Kaggle for retraining</label></div>' +
-    '<div class="hint">Turn learning on only after signing in to Kaggle (Teach → Sign in to Kaggle). Turning it on does not start training by itself and does not install any model — it only enables the Learn cycle; you still approve each new model. Turning it off stops sending learning pictures.</div>' +
+    '<div class="hint">Turn learning on only after signing in to Kaggle (Teach → Sign in to Kaggle). Turning it on does not start training by itself and does not install any model — it only enables the Learn cycle; a new model still waits for your approval unless Auto-promote below is on. Turning it off stops sending learning pictures.</div>' +
     '<p class="sub" id="ai-learn-msg"></p>' +
+    '<div class="field check"><input type="checkbox" id="learn-auto-promote-toggle"><label for="learn-auto-promote-toggle">Auto-promote on — install a new model automatically when it cleanly passes the gate</label></div>' +
+    '<div class="hint">Off by default, and only you can turn it on. With it on, the app retrains overnight and a model that cleanly passes the gate installs itself (old model kept, app restarts to apply it). A model that fails the gate or needs a human review never installs — it stays uninstalled and the morning record in Teach → Learn says why. Turning it on starts no training and installs nothing by itself.</div>' +
     '<div class="field check"><input type="checkbox" id="activity-enabled-toggle"><label for="activity-enabled-toggle">Activity tracking on — record behaviour history as Spike is seen</label></div>' +
     '<div class="hint">Turning it on starts recording behaviour history going forward — it does not backfill the past, and it changes nothing about detection, presence, lessons, or Learn. Turning it off stops recording. Like a Settings save, the app restarts to apply it.</div>' +
     '<p class="sub" id="activitymsg"></p>';
@@ -5885,11 +5905,21 @@ async function loadLearn(){
         textEl.textContent = line;
       } else {
         textEl.textContent = s.enabled
-          ? "Learning is on — lessons package at threshold, Kaggle trains, and you approve each new model here."
+          ? (s.auto_promote
+             ? "Learning is on — lessons package at threshold, Kaggle trains overnight, and a model that cleanly passes the gate installs itself (Auto-promote is on)."
+             : "Learning is on — lessons package at threshold, Kaggle trains, and you approve each new model here.")
           : (s.token_set
              ? "Signed in, but learning is off — turn it on separately. Signing in alone starts no training."
              : "Learning is off.");
       }
+    }
+    // Nightly morning record (v1.12.53): the dated result of
+    // last night's automatic run, if one happened. The text is
+    // built server-side (learn.nightly_text) so the panel and
+    // the reports say the same words; this only displays it.
+    const nightlyEl = $("learn-nightly-text");
+    if (nightlyEl){
+      nightlyEl.textContent = (s.nightly && s.nightly.text) || "";
     }
   } catch (e) { /* panel still loading: leave the placeholder */ }
 }
@@ -6640,7 +6670,12 @@ class PanelState:
             status = "off"
         out = learn.public_state(state)
         out.update({"username": username, "token_set": bool(token_set),
-                    "enabled": enabled, "status": status})
+                    "enabled": enabled, "status": status,
+                    # Auto-promote (v1.12.53): the panel needs it
+                    # to say honestly whether a passing candidate
+                    # installs itself or waits for approval.
+                    "auto_promote": bool(
+                        settings.get("learn_auto_promote"))})
         return out
 
     def learn_signin(self, username: str, key: str) -> tuple[bool, str]:
@@ -6713,9 +6748,10 @@ class PanelState:
         restart. Turning ON requires a signed-in Kaggle
         account (username + key already saved); turning OFF
         needs no credentials. Turning ON does not start
-        training and does not auto-promote anything — it
-        only enables the Learn cycle, which still needs
-        Prepare / Start retrain / manual Approve.
+        training by itself — it only enables the Learn cycle.
+        Whether a passing candidate then installs itself or
+        waits for approval is the separate Auto-promote
+        switch (off by default).
         """
         if self._on_save is None:
             return False, "Learning cannot be changed from this page."
@@ -6745,6 +6781,50 @@ class PanelState:
                       ("Learning turned off. The app is restarting "
                        "to apply it, like a Settings save. No "
                        "learning pictures will be sent."))
+
+    def learn_auto_promote_toggle(self, enabled: bool) -> tuple[bool, str]:
+        """Flip learn_auto_promote (v1.12.53) from Settings.
+
+        Saved through the same Supervisor options path as the
+        Learn toggle (deferred restart, like a Settings save),
+        so it persists across restart. Turning ON requires a
+        signed-in Kaggle account (same as Learning itself —
+        auto-promote without a sign-in could never run).
+        Turning ON does not start a cycle and installs
+        nothing by itself: it only lets a later cycle's
+        cleanly passing candidate install itself through the
+        existing approve path. FAIL or NEEDS_HUMAN_REVIEW
+        never installs, whatever this switch says.
+        """
+        if self._on_save is None:
+            return False, "Auto-promote cannot be changed from this page."
+        state = learn.load_state(self._learn_state_path)
+        settings = dict(self._settings)
+        username = str(settings.get("learn_kaggle_username")
+                       or state.get("username") or "").strip()
+        raw_key = settings.get("learn_kaggle_api_key")
+        token_set = (raw_key == "set") or (
+            isinstance(raw_key, str)
+            and raw_key.strip() not in ("", "not set"))
+        if enabled and not (username and token_set):
+            return False, ("Sign in to Kaggle first — auto-promote "
+                           "needs a Kaggle username and API key.")
+        ok, message = self._on_save({"learn_auto_promote": bool(enabled)})
+        if not ok:
+            return False, message
+        with self._lock:
+            self._settings["learn_auto_promote"] = bool(enabled)
+        return True, (("Auto-promote turned on. The app is restarting "
+                       "to apply it, like a Settings save. From now "
+                       "on, a retrained model that cleanly passes "
+                       "the gate installs itself overnight; one "
+                       "that fails or needs review stays "
+                       "uninstalled for the morning.")
+                      if enabled else
+                      ("Auto-promote turned off. The app is "
+                       "restarting to apply it, like a Settings "
+                       "save. New models wait for your approval "
+                       "again."))
 
     def activity_toggle(self, enabled: bool) -> tuple[bool, str]:
         """Flip activity_enabled from the Presence tab itself.
@@ -9866,6 +9946,11 @@ class PanelState:
         _prom = _learn_state.get("promoted_model") or {}
         if _prom.get("classes"):
             line("Promoted model classes: " + ", ".join(_prom["classes"]))
+        # Nightly morning record (v1.12.53): same dated words
+        # as the panel Learn section and the Learn report.
+        _nightly = _learn_state.get("nightly") or {}
+        if _nightly.get("text"):
+            line(str(_nightly["text"]))
         line("Frames waiting for your answer: "
              f"{ask.get('awaiting', 0)}")
         nxt = ask.get("next")
@@ -10008,6 +10093,14 @@ class PanelState:
                  + ", days " + str(pkg.get("days")))
         else:
             line("Package: none staged yet.")
+        # Nightly morning record (v1.12.53): the dated result
+        # of last night's automatic run, if one happened.
+        # Same words as the panel (learn.nightly_text).
+        _nightly = lst.get("nightly") or {}
+        if _nightly.get("text"):
+            line(str(_nightly["text"]))
+        else:
+            line("Last night: no nightly run recorded yet.")
 
         section("Lessons")
         try:
@@ -10805,6 +10898,25 @@ def _make_handler(state: PanelState):
                                           "message": "learn_enabled must be true or false."})
                     return
                 ok, message = state.learn_toggle(raw in ("true", "1", "on", "yes"))
+                self._send_json(200 if ok else 400,
+                                {"ok": ok, "message": message})
+            elif path == "/api/learn/auto-promote":
+                # Auto-promote ON/OFF toggle (v1.12.53): the
+                # Learn toggle pattern exactly — token-guarded,
+                # saves ONLY learn_auto_promote via on_save
+                # (deferred restart, like a Settings save).
+                # The Kaggle key is never read, logged, or
+                # returned here.
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                raw = str(form.get("learn_auto_promote", "")).strip().lower()
+                if raw not in ("true", "false", "1", "0", "on", "off", "yes", "no"):
+                    self._send_json(400, {"ok": False,
+                                          "message": "learn_auto_promote must be true or false."})
+                    return
+                ok, message = state.learn_auto_promote_toggle(
+                    raw in ("true", "1", "on", "yes"))
                 self._send_json(200 if ok else 400,
                                 {"ok": ok, "message": message})
             elif path == "/api/activity/toggle":

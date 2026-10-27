@@ -139,9 +139,23 @@ def default_state() -> dict:
         "status": "off", "enabled": False, "username": "",
         "token_set": False, "trigger": {}, "last_cycle": None,
         "candidate": None, "previous_model": None,
+        # The model last installed by Approve / Auto-promote
+        # (v1.12.53 fix: this key was written by learn_approve
+        # but missing here, so load_state dropped it on every
+        # reload — the promoted model vanished after a restart
+        # and the nightly record could not name the version).
+        "promoted_model": None,
         "gate_report": None, "last_error": None,
         "package": None, "last_trigger_check": None,
         "cycle": None, "cycle_running": False,
+        # Nightly auto-promote (v1.12.53): the last nightly
+        # result, the date it ran, and whether a nightly cycle
+        # is still outstanding (set by the nightly runner,
+        # cleared when the morning record is written). The
+        # nightly record is dated plain-language fact for the
+        # morning — never a key.
+        "nightly": None, "last_nightly_date": None,
+        "nightly_pending": False,
     }
 
 
@@ -176,9 +190,64 @@ def public_state(state: dict) -> dict:
         "status", "enabled", "username", "token_set", "trigger",
         "last_cycle", "candidate", "previous_model", "gate_report",
         "last_error", "package", "last_trigger_check",
-        "cycle", "cycle_running")}
+        "cycle", "cycle_running", "nightly", "last_nightly_date")}
     # Candidate / previous hold paths + SHAs only; assert no key text.
     return out
+
+
+def nightly_text(record: dict | None) -> str:
+    """Plain-language morning line for one nightly record.
+
+    The record is dated fact for the owner to read in the
+    morning: what last night did (installed / held / refused /
+    failed / skipped) and why. Never a key, never a path that
+    could hold a secret — the installed version is a model
+    version string, not a file path."""
+    if not isinstance(record, dict) or not record.get("date"):
+        return ""
+    day = str(record["date"])
+    outcome = str(record.get("outcome") or "")
+    detail = str(record.get("detail") or "").strip()
+    if outcome == "installed":
+        return (f"Last night ({day}): new model installed"
+                + (f" — {detail}" if detail else "")
+                + ". The previous model is kept for rollback.")
+    if outcome == "held":
+        return (f"Last night ({day}): new model held for your review"
+                + (f" — {detail}" if detail else "")
+                + ". Nothing installed.")
+    if outcome == "refused":
+        return (f"Last night ({day}): new model refused"
+                + (f" — {detail}" if detail else "")
+                + ". Running model unchanged.")
+    if outcome == "failed":
+        return (f"Last night ({day}): nightly Learn failed"
+                + (f" — {detail}" if detail else "")
+                + ". Running model unchanged.")
+    if outcome == "skipped":
+        return (f"Last night ({day}): skipped"
+                + (f" — {detail}" if detail else "")
+                + ". Nothing sent to Kaggle.")
+    return f"Last night ({day}): {outcome}."
+
+
+def record_nightly(state: dict, outcome: str, detail: str,
+                   day: str) -> dict:
+    """Write the dated morning record into a state dict.
+
+    Outcomes are exactly: installed / held / refused / failed /
+    skipped. The record carries its own plain-language text so
+    the panel and the reports render the same words. Writing
+    the record clears nightly_pending — the night is over,
+    whatever the outcome. Returns the state dict (the caller
+    saves it)."""
+    record = {"date": str(day), "outcome": str(outcome),
+              "detail": str(detail or "")}
+    record["text"] = nightly_text(record)
+    state = dict(state)
+    state["nightly"] = record
+    state["nightly_pending"] = False
+    return state
 
 
 def sign_in_state(state: dict, username: str) -> dict:
@@ -217,6 +286,18 @@ def clear_stale_cycle(state_path: str) -> bool:
     state["cycle_running"] = False
     state["status"] = "failed"
     state["last_error"] = "interrupted by restart"
+    # A nightly cycle interrupted by a restart still gets its
+    # morning record (v1.12.53): without it the panel would
+    # show the previous night's result with an old date and
+    # the owner would have to guess that last night never ran.
+    # The record is dated with the night the cycle started.
+    if state.get("nightly_pending"):
+        day = str(state.get("last_nightly_date") or "")
+        if day:
+            state = record_nightly(
+                state, "failed", "interrupted by restart", day)
+        else:
+            state["nightly_pending"] = False
     save_state(state_path, state)
     return True
 
