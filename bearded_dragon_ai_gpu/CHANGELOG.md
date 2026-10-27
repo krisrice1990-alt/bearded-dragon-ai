@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.60 — Zones drawing window fix (GPU variant, version unchanged)
+
+This variant received the same Zones drawing-window fix as the main variant's 1.12.60 (the outline controls — Finish outline, Undo point, Cancel drawing and the outline help line — now appear only while an outline is actually being drawn in Outline mode, not in Rectangle mode; and a drawing picture that failed to load is retried on the section's refresh while it has never loaded, instead of staying broken for the whole session, without disturbing a drawing in progress), but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.59 — Phone lessons from the Dragon Learner app (main variant only, GPU version unchanged)
 
 The main variant's 1.12.59 adds phone lessons from the Dragon Learner app (a "Connect Dragon Learner" group in Settings, pairing over the existing MQTT connection, phone photos filed into the same learning as panel lessons). This feature is not included in the GPU variant in this version, and this variant's version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.

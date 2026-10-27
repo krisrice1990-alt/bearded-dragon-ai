@@ -942,6 +942,11 @@ _PAGE_HTML = r"""
         color: var(--primary-text-color); font-size: 14px; }
   .zonedraftbar { display: flex; gap: 8px; flex-wrap: wrap;
         align-items: center; margin-top: 10px; }
+  /* Zones drawing-window fix (v1.12.60): the author display
+     rule above beats the UA [hidden] rule, so a draft bar
+     marked hidden still showed — outline controls on show in
+     every mode. This scoped rule makes hidden always hide it. */
+  .zonedraftbar[hidden] { display: none; }
   #zonesmsg { margin-top: 10px; font-size: 13.5px; }
   #zonesmsg.ok { color: var(--success-color); } #zonesmsg.err { color: var(--error-color); }
   .foot { color: var(--secondary-text-color); font-size: 12.5px; margin-top: 22px; line-height: 1.5; }
@@ -4279,6 +4284,17 @@ function zonesPinnedKey(zones){
 // on until the owner taps Hide warning, so the warning cannot
 // be lost by a rebuild.
 let zonesCameraMoved = false;
+// Zones drawing-window fix (v1.12.60): one builder for the
+// drawing picture's URL, shared by buildZones (which renders
+// the <img>) and renderZones (which retries ONLY this src
+// while the img has never loaded — see there).
+function zonesPictureSrc(zc){
+  return zc.source === "manual"
+    ? "saved-zones-picture.jpg?t=" + Date.now()
+    : zc.source === "live"
+    ? "liveframe.jpg?t=" + Date.now()
+    : "snapshots/" + encodeURIComponent(zc.snapshot);
+}
 function zonesPictureLabel(zc){
   if (!zc || !zc.source) return "No picture yet.";
   if (zc.source === "live" || zc.source === "manual")
@@ -4643,6 +4659,13 @@ function paintZones(){
   labels.innerHTML = chips;
   const finish = $("zonefinish");
   if (finish) finish.disabled = !zonesDraft || zonesDraft.points.length < 3;
+  // Zones drawing-window fix (v1.12.60): the outline draft bar
+  // belongs to outline drawing only — keep its hidden state in
+  // sync here, where every draft change lands (first point,
+  // undo-to-empty), not just at buildZones time.
+  const draftBar = $("zonedraftbar");
+  if (draftBar)
+    draftBar.hidden = !(zonesMode === "outline" && zonesDraft);
 }
 function validateZoneName(name){
   const n = String(name || "").trim();
@@ -4821,11 +4844,7 @@ function buildZones(){
   const host = $("zones");
   if (!host || !zonesCanvasInfo || !zonesCanvasInfo.source) return;
   const zc = zonesCanvasInfo;
-  const src = zc.source === "manual"
-    ? "saved-zones-picture.jpg?t=" + Date.now()
-    : zc.source === "live"
-    ? "liveframe.jpg?t=" + Date.now()
-    : "snapshots/" + encodeURIComponent(zc.snapshot);
+  const src = zonesPictureSrc(zc);
   const hint = (zc.source === "live" || zc.source === "manual")
     ? "Zones are drawn on a frozen frame from the live view."
     : "Zones are drawn on the newest snapshot — no live frame was available.";
@@ -4907,8 +4926,13 @@ function buildZones(){
       ? '<button type="button" class="zoneremove" id="zoneremove">' +
         'Remove this zone</button>' : "") +
     '</div>' +
+    // Outline-only bar (v1.12.60 fix): it renders hidden unless
+    // an outline is actually being drawn in outline mode — a
+    // draft left over in Rectangle mode (or no draft at all)
+    // must never put Finish outline / Undo point / the outline
+    // help on show next to the rectangle guidance.
     '<div class="zonedraftbar" id="zonedraftbar"' +
-    (zonesDraft ? "" : " hidden") + '>' +
+    (zonesMode === "outline" && zonesDraft ? "" : " hidden") + '>' +
     '<button type="button" class="askbtn" id="zonefinish">Finish outline</button>' +
     '<button type="button" class="zonemodebtn" id="zoneundo">Undo point</button>' +
     '<button type="button" class="zonemodebtn" id="zonecancel">Cancel drawing</button>' +
@@ -5069,6 +5093,23 @@ function buildZones(){
 }
 function renderZones(s){
   if (zonesDragging) return;  // never rebuild mid-drag
+  // Zones picture retry (v1.12.60 fix, the cage picture's
+  // pattern): a Zones <img> that never loaded (complete with
+  // naturalWidth 0 — its route answered 404 at build time)
+  // used to stay broken for the whole session: the tick never
+  // rebuilds on an unchanged key, and never at all while a
+  // drawing is pending/dirty, so one failed load was the
+  // broken thin strip in the owner's 2026-10-27 screenshot.
+  // Retry ONLY the img src with a fresh cache-buster — no
+  // rebuild, so zonesList, zonesDraft, zonesPending and
+  // zonesDirty are untouched — and only while it has never
+  // loaded: a loaded picture stays a still, never refreshed.
+  const zwrapRetry = $("zonewrap");
+  const zimgRetry = zwrapRetry ? zwrapRetry.querySelector("img") : null;
+  if (zimgRetry && zimgRetry.complete && zimgRetry.naturalWidth === 0 &&
+      zonesCanvasInfo && zonesCanvasInfo.source){
+    zimgRetry.src = zonesPictureSrc(zonesCanvasInfo);
+  }
   zoneCageObjects = Array.isArray(s.cage_objects) ? s.cage_objects : [];
   if (typeof updateZoneCountsEl === "function") updateZoneCountsEl();
   const zc = s.zones_canvas || {source: null, snapshot: null};
