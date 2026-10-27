@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.view.View
@@ -31,12 +32,18 @@ class MainActivity : Activity() {
     private var pendingPhotoFile: File? = null
     private var pendingPhotoId: String? = null
 
-    // The camera result comes back through onActivityResult: the
-    // AndroidX Activity Result API is off-limits in this app.
+    // Camera and picker results come back through onActivityResult:
+    // the AndroidX Activity Result API is off-limits in this app.
     @Deprecated("framework pattern (no AndroidX in this app)")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_CAMERA) return
+        when (requestCode) {
+            REQ_CAMERA -> onCameraResult(resultCode)
+            REQ_PICK -> onPickResult(resultCode, data)
+        }
+    }
+
+    private fun onCameraResult(resultCode: Int) {
         val file = pendingPhotoFile
         val id = pendingPhotoId
         pendingPhotoFile = null; pendingPhotoId = null
@@ -49,6 +56,53 @@ class MainActivity : Activity() {
             statusText.text = "The camera didn't give us a photo — try again."
             return
         }
+        openOutline(file, id)
+    }
+
+    /**
+     * A saved picture joins the flow here: copy its bytes into the
+     * app's own photos dir under a fresh event id (the same place +
+     * name the camera path uses), prove it decodes as an image, then
+     * open the same Outline screen. Cancel = stay quietly; an
+     * unreadable pick = one plain message, nothing queued.
+     */
+    private fun onPickResult(resultCode: Int, data: Intent?) {
+        val uri = data?.data
+        if (PickedPhoto.route(resultCode == RESULT_OK, uri != null) != PickedPhoto.Route.IMPORT) {
+            return
+        }
+        val id = UUID.randomUUID().toString()
+        val dir = File(filesDir, "photos").apply { mkdirs() }
+        val file = File(dir, "$id.jpg")
+        thread {
+            var copied = 0L
+            try {
+                val input = contentResolver.openInputStream(uri!!)
+                if (input != null) copied = PickedPhoto.copyTo(input, file)
+            } catch (e: Exception) {
+                copied = 0L
+            }
+            var decodable = false
+            if (copied > 0L) {
+                val bmp = PhotoPrep.decodeForDisplay(file)
+                decodable = bmp != null
+                bmp?.recycle()
+            }
+            val accept = PickedPhoto.accept(copied, decodable)
+            runOnUiThread {
+                if (accept == PickedPhoto.Accept.OK) {
+                    openOutline(file, id)
+                } else {
+                    file.delete()
+                    statusText.text =
+                        "That file couldn't be read as a picture — pick another one."
+                }
+            }
+        }
+    }
+
+    /** The one door into Outline, shared by camera and saved pictures. */
+    private fun openOutline(file: File, id: String) {
         startActivity(Intent(this, OutlineActivity::class.java).apply {
             putExtra(OutlineActivity.EXTRA_PHOTO_PATH, file.absolutePath)
             putExtra(OutlineActivity.EXTRA_EVENT_ID, id)
@@ -90,6 +144,7 @@ class MainActivity : Activity() {
             col.addView(statusCard)
             col.addView(primaryButton(
                 "📷 Take a photo of ${pairing?.petDisplay() ?: "your pet"}") { takePhoto() })
+            col.addView(primaryButton("🖼 Use a saved picture") { pickSavedPhoto() })
             col.addView(navItem("▤", Ui.PURPLE, "Waiting / Sent", "Photos waiting to send, and the sent ones") {
                 startActivity(Intent(this@MainActivity, QueueActivity::class.java))
             })
@@ -171,6 +226,32 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Open the SYSTEM photo picker — the Android 13+ photo picker
+     * (MediaStore.ACTION_PICK_IMAGES, the same one the AndroidX
+     * PickVisualMedia contract launches; this app is framework-only),
+     * with the system GET_CONTENT picker as the older-device
+     * fallback. The picker grants read access to the one picked item,
+     * so no storage permission is needed or asked for.
+     */
+    private fun pickSavedPhoto() {
+        val intent = when (PickedPhoto.pickerKind(Build.VERSION.SDK_INT)) {
+            PickedPhoto.PickerKind.PHOTO_PICKER ->
+                Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }
+            PickedPhoto.PickerKind.GET_CONTENT ->
+                Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "image/*"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                }
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_PICK)
+        } catch (e: Exception) {
+            statusText.text = "No photo picker answered — Android couldn't open one."
+        }
+    }
+
     private fun refreshHome() {
         val pairing = settings.pairing()
         val db = LearningDb(this)
@@ -238,5 +319,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_CAMERA = 1001
+        private const val REQ_PICK = 1002
     }
 }
