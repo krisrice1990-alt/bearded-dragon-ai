@@ -1,3 +1,18 @@
+## 1.12.51 — Audio bar fix: bar/graph that actually moves, in silent too
+
+Owner complaint 2026-10-26 22:29 NDT, Live 1.12.50 on Felisha: "You got rid of the bar in the audio that show sound" — silent state showed only text + "RMS 0.0002", NO noise bar, NO noise graph. Owner clarification: "Yeah I want the graphic but it needs to be working. It wasn't working when you had it there."
+
+Two root causes, both in renderAudio():
+1. The bar/graph were built ONLY in the listening branch, and the silent branch cleared the history — so in silent state the bar vanished exactly when sound went quiet. That was not a deliberate removal in 1.12.48/1.12.50, it was the branch structure from 1.12.39.
+2. The old linear scale round(rms*100) was flat for real near-silence: 0.004 -> 0%, 0.0002 -> 0%, and RMS shown to 2 decimals hid 0.001-0.004 as 0.00 — so even a present bar never moved.
+
+Fix (both builds, Audio & handling only):
+1. Bar + graph now render in BOTH listening and silent states. Silent keeps its history, so it shows a flat near-zero bar and a graph that keeps ticking (each silent tick appends a flat bar), not no bar. Only audio-off / no-track / error stay plain text with no bar, saying why plainly.
+2. Display scale is now square-root (audioNoisePct), monotonic and honest, with RMS still shown unrounded to 4 decimals beside it: 0.0002 -> 1%, 0.0030 -> 5%, 0.005 -> 7%, 0.08 -> 28%, 0.09 -> 30%, 0.5 -> 71%, 1.0 -> 100%. The graph uses the same scale (min-height 2px already in CSS, so a 1% bar is still visible).
+3. Spike threshold 0.08 is now a visible marker on the bar (left 28% on the sqrt scale) plus the text "Spike threshold RMS 0.0800 at the marker" — the threshold is a reference, not the bar max hiding everything below it.
+
+Unchanged: spike threshold itself (0.08, not lowered), silent floor (0.005), no recording (samples measured and discarded), detection, Learn/Kaggle, Teach, Zones, hub, MQTT, CPU tile/logger (non-CPU work only — CPU work stopped per owner 22:27). Not verified here: real Supervisor install, real Felisha cage noise moving the bar.
+
 ## 1.12.50 — Audio round 2: near-silent floor, unrounded RMS, verifiable audio
 
 Owner directive: audio broken, doesn't hear anything, original task 2026-10-26 20:45 NDT. Live evidence on 1.12.48 (bundle 21:48 NDT): status "listening" + RMS 0.00 after a full minute, no handling, even though the 1.12.48 silent rule should have flipped it after 30 s.

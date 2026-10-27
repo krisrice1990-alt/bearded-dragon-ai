@@ -83,7 +83,7 @@ class TestNearSilentFloor(unittest.TestCase):
 
     def test_loud_window_resets_and_bar_moves(self):
         # Non-silent (>= floor) must give a non-zero bar pct:
-        # JS audioNoisePct is round(rms * 100), so 0.02 -> 2%.
+        # JS audioNoisePct is sqrt-scaled (v1.12.51), so 0.02 -> 14%; the Python meter value below is unscaled.
         meter = LoudnessMeter(threshold=0.08)
         meter._feed_bytes(pcm_bytes(0.02, seconds=0.5))
         self.assertEqual(meter.silent_windows, 0)

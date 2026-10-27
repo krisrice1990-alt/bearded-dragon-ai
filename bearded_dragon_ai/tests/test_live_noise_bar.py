@@ -123,7 +123,7 @@ class TestLiveNoiseBarBehaviour(unittest.TestCase):
         html = _render([self._listening(0.5)])
         self.assertIn("Listening — measuring how loud the room is.", html)
         self.assertIn('id="noise-bar"', html)
-        self.assertIn('width:50%', html)
+        self.assertIn('width:71%', html)  # sqrt scale: 0.5 -> 71%
         self.assertIn('id="noise-graph"', html)
         self.assertLess(html.index("Listening —"), html.index('id="noise-bar"'))
         self.assertLess(html.index("Last noise level:"), html.index('id="noise-bar"'))
@@ -131,7 +131,7 @@ class TestLiveNoiseBarBehaviour(unittest.TestCase):
 
     def test_bar_scales_and_clamps(self):
         self.assertIn("width:0%", _render([self._listening(0.0)]))
-        self.assertIn("width:25%", _render([self._listening(0.25)]))
+        self.assertIn("width:50%", _render([self._listening(0.25)]))  # sqrt: 0.25 -> 50%
         # RMS above 1 clamps to a full bar, never wider than it.
         self.assertIn("width:100%", _render([self._listening(1.5)]))
         self.assertNotIn("width:150%", _render([self._listening(1.5)]))
@@ -146,14 +146,14 @@ class TestLiveNoiseBarBehaviour(unittest.TestCase):
         close = graph.index("</div>", open_end)
         bars = graph[open_end:close]
         self.assertEqual(bars.count("<i "), 20)
-        self.assertIn("height:95%", bars)  # last tick, 19/20
+        self.assertIn("height:100%", bars)  # last tick, clamped sqrt scale
         self.assertNotIn("height:0%", bars)  # oldest ticks dropped
 
     def test_graph_two_ticks(self):
         html = _render([self._listening(0.25), self._listening(0.75)])
         graph = html[html.index('id="noise-graph"'):]
-        self.assertIn("height:25%", graph)
-        self.assertIn("height:75%", graph)
+        self.assertIn("height:50%", graph)  # sqrt: 0.25 -> 50%
+        self.assertIn("height:87%", graph)  # sqrt: 0.75 -> 87%
 
     def test_spike_time_still_shown(self):
         status = self._listening(0.1)
@@ -180,10 +180,14 @@ class TestLiveNoiseBarBehaviour(unittest.TestCase):
         self.assertNotIn("noise-bar", html)
         self.assertNotIn("noise-graph", html)
 
-    def test_listening_without_level_shows_no_moving_bar(self):
+    def test_listening_without_level_shows_flat_bar(self):
+        # v1.12.51: listening/silent always render the bar, even with
+        # no level yet — a flat 0% bar, not a missing bar.
         html = _render([{"enabled": True, "status": "listening", "last_rms": None}])
         self.assertIn("No noise level yet.", html)
-        self.assertNotIn("noise-bar", html)
+        self.assertIn('id="noise-bar"', html)
+        self.assertIn("width:0%", html)
+        self.assertIn('id="noise-graph"', html)
 
 
 if __name__ == "__main__":

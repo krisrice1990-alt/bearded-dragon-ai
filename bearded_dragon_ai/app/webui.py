@@ -699,8 +699,11 @@ _PAGE_HTML = r"""
   .noise-bar { height: 14px; border-radius: 99px;
                background: var(--divider-color); overflow: hidden;
                margin: 8px 0; }
+  .noise-bar { position: relative; }
   .noise-bar i { display: block; height: 100%; border-radius: 99px;
                  background: var(--success-color); }
+  .noise-threshold { position: absolute; top: 0; bottom: 0; width: 2px;
+                     background: var(--warning-color); }
   .noise-graph { display: flex; align-items: flex-end; gap: 2px;
                  height: 40px; margin: 0 0 4px; }
   .noise-graph i { flex: 1; background: var(--success-color);
@@ -1948,15 +1951,30 @@ function renderToday(s){
 // handling event (if any) is shown with its time.
 // Live noise bar (v1.12.39, Audio & handling only, under the Listening
 // line, before the no-recording paragraph): one horizontal bar
-// from status audio last_rms (0..~1, clamped) plus a small
-// graph of the last 20 tick values (~60s at the 3s tick).
-// No audio is played, recorded, stored, or sent anywhere, and
-// nothing is overlaid on the Live hero or on any snapshot.
+// from status audio last_rms plus a small graph of the last 20
+// tick values (~60s at the 3s tick). v1.12.51: the bar + graph
+// render in BOTH listening and silent states (silent keeps its
+// history, so it shows a flat near-zero bar, not no bar), use the
+// sqrt display scale in audioNoisePct, and carry a spike-threshold
+// marker at audioThresholdPct() (RMS 0.08). Off / no-track / error
+// stay plain text with no bar, saying why. No audio is played,
+// recorded, stored, or sent anywhere, and nothing is overlaid on
+// the Live hero or on any snapshot.
 let audioNoiseHistory = [];
+// Noise display scale (v1.12.51): square-root, NOT linear.
+// Linear round(rms*100) made the old bar flat for real near-silence:
+// 0.004 -> 0%, 0.0002 -> 0%, so a working bar looked dead. Sqrt keeps
+// the display honest and monotonic while making tiny RMS visible:
+// 0.0002 -> 1%, 0.0030 -> 5%, 0.005 -> 7%, 0.08 (spike threshold) ->
+// 28%, 0.5 -> 71%, 1.0 -> 100%. RMS itself is still shown unrounded
+// to 4 decimals beside the bar, so the scale never invents loudness.
 function audioNoisePct(rms){
   const v = Number(rms);
-  if (!isFinite(v)) return 0;
-  return Math.max(0, Math.min(100, Math.round(v * 100)));
+  if (!isFinite(v) || v <= 0) return 0;
+  return Math.max(1, Math.min(100, Math.round(Math.sqrt(Math.min(v, 1)) * 100)));
+}
+function audioThresholdPct(){
+  return audioNoisePct(0.08);
 }
 function renderAudio(s){
   const box = $("audio");
@@ -1972,26 +1990,12 @@ function renderAudio(s){
   let noiseBarHtml = "";
   if (st === "listening"){
     html = "Listening — measuring how loud the room is.";
-    const rms = (a.last_rms !== null && a.last_rms !== undefined)
-      ? Number(a.last_rms) : null;
-    if (rms !== null && isFinite(rms)){
-      audioNoiseHistory.push(audioNoisePct(rms));
-      if (audioNoiseHistory.length > 20)
-        audioNoiseHistory = audioNoiseHistory.slice(-20);
-      // Bar under BOTH the Listening line and the Last noise
-      // level line below (appended after the metas), still
-      // inside #audio, before the no-recording paragraph.
-      noiseBarHtml = ' <div class="noise-bar" id="noise-bar"><i style="width:' +
-        audioNoisePct(rms) + '%"></i></div>' +
-        ' <div class="noise-graph" id="noise-graph">' +
-        audioNoiseHistory.map(p =>
-          '<i style="height:' + p + '%"></i>').join("") + '</div>' +
-        ' <div class="meta">Live noise — last 60 seconds, one bar per tick.</div>';
-    } else {
-      html += ' <div class="meta">No noise level yet.</div>';
-    }
   } else if (st === "silent"){
-    audioNoiseHistory = [];
+    // v1.12.51: silent must NOT clear the history or drop the bar —
+    // that was the 1.12.50 bug: silent showed text + RMS only, so
+    // the owner saw the bar vanish exactly when sound went quiet.
+    // Silent keeps ticking: each near-zero tick appends a flat bar
+    // to the graph, so the graph proves it is still updating.
     html = "Audio is silent — the app is receiving near-silence (RMS below 0.005), not live mic sound. Check the camera mic is on and the RTSP audio track is the mic track, not a silent track. This is not a missing track and not an ffmpeg error.";
   } else if (st === "no_audio"){
     audioNoiseHistory = [];
@@ -2015,6 +2019,29 @@ function renderAudio(s){
       : h.direction === "put_in" ? "put back in the cage" : "handled";
     html += ' <div class="meta">Last possible handling: Spike ' +
       esc(dir) + ' — ' + fmtTime(h.at) + '</div>';
+  }
+  if (st === "listening" || st === "silent"){
+    const rms = (a.last_rms !== null && a.last_rms !== undefined)
+      ? Number(a.last_rms) : null;
+    if (rms !== null && isFinite(rms)){
+      audioNoiseHistory.push(audioNoisePct(rms));
+      if (audioNoiseHistory.length > 20)
+        audioNoiseHistory = audioNoiseHistory.slice(-20);
+    }
+    // Bar under BOTH the status line and the Last noise level
+    // line (appended after the metas), still inside #audio,
+    // before the no-recording paragraph. Always rendered here,
+    // even with no level yet (0% flat bar) and even in silent
+    // (near-zero flat bar) — never text-only in these states.
+    noiseBarHtml = ' <div class="noise-bar" id="noise-bar"><i style="width:' +
+      (rms !== null && isFinite(rms) ? audioNoisePct(rms) : 0) + '%"></i>' +
+      '<span class="noise-threshold" style="left:' + audioThresholdPct() + '%"></span></div>' +
+      ' <div class="noise-graph" id="noise-graph">' +
+      audioNoiseHistory.map(p =>
+        '<i style="height:' + p + '%"></i>').join("") + '</div>' +
+      ' <div class="meta">Live noise — last 60 seconds, one bar per tick. Spike threshold RMS 0.0800 at the marker.</div>';
+    if (rms === null || !isFinite(rms))
+      noiseBarHtml += ' <div class="meta">No noise level yet.</div>';
   }
   html += noiseBarHtml;
   box.innerHTML = html;
