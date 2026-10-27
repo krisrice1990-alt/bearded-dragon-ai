@@ -21,6 +21,17 @@ breaks a scan cycle — audio is the bonus, video is the job.
 CPU note (the legacy test PC, 2-core, no AVX): audio-only decode is one
 ffmpeg thread, no video decode, no scaling. It runs only when
 ``audio_enabled`` is on; off means no process at all.
+
+Which track (v1.12.62): a feed can carry more than one audio
+track, and the first is not always the microphone — a silent
+placeholder can sit in front of the real mic track, and the
+old listener decoded track 0 forever and reported "silent"
+while the sound was on the next track. Now a track that
+produces nothing but near-silence for a full minute (and has
+never produced anything louder) is abandoned for the next
+track, up to track 3, then the listener settles back on
+track 0 and stops hunting. A track that ever produces a
+non-silent window is locked in and never abandoned.
 """
 from __future__ import annotations
 
@@ -41,12 +52,28 @@ log = logging.getLogger("animal_detector.rtsp_audio")
 _NO_AUDIO_MARKERS = ("matches no streams",
                      "failed to set value '0:a:0'")
 
+#: Highest audio-track index the listener will try when the
+#: track it is on proves silent (v1.12.62). Some feeds carry
+#: more than one audio track and the first is not always the
+#: microphone — a silent placeholder can sit in front of the
+#: real mic track. Four tracks is generous for a camera feed.
+MAX_AUDIO_STREAM_INDEX = 3
+
+#: Consecutive near-silent windows (0.5s each, so 120 = 60s)
+#: on one track before the listener tries the next track.
+#: Twice the 60 windows that flip the status to "silent", so
+#: a track is only abandoned once it is proven silent, never
+#: on a quiet minute in a genuinely quiet room — and a track
+#: that ever produces a non-silent window is kept for good.
+HUNT_AFTER_SILENT_WINDOWS = 120
+
 
 def build_audio_cmd(input_url: str,
-                    sample_rate: int = SAMPLE_RATE) -> list[str]:
+                    sample_rate: int = SAMPLE_RATE,
+                    stream_index: int = 0) -> list[str]:
     """ffmpeg command: audio-only, PCM float32 on stdout.
 
-    ``-vn`` + ``-map 0:a:0`` means no video decode at all.
+    ``-vn`` + ``-map 0:a:N`` means no video decode at all.
     ``-threads 1`` keeps it to one CPU thread on a 2-core box.
     ``-rtsp_transport tcp`` is added only for rtsp:// inputs,
     so a local file input (tests) takes the same path.
@@ -56,7 +83,7 @@ def build_audio_cmd(input_url: str,
     if str(input_url).startswith("rtsp://"):
         cmd += ["-rtsp_transport", "tcp"]
     cmd += ["-i", str(input_url),
-            "-map", "0:a:0",
+            "-map", f"0:a:{int(stream_index)}",
             "-vn",
             "-ac", "1",
             "-ar", str(sample_rate),
@@ -91,7 +118,9 @@ class RtspAudioSource:
                  audio_enabled: bool = True,
                  sample_rate: int = SAMPLE_RATE,
                  clock=None, _spawn=None,
-                 reconnect_delay_s: float = 5.0):
+                 reconnect_delay_s: float = 5.0,
+                 hunt_after_silent_windows: int =
+                 HUNT_AFTER_SILENT_WINDOWS):
         self._url = str(url or "").strip()
         self._threshold = float(threshold)
         self.audio_enabled = bool(audio_enabled)
@@ -99,6 +128,7 @@ class RtspAudioSource:
         self._clock = clock or time.monotonic
         self._spawn = _spawn
         self._reconnect_delay_s = float(reconnect_delay_s)
+        self._hunt_after = max(1, int(hunt_after_silent_windows))
         self.audio_status = "off" if not self.audio_enabled else "no_audio"
         self.last_error: str | None = None
         self._meter = LoudnessMeter(self._threshold)
@@ -108,6 +138,20 @@ class RtspAudioSource:
         self._last_audio_at = 0.0
         self._no_track = False
         self.reconnects = 0
+        # Audio-track hunt (v1.12.62): which of the stream's
+        # audio tracks is being decoded, and whether it has
+        # proven itself by producing a non-silent window. A
+        # track that has only ever produced near-silence is
+        # abandoned for the next one (see _run); a proven
+        # track is never abandoned.
+        self.audio_stream_index = 0
+        self.audio_stream_locked = False
+        self._hunt_exhausted = False
+        # Meter windows total at the moment the current track
+        # was spawned: (windows since then) vs the consecutive
+        # silent count tells whether THIS track ever produced
+        # a non-silent window (see the lock check in _run).
+        self._windows_at_track_start = 0
 
     @property
     def last_rms(self):
@@ -158,6 +202,9 @@ class RtspAudioSource:
             return False
         self._stop.clear()
         self._no_track = False
+        self.audio_stream_index = 0
+        self.audio_stream_locked = False
+        self._hunt_exhausted = False
         self.audio_status = "no_audio"
         self._thread = threading.Thread(
             target=self._run, name="rtsp-audio-only", daemon=True)
@@ -183,7 +230,9 @@ class RtspAudioSource:
     # -- internals ----------------------------------------------------
 
     def _spawn_proc(self):
-        cmd = build_audio_cmd(self._url, sample_rate=self._sample_rate)
+        self._windows_at_track_start = self._meter.windows_total
+        cmd = build_audio_cmd(self._url, sample_rate=self._sample_rate,
+                              stream_index=self.audio_stream_index)
         if self._spawn is not None:
             return self._spawn(cmd)
         return subprocess.Popen(
@@ -259,6 +308,7 @@ class RtspAudioSource:
             self._proc = proc
             stderr_lines: list = []
             threads: list = []
+            hunt_switch = False
             try:
                 reader = threading.Thread(
                     target=self._audio_reader, args=(proc,),
@@ -284,6 +334,49 @@ class RtspAudioSource:
                             and self._meter.silent_windows >= 60):
                         self.audio_status = "silent"
                         log.warning("rtsp audio silent: 30s of near-silent RMS (< 0.005) while chunks keep arriving (proc alive, reconnects=%s, no_track=%s, last_error=%s)", self.reconnects, self._no_track, self.last_error)
+                    # Track proof (v1.12.62): a track that has
+                    # produced even one non-silent window is the
+                    # microphone — lock it in and never hunt
+                    # away from it. Windows on this track vs
+                    # the consecutive-silent count: if any
+                    # window since this track spawned was
+                    # non-silent, the counts differ. (The
+                    # silent count alone cannot say this — a
+                    # track switch resets it to 0 with no loud
+                    # window involved.)
+                    if (not self.audio_stream_locked
+                            and (self._meter.windows_total
+                                 - self._windows_at_track_start)
+                            > self._meter.silent_windows):
+                        self.audio_stream_locked = True
+                    # Track hunt (v1.12.62): this track has
+                    # produced nothing but near-silence for a
+                    # full hunt window and never anything
+                    # louder — on a multi-track feed the real
+                    # microphone may be another track. Kill the
+                    # process and respawn on the next track;
+                    # after the last track, settle back on the
+                    # first one and stop hunting.
+                    if (not self.audio_stream_locked
+                            and not self._hunt_exhausted
+                            and self._meter.silent_windows
+                            >= self._hunt_after):
+                        if (self.audio_stream_index
+                                < MAX_AUDIO_STREAM_INDEX):
+                            self.audio_stream_index += 1
+                        else:
+                            self.audio_stream_index = 0
+                            self._hunt_exhausted = True
+                        log.warning(
+                            "rtsp audio: track silent for %s "
+                            "windows; moving to audio track %s "
+                            "(reconnects=%s)",
+                            self._meter.silent_windows,
+                            self.audio_stream_index,
+                            self.reconnects)
+                        self._meter.reset_silence()
+                        hunt_switch = True
+                        break
                     self._stop.wait(0.5)
             finally:
                 self._kill_proc(proc)
@@ -291,8 +384,33 @@ class RtspAudioSource:
                     thread.join(timeout=1.0)
             if self._stop.is_set():
                 break
+            if hunt_switch:
+                # Our own kill for a track switch, not a
+                # stream failure: the killed ffmpeg's stderr
+                # says nothing about tracks, so skip the
+                # marker verdict and respawn on the new track
+                # after the usual short delay.
+                if self._stop.wait(self._reconnect_delay_s):
+                    break
+                continue
             err_text = " ".join(stderr_lines[-3:]).lower()
             if any(mark in err_text for mark in _NO_AUDIO_MARKERS):
+                if self.audio_stream_index > 0:
+                    # The track the hunt moved to does not
+                    # exist. Fall back to the first track and
+                    # stop hunting — whether THAT track exists
+                    # is decided by the next cycle, by the same
+                    # verdict as before the hunt existed.
+                    log.warning(
+                        "rtsp audio: no audio track %s in the "
+                        "stream; back to track 0",
+                        self.audio_stream_index)
+                    self.audio_stream_index = 0
+                    self._hunt_exhausted = True
+                    self._meter.reset_silence()
+                    if self._stop.wait(self._reconnect_delay_s):
+                        break
+                    continue
                 # Stream has no audio track: report it plainly
                 # and stop — video (HTTP-JPEG) keeps working,
                 # and respawning forever would not create audio.

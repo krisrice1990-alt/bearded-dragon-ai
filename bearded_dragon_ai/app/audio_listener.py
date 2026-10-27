@@ -127,6 +127,16 @@ class LoudnessMeter:
         self._spikes.clear()
         return spikes
 
+    def reset_silence(self) -> None:
+        """Forget the current run of silent windows.
+
+        The audio listener calls this when it switches to
+        another audio track of the same stream: silence on the
+        old track says nothing about the new one. The windows
+        total, the last RMS and any queued spikes are kept.
+        """
+        self.silent_windows = 0
+
     def _feed_bytes(self, data: bytes) -> list[dict]:
         """Measure complete 0.5s windows in `data`; return spikes."""
         self._pending_audio.extend(data)

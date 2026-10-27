@@ -926,6 +926,13 @@ class Worker:
             "audio_ffmpeg_alive": (
                 bool(getattr(self._audio_source_obj(), "ffmpeg_alive", False))
                 if self._audio_source_obj() is not None else False),
+            # Audio track (v1.12.62): which of the stream's
+            # audio tracks the listener is decoding (0-based),
+            # so a bundle can show the track hunt's position.
+            "audio_stream_index": (
+                int(getattr(self._audio_source_obj(),
+                            "audio_stream_index", 0) or 0)
+                if self._audio_source_obj() is not None else 0),
             # Video decode (v1.11.0, old hardware): VA-API
             # (GPU) or CPU, and whether VA-API failed and
             # fell back to CPU.

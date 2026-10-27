@@ -393,6 +393,39 @@ def run_checks(state: dict) -> list[dict]:
             "Audio listening is on but no audio RTSP URL is "
             "set — paste the camera's RTSP URL in Settings "
             "(Camera & scanning)."))
+    elif state.get("audio_status") == "silent":
+        # The panel's silent state (v1.12.50): a track IS
+        # arriving and being measured — it is just near-
+        # silence. Saying "no audio has arrived yet" here (the
+        # old fall-through) contradicted the panel in the same
+        # bundle: audio HAS arrived; it is the wrong sound.
+        rms = state.get("audio_last_rms")
+        rms_text = (
+            f" (last measured RMS {float(rms):.4f})"
+            if isinstance(rms, (int, float)) else "")
+        track = state.get("audio_stream_index")
+        track_text = (
+            f" The app is currently listening on audio track "
+            f"{int(track) + 1} of the stream."
+            if isinstance(track, int) and track > 0 else "")
+        checks.append(_check(
+            "audio", "Audio listening", "warn",
+            "Audio listening is on and an audio track IS "
+            "arriving, but it is near-silence" + rms_text +
+            " — not live microphone sound, so handling "
+            "noises are not being heard. If the stream has "
+            "more than one audio track the app tries each "
+            "one; a feed whose tracks are all silent stays "
+            "silent — check the microphone is on at the "
+            "camera and that the stream address carries the "
+            "microphone audio." + track_text))
+    elif (state.get("audio_status") == "no_audio"
+            and state.get("audio_error")):
+        checks.append(_check(
+            "audio", "Audio listening", "warn",
+            "Audio listening is on but no audio is being "
+            "heard: " + str(state.get("audio_error"))
+            + ". Handling noises are not being heard."))
     else:
         checks.append(_check(
             "audio", "Audio listening", "warn",
