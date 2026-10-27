@@ -3,15 +3,17 @@ package com.animaldetector.learning
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import javax.net.ssl.SSLSocketFactory
 
 /**
- * Minimal MQTT 3.1.1 publish-only client, built on MqttPackets.
- * QoS 1 publishes wait for the matching PUBACK (with timeout) — a record is
- * only ever marked acked after that PUBACK arrives. All calls are blocking;
- * use from a background thread. Credentials come from Settings and are
- * never logged.
+ * Minimal MQTT 3.1.1 client, built on MqttPackets. QoS 1 publishes wait
+ * for the matching PUBACK (with timeout). v2 adds SUBSCRIBE + waiting
+ * for an incoming PUBLISH: the send flow subscribes to a lesson's ack
+ * topic BEFORE publishing and then waits for the add-on's filing ack —
+ * a broker PUBACK alone never settles a lesson. All calls are blocking;
+ * use from a background thread. Credentials are never logged.
  */
 class MqttClient(
     private val host: String,
@@ -27,6 +29,12 @@ class MqttClient(
     private var output: OutputStream? = null
     private var nextPacketId = 1
 
+    private fun freshPacketId(): Int {
+        val id = nextPacketId
+        nextPacketId = if (nextPacketId >= 0xFFFF) 1 else nextPacketId + 1
+        return id
+    }
+
     fun connect() {
         val raw = Socket()
         raw.connect(java.net.InetSocketAddress(host, port), timeoutMs)
@@ -41,32 +49,87 @@ class MqttClient(
         output = socket!!.getOutputStream()
         val clientId = "learning_app_" + SecureRandom().nextInt(0xFFFFFF).toString(16)
         write(MqttPackets.buildConnect(clientId, username, password, keepAliveSeconds = 60))
-        val (type, body) = readPacket()
+        val (type, _, body) = readPacket()
         if (type != MqttPackets.CONNACK) throw IllegalStateException("expected CONNACK, got type $type")
         val rc = MqttPackets.connAckReturnCode(body)
         if (rc != 0) throw IllegalStateException("MQTT broker refused connection (CONNACK rc=$rc)")
     }
 
+    /** Subscribe at QoS 1 and wait for the matching SUBACK. Throws on refusal/timeout. */
+    fun subscribe(topic: String) {
+        val out = output ?: throw IllegalStateException("not connected")
+        val id = freshPacketId()
+        write(MqttPackets.buildSubscribe(topic, id, qos = 1))
+        out.flush()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val (type, first, body) = readPacket()
+            when (type) {
+                MqttPackets.SUBACK -> {
+                    if (MqttPackets.subAckPacketId(body) != id) continue
+                    if (MqttPackets.subAckGranted(body) == 0x80) {
+                        throw IllegalStateException("broker refused the subscription to $topic")
+                    }
+                    return
+                }
+                MqttPackets.PUBLISH -> ackIfNeeded(first, body)
+                else -> Unit
+            }
+        }
+        throw IllegalStateException("SUBACK timeout for $topic")
+    }
+
     /** Publish QoS 1 and wait for PUBACK with the matching packet id. Throws on timeout/refusal. */
     fun publishQos1(topic: String, payload: ByteArray, retain: Boolean = false) {
         val out = output ?: throw IllegalStateException("not connected")
-        val id = nextPacketId
-        nextPacketId = if (nextPacketId >= 0xFFFF) 1 else nextPacketId + 1
+        val id = freshPacketId()
         write(MqttPackets.buildPublish(topic, payload, id, qos = 1, retain = retain))
         out.flush()
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            val (type, body) = readPacket()
+            val (type, first, body) = readPacket()
             when (type) {
                 MqttPackets.PUBACK -> {
                     if (MqttPackets.pubAckPacketId(body) == id) return
                     // PUBACK for another packet: keep waiting.
                 }
+                MqttPackets.PUBLISH -> ackIfNeeded(first, body)
                 MqttPackets.PINGRESP -> Unit // keep waiting
-                else -> Unit // ignore anything else in publish-only mode
+                else -> Unit // ignore anything else
             }
         }
         throw IllegalStateException("PUBACK timeout for packet $id")
+    }
+
+    /**
+     * Wait up to [waitMs] for a PUBLISH on exactly [topic]; returns its
+     * payload, or null on timeout. Socket read timeouts are retried
+     * until the deadline — the connection stays usable either way.
+     */
+    fun awaitPublish(topic: String, waitMs: Long): ByteArray? {
+        val deadline = System.currentTimeMillis() + waitMs
+        while (System.currentTimeMillis() < deadline) {
+            val (type, first, body) = try {
+                readPacket()
+            } catch (e: SocketTimeoutException) {
+                continue
+            }
+            if (type == MqttPackets.PUBLISH) {
+                val msg = MqttPackets.parsePublish(first, body)
+                ackIfNeeded(first, body)
+                if (msg.topic == topic) return msg.payload
+            }
+        }
+        return null
+    }
+
+    /** QoS 1 deliveries to us must be PUBACKed, or the broker redelivers. */
+    private fun ackIfNeeded(firstByte: Int, body: ByteArray) {
+        if (MqttPackets.packetType(firstByte) != MqttPackets.PUBLISH) return
+        if (MqttPackets.packetQos(firstByte) != 1) return
+        val msg = try { MqttPackets.parsePublish(firstByte, body) } catch (e: Exception) { return }
+        val id = msg.packetId ?: return
+        try { write(MqttPackets.buildPubAck(id)) } catch (e: Exception) { /* best effort */ }
     }
 
     fun ping() {
@@ -85,8 +148,8 @@ class MqttClient(
         out.flush()
     }
 
-    /** Reads one MQTT packet: returns (packetType, bodyAfterVariableHeader parsing left to callers for PUBACK/CONNACK-style fixed bodies). */
-    private fun readPacket(): Pair<Int, ByteArray> {
+    /** Reads one MQTT packet: returns Triple(packetType, fixedHeaderFirstByte, body). */
+    private fun readPacket(): Triple<Int, Int, ByteArray> {
         val inp = input ?: throw IllegalStateException("not connected")
         val first = inp.read()
         if (first < 0) throw IllegalStateException("broker closed the connection")
@@ -110,6 +173,6 @@ class MqttClient(
             if (n < 0) throw IllegalStateException("broker closed mid-packet")
             read += n
         }
-        return MqttPackets.packetType(first) to body
+        return Triple(MqttPackets.packetType(first), first, body)
     }
 }
