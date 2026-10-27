@@ -17,7 +17,7 @@ APKSIGNER_JAR=$BT/lib/apksigner.jar
 STDLIB=~/kotlinc/lib/kotlin-stdlib.jar
 KOTLIN_COMPILER=~/kotlinc/lib/kotlin-compiler.jar
 KEYSTORE="$PROJ/learningapp.keystore"   # PERSISTENT — never delete/regenerate, or updates stop installing. Never in git (.gitignore).
-OUT="$PROJ/DragonLearning-v0.2.1.apk"
+OUT="$PROJ/DragonLearning-v0.3.0.apk"
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD/classes" "$BUILD/dex"
@@ -33,7 +33,7 @@ sed 's|<manifest |<manifest package="com.animaldetector.learning" |' \
   -R "$BUILD/res.zip" --auto-add-overlay \
   --manifest "$BUILD/AndroidManifest.xml" \
   --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 13 --version-name "0.2.1"
+  --version-code 14 --version-name "0.3.0"
 
 echo "=== 2. kotlinc ==="
 SOURCES=$(find "$PROJ/src/main/java" -name "*.kt" | tr '\n' ' ')
