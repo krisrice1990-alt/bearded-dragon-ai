@@ -554,9 +554,10 @@ class TestPanelHaRedesign(PanelStateCase):
         found = re.findall(r"<h2[^>]*>([^<]+)</h2>", text)
         # v1.12.2: the headings are grouped into tab panes, so
         # DOM order follows tab order — Live's sections first
-        # (Audio, then the v1.12.32 Diagnostics & downloads hub,
-        # which merged the old System + Diagnostics sections —
-        # Snapshots was removed from Live in v1.12.19, it lives
+        # (Audio only, since the logging consolidation moved
+        # the v1.12.32 Diagnostics & downloads hub off Live
+        # into Settings → Help & support — Snapshots was
+        # removed from Live in v1.12.19, it lives
         # in Teach only), then
         # Presence (its cards, then Today, Events, Behaviour,
         # Feeding — v1.12.3, owner's "main page ain't so
@@ -568,7 +569,6 @@ class TestPanelHaRedesign(PanelStateCase):
         # heading is added, removed or renamed — only grouped.
         self.assertEqual(found, [
             "Audio & handling",
-            "Diagnostics &amp; downloads",
             "Presence", "Today at a glance", "Events",
             "Behaviour history", "Feeding",
             # v1.12.8: the Snapshots gallery also lives in the
@@ -582,14 +582,16 @@ class TestPanelHaRedesign(PanelStateCase):
             "Sign in to Kaggle", "Zones",
             # v1.12.28: Settings AI toggles card (JS-built in
             # renderSettings, so it is last in served-text order).
-            "AI toggles"])
+            "AI toggles",
+            # Logging consolidation: the Help & support card is
+            # built right after the AI toggles card, so its
+            # heading is the page's last.
+            "Help &amp; support"])
         # The Audio & handling section sits first on Live;
-        # the hub heading follows it, replacing the old System
-        # and Diagnostics headings. The only Snapshots
-        # heading left is Teach's.
+        # the old hub heading is gone from the page entirely.
+        # The only Snapshots heading left is Teach's.
         self.assertEqual(text.count(">Snapshots</h2>"), 1)
-        self.assertLess(text.index(">Audio & handling</h2>"),
-                        text.index(">Diagnostics &amp; downloads</h2>"))
+        self.assertNotIn(">Diagnostics &amp; downloads</h2>", text)
         self.assertNotIn("<h2>System</h2>", text)
         self.assertNotIn("<h2>Diagnostics</h2>", text)
         # The moved sections sit under Presence, after its
@@ -664,10 +666,13 @@ class TestPanelHaRedesign(PanelStateCase):
         self.assertIn("background: var(--success-color)", text)
         self.assertIn(".askbtn.no {", text)
         self.assertIn("border-color: var(--warning-color)", text)
-        # Download / Copy everything are outlined, not primary
-        # (v1.12.34: the per-report Copy full report button is gone;
-        # Copy everything is the outlined copy control now).
-        self.assertIn('class="savebtn outline">Copy everything', text)
+        # The one support button is primary; Test camera
+        # connection is outlined (logging consolidation: the
+        # hub's Download / Copy everything pair is gone —
+        # Copy support report is the copy control now).
+        self.assertIn('class="savebtn">Copy support report', text)
+        self.assertIn(
+            'class="savebtn outline">Test camera connection', text)
         self.assertIn('class="savebtn outline"', text)
 
     def test_art_banner_is_small_and_hero_first(self):
@@ -728,7 +733,8 @@ class TestPanelHaRedesign(PanelStateCase):
         script = _PAGE_HTML.split("<script>", 1)[1].split("</script>", 1)[0]
         self.assertNotIn('$(\\"', script)
         for call in ('$("diagnostics")', '$("behaviour")',
-                     '$("feeding")', '$("diagmsg")', '$("feedmsg")'):
+                     '$("feeding")', '$("supportmsg")',
+                     '$("support-connmsg")', '$("feedmsg")'):
             self.assertIn(call, script)
 
 

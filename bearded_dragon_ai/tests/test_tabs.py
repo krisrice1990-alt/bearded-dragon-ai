@@ -61,10 +61,12 @@ TABS = ["live", "presence", "teach", "zones", "settings"]
 # Every content id the old scrolling page had, and the tab it
 # must live under now. Live keeps the live/status sections
 # (they have no tab of their own): the hero, camera status,
-# Audio & handling, System, Diagnostics. Snapshots was
+# Audio & handling. Snapshots was
 # removed from Live in v1.12.19 — it lives in Teach only.
-# Learning progress moved to the Diagnostics & downloads hub
-# on Live (v1.12.32): Teach keeps pointers only.
+# Diagnostics & downloads sat in a hub on Live (v1.12.32–34);
+# the logging consolidation moved every logging/report
+# control into the Help & support card in Settings (built on
+# demand with that pane, so its ids are not in this map).
 # Presence
 # holds the presence cards PLUS the sections that already
 # had a matching tab (v1.12.3, owner's "main page ain't so
@@ -75,7 +77,7 @@ TABS = ["live", "presence", "teach", "zones", "settings"]
 # test_settings_not_on_the_front_page) — its pane is built on
 # demand, and the node test proves it.
 PANE_CONTENT = {
-    "live": ["hero", "audio", "diagnostics", "hub"],  # v1.12.34: single-section hub; system + learning elements removed
+    "live": ["hero", "audio"],  # hub + diagnostics moved to Settings (Help & support card, logging consolidation)
     "presence": ["cards", "today", "events", "behaviour", "feeding"],
     "teach": ["teachlive", "askspot", "teachlist", "lessons",
               "teach", "teachsnaps"],

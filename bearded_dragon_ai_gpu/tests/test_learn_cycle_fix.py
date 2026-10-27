@@ -379,10 +379,12 @@ class PanelFixCase(unittest.TestCase):
         self.assertIn('if (s.last_error) line += " — " + s.last_error', text)
         self.assertIn("gate_report.reasons", text)
         # v1.12.34: endpoint stays server-side, the hub
-        # bundle pair replaces the per-report button.
+        # bundle pair replaced the per-report button; the
+        # logging consolidation then moved that pair into
+        # Settings → Help & support (Copy support report).
         self.assertNotIn('id="learn-copy-report"', text)
         self.assertIn("api/learn-report", text)
-        self.assertIn('id="bundle-copy"', text)
+        self.assertIn('id="support-copy"', text)
 
     def test_learn_report_failed(self):
         """Bug report: failed cycle shows error + gate, no key."""

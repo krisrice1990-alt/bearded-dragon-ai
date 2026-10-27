@@ -66,7 +66,7 @@ class CombinedZonesTests(unittest.TestCase):
     # Previous markers intact
     def test_previous_markers_intact(self):
         for needle in [
-            "Debugging and logs for this app",
+            "One tap copies a full report",
             "Rectangle ready",
             "has not changed",
             "Confirm moved view",

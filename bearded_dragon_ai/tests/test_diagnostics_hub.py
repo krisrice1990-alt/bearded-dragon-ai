@@ -1,10 +1,14 @@
-"""Diagnostics & Downloads hub: one hub, one bundle, no second renderer.
+"""Support bundle: one home, one bundle, no second renderer.
 
-Live > System + Diagnostics and Teach > learning/Learn reports are
-moved into one hub on Live; Teach keeps pointers only. The bundle
-assembles the existing generators in fixed order, with a final
-redaction pass. Nothing here invents a report: single-writer is
-proved by call counts, not by grepping source text.
+The bundle assembles the existing generators in fixed order, with
+a final redaction pass. Nothing here invents a report:
+single-writer is proved by call counts, not by grepping source
+text. Where the bundle's controls live has moved twice: the
+v1.12.32/34 hub on Live (one Download/Copy everything pair), then
+the logging consolidation — the hub and Teach's pointer buttons
+are gone, and the only controls are in Settings → Help & support
+(the "Copy support report" button, its quiet download link, and
+Test camera connection), built by buildSupportCard.
 """
 import os
 import re
@@ -68,60 +72,132 @@ class HubCase(unittest.TestCase):
         return found
 
 
-class TestHubSingleSection(HubCase):
-    """v1.12.34 correction: ONE hub section, not the 1.12.32 cards.
+class TestSupportConsolidation(HubCase):
+    """Logging consolidation (owner, 2026-10-27): ONE home.
 
-    The old TestHubMove asserted the multi-card layout (copyreport,
-    diagreport, learningreport, learn-copy-report, system, learning
-    elements on Live). That layout is exactly what the owner
-    corrected: one section, one Download everything, one Copy
-    everything, plus the evidence frame link. This test replaces
-    it — it is a layout-change update, not a weakening: the new
-    assertions are stricter about singularity than the old ones.
+    Replaces TestHubSingleSection (the v1.12.34 hub layout) —
+    a layout-change update, not a weakening: the singularity
+    discipline is kept and widened. The Live "Diagnostics &
+    downloads" hub is gone, Teach's two pointer buttons are
+    gone, and every logging/report control lives in one card —
+    Settings → Help & support, built by buildSupportCard like
+    the AI-toggles card (non-form, appended to the settings
+    host after the settings <form>). The bundle itself is
+    unchanged: its contents, order, redaction and token gate
+    stay pinned by the classes below.
     """
-    def test_hub_is_one_section_one_bundle_pair(self):
+    def test_live_and_teach_carry_no_logging_controls(self):
         panes = self._panes(_PAGE_HTML)
         live = panes["live"]
-        self.assertIn('id="hub"', live)
-        # Exactly one hub panelbox on Live: no second hub section.
-        self.assertEqual(live.count('id="hub"'), 1)
-        # Exactly one bundle pair in the whole page, both in the hub.
-        self.assertEqual(_PAGE_HTML.count('id="bundle-download"'), 1)
-        self.assertEqual(_PAGE_HTML.count('id="bundle-copy"'), 1)
-        self.assertIn('id="bundle-download"', live)
-        self.assertIn('id="bundle-copy"', live)
-        # Actions that make the bundle current stay in the hub.
-        self.assertIn('id="rundiag"', live)
-        self.assertIn('id="testconn"', live)
-        self.assertIn('id="diagnostics"', live)
-        self.assertIn('id="hub-diag-state"', live)
-        # Evidence frame link: not a report, not a second bundle.
-        self.assertEqual(_PAGE_HTML.count('id="frame-download"'), 1)
-        self.assertIn('id="frame-download"', live)
-        self.assertIn('href="frame.jpg"', live)
-        # No per-report download/copy buttons anywhere in the page.
+        for gone in ('id="hub"', 'id="rundiag"', 'id="testconn"',
+                     'id="bundle-download"', 'id="bundle-copy"',
+                     'id="diagnostics"', 'id="hub-diag-state"',
+                     'id="diagmsg"', 'id="bundlemsg"',
+                     'id="frame-download"',
+                     "Diagnostics &amp; downloads"):
+            self.assertNotIn(gone, live, gone + " must leave Live")
+        # The hub-era ids are gone from the whole page, and the
+        # per-report buttons stay gone (v1.12.34 discipline).
         for gone in ('id="copyreport"', 'id="diagreport"',
                      'id="learningreport"', 'id="learn-copy-report"',
                      'id="hub-model"', 'id="hub-crash"',
-                     'id="system"', 'id="learning"'):
+                     'id="system"', 'id="learning"',
+                     'id="rundiag"', 'id="testconn"',
+                     'id="bundle-download"', 'id="bundle-copy"',
+                     'id="hub"'):
             self.assertNotIn(gone, _PAGE_HTML, gone + " must be gone")
-        # No per-report button in Teach either: pointers only.
-        self.assertNotIn('id="bundle-download"', panes["teach"])
-        self.assertNotIn('id="bundle-copy"', panes["teach"])
-        self.assertGreaterEqual(panes["teach"].count("Open Diagnostics"), 2)
-        # Bundle link is relative (Ingress-safe), never absolute.
-        self.assertIn('href="api/diagnostics-bundle"', live)
-        self.assertNotIn('href="/api/diagnostics-bundle"', _PAGE_HTML)
-        # Hub carries no model-download control of its own.
+        # Teach: the pointer buttons are gone too — no jump
+        # buttons, and no report buttons of its own.
+        self.assertNotIn("Open Diagnostics", panes["teach"])
+        self.assertNotIn("Open Diagnostics", _PAGE_HTML)
+        self.assertNotIn('id="support-copy"', panes["teach"])
+        # Live carries no model-download control of its own
+        # (carried over from the hub test).
         self.assertNotIn("modeldownload", live)
 
-    def test_hub_js_wiring_present(self):
+    def test_support_card_is_the_one_home(self):
+        # Exactly one of each support control in the whole page.
+        # (The card's own id is a property assignment in
+        # buildSupportCard — card.id = "support-card" — pinned
+        # separately in the build test below.)
+        for one in ('id="support-copy"',
+                    'id="support-download"', 'id="support-testconn"',
+                    'id="supportmsg"', 'id="support-connmsg"',
+                    'id="support-diag-state"', 'id="diagnostics"',
+                    'id="frame-download"'):
+            self.assertEqual(_PAGE_HTML.count(one), 1, one)
+        self.assertEqual(
+            _PAGE_HTML.count('card.id = "support-card"'), 1)
+        # The one button: a real button (never a submit), with
+        # the plain label the owner approved.
+        self.assertIn(
+            '<button type="button" id="support-copy" '
+            'class="savebtn">Copy support report</button>',
+            _PAGE_HTML)
+        # The quiet download link: same bundle, relative
+        # (Ingress-safe), never absolute.
+        self.assertIn(
+            'id="support-download" href="api/diagnostics-bundle"',
+            _PAGE_HTML)
+        self.assertIn(">or download it as a file</a>", _PAGE_HTML)
+        self.assertNotIn('href="/api/diagnostics-bundle"', _PAGE_HTML)
+        # Evidence frame link rides along, unchanged.
+        self.assertIn('id="frame-download" href="frame.jpg"', _PAGE_HTML)
+        # Test camera connection lives in the same card.
+        self.assertIn('id="support-testconn"', _PAGE_HTML)
+        self.assertIn("Test camera connection", _PAGE_HTML)
+
+    def test_card_built_like_ai_toggles_outside_the_form(self):
         script = _PAGE_HTML.split("<script>", 1)[1].split("</script>", 1)[0]
-        self.assertIn("function renderHub(s){", script)
-        self.assertIn("async function copyBundle(){", script)
+        self.assertIn("function buildSupportCard(){", script)
+        build = script.split("function buildSupportCard(){", 1)[1]
+        build = build.split("function renderSettings", 1)[0]
+        # Appended to the settings host, like the toggles card.
+        self.assertIn('const host = $("settings");', build)
+        self.assertIn("host.appendChild(card);", build)
+        self.assertIn('card.id = "support-card"', build)
+        self.assertIn('if (!host || $("support-card")) return;', build)
+        # renderSettings builds it after the AI-toggles card,
+        # which is itself built after the form markup is set —
+        # the support card is the pane's last card, outside the
+        # settings <form>, so a save can never clobber it.
+        rs = script.split("function renderSettings(s){", 1)[1]
+        self.assertLess(rs.index('host.innerHTML = parts.join("");'),
+                        rs.index("buildAiTogglesCard();"))
+        self.assertLess(rs.index("buildAiTogglesCard();"),
+                        rs.index("buildSupportCard();"))
+        form_region = rs.split('host.innerHTML = parts.join("");')[0]
+        self.assertNotIn("support-card", form_region)
+
+    def test_support_js_wiring_present(self):
+        script = _PAGE_HTML.split("<script>", 1)[1].split("</script>", 1)[0]
+        self.assertIn("function renderSupport(s){", script)
+        self.assertIn("async function copySupportReport(){", script)
         self.assertIn('api/diagnostics-bundle?token=', script)
+        # Handlers bind at build time, in buildSupportCard.
+        self.assertIn(
+            'addEventListener("click", copySupportReport)', script)
+        self.assertIn('addEventListener("click", testConnection)',
+                      script)
+        # The hub-era functions are gone.
+        self.assertNotIn("function renderHub(", script)
+        self.assertNotIn("async function copyBundle(", script)
+        self.assertNotIn("async function runDiagnostics(", script)
+        # Live-event wiring is untouched by the move.
         self.assertIn("function liveLog(kind, detail){", script)
         self.assertIn('api/live-event', script)
+
+    def test_copy_flow_runs_checks_before_fetching_bundle(self):
+        # The one tap must refresh the checks FIRST, so the
+        # copied bundle is current: in copySupportReport, the
+        # diagnostics/run POST precedes the bundle fetch.
+        script = _PAGE_HTML.split("<script>", 1)[1].split("</script>", 1)[0]
+        flow = script.split("async function copySupportReport(){", 1)[1]
+        flow = flow.split("async function postForm", 1)[0]
+        self.assertLess(flow.index('postForm("diagnostics/run"'),
+                        flow.index("api/diagnostics-bundle?token="))
+        self.assertIn("navigator.clipboard", flow)
+        self.assertIn("writeText", flow)
 
 
 class TestLiveEventRing(HubCase):

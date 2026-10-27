@@ -188,18 +188,22 @@ module exists, in the narrowest shape that delivers it:
   was given. Display only: there is NO undo and no new
   write of any kind — the write count is unchanged. When no
   lessons exist yet, the list says so plainly.
-- Full app report (v1.9.0). A "Copy full report" button
-  under the System tiles fetches GET /api/report — a read
-  like /api/status on the same Ingress-authenticated
-  channel — and copies the plain-text whole-app report
-  (PanelState.full_report: detector + model SHA-256 from
-  disk, camera, presence/activity, zones, counts, all
-  non-secret settings, PC health, MQTT configuration, and
-  the problems the app knows about) to the clipboard, so
-  the owner can paste it to his AI for a check. Nothing
-  is posted anywhere; password-kind settings print "set" /
-  "not set" only, the form token is never included, and a
-  section the panel cannot fill says so.
+- Full app report (v1.9.0). The plain-text whole-app
+  report (PanelState.full_report: detector + model
+  SHA-256 from disk, camera, presence/activity, zones,
+  counts, all non-secret settings, PC health, MQTT
+  configuration, and the problems the app knows about) is
+  the first section of the diagnostics bundle. The
+  panel's one support control — Settings → Help & support
+  → "Copy support report" — runs the checks fresh, then
+  copies that bundle to the clipboard, so the owner can
+  paste it to his AI for a check; the same card offers
+  the bundle as a file download instead. GET /api/report
+  stays server-side for compatibility — a read like
+  /api/status on the same Ingress-authenticated channel.
+  Nothing is posted anywhere; password-kind settings
+  print "set" / "not set" only, the form token is never
+  included, and a section the panel cannot fill says so.
 - Draw the box (v1.6.0). The ask's third answer — "He's
   there — draw the box" — opens a draw mode on a STILL:
   for a live question the current live frame is frozen
@@ -1074,16 +1078,6 @@ _PAGE_HTML = r"""
     <p class="sub">The detector only measures how loud the room is — no audio is recorded or stored. A loud noise plus __PET_NAME__ appearing or disappearing is logged as a possible handling, never a certainty: sound alone cannot prove what made the noise.</p>
   </div>
 
-  <h2>Diagnostics &amp; downloads</h2>
-  <div class="panelbox" id="hub">
-    <p class="sub">Debugging and logs for this app — download or copy them all here. Tap Run all checks first, so the bundle is current.</p>
-    <div id="diagnostics"><span class="sub">Not run yet.</span></div>
-    <div class="reportrow"><button id="rundiag" type="button" class="savebtn">Run all checks</button><button id="testconn" type="button" class="savebtn">Test camera connection</button><span class="sub" id="diagmsg"></span></div>
-    <div class="reportrow"><a id="bundle-download" class="savebtn" href="api/diagnostics-bundle">Download everything</a><button type="button" id="bundle-copy" class="savebtn outline">Copy everything</button><span class="sub" id="bundlemsg"></span></div>
-    <p class="sub" id="hub-diag-state">Diagnostics: not run yet.</p>
-    <div class="reportrow"><a id="frame-download" class="savebtn outline" href="frame.jpg" download="bearded-dragon-latest-frame.jpg">Download latest frame</a><span class="sub">The frame the detector last saw — evidence to send with the bundle. 404 when no frame yet; never a faked picture.</span></div>
-  </div>
-
   </section>
 
   <section class="tabpane" id="tab-presence" role="tabpanel" aria-labelledby="tabbtn-presence" hidden>
@@ -1129,8 +1123,7 @@ _PAGE_HTML = r"""
 
   <h2>Learning progress</h2>
   <div class="panelbox">
-    <p class="sub">Diagnostics &amp; downloads are now in one place — the hub on Live has the learning report, with all the other reports.</p>
-    <div class="reportrow"><button type="button" class="savebtn outline" data-tab="live">Open Diagnostics &amp; downloads</button></div>
+    <p class="sub">Reports are now in one place — Settings → Help &amp; support has the learning report, with all the other reports.</p>
   </div>
 
   <h2 id="sec-learn">Sign in to Kaggle</h2>
@@ -1172,7 +1165,7 @@ _PAGE_HTML = r"""
         <button type="button" id="learn-logout" class="savebtn outline">Log out (wipes key)</button>
       </div>
     </form>
-    <p class="sub">The Learning switch is now in Settings → AI toggles. Signing in, retrain buttons, and the Learn report stay here.</p>
+    <p class="sub">The Learning switch is now in Settings → AI toggles. Signing in and the retrain buttons stay here — reports live in Settings → Help &amp; support.</p>
     <p class="sub">Test login checks the username and key you typed — it trains nothing and uploads nothing, and it saves nothing. Sign in saves them, then the app restarts to apply it, like a Settings save.</p>
     <div class="reportrow">
       <button type="button" id="learn-prepare" class="savebtn">Prepare package</button>
@@ -1182,7 +1175,6 @@ _PAGE_HTML = r"""
       <button type="button" id="learn-rollback" class="savebtn outline">Roll back model</button>
     </div>
     <p class="sub">Prepare package stages a local training package from the lessons you have taught — it uploads nothing. Approve installs a trained candidate (it refuses until training from the panel exists). Roll back restores the previous model.</p>
-    <div class="reportrow"><button type="button" class="savebtn outline" data-tab="live">Open Diagnostics &amp; downloads</button><span class="sub">All reports are in the hub on Live — Download everything / Copy everything.</span></div>
     </div>
   </div>
   </section>
@@ -2410,7 +2402,7 @@ function render(s){
   renderLessons(s);
   renderLearning(s);
   renderDiagnostics(s);
-  renderHub(s);
+  renderSupport(s);
   renderBehaviour(s);
   renderActivityToggle(s);
   renderAiToggles(s);
@@ -2477,7 +2469,33 @@ function renderBehaviour(s){
     html += missingZones.map(z => '<div class="sub">No ' + z[1] +
       ' zone drawn — ' + z[0] + ' time is not tracked.</div>').join("");
   }
-  if (hourly.length){
+  // Hide the empty report (owner's ask, 2026-10-27): when
+  // nothing actually happened, the breakdown is a page of
+  // zeros, so the tables and the timeline below do not render
+  // at all — only the zone notes above (setup honesty, not
+  // activity data) stay. Activity means any recorded zone /
+  // active / rest time or basking visit in anything the report
+  // would show (hourly rows and history days alike); unknown
+  // time NEVER counts — a day the camera watched but
+  // presence was never confirmed is still an empty day — and the
+  // timeline alone does not count either: it renders only
+  // when the counters show activity (a lone zone_exit on an
+  // otherwise all-zero day is still an empty report, exactly
+  // the screenshot that prompted this). Activity tracking OFF
+  // is untouched: with it off there is no tracker and no rows,
+  // so the "No behaviour history yet" case above already
+  // covers it, and the explicit check here keeps that promise
+  // even if rows were somehow present. The full report's
+  // Behaviour section applies the same rule (see full_report).
+  const actKeys = ["basking_s", "hide_s", "feed_s", "elsewhere_s",
+                   "active_s", "rest_s"];
+  const rowHasActivity = (row) =>
+    actKeys.some(k => (Number(row[k]) || 0) > 0) ||
+    (Number(row.basking_visits) || 0) > 0;
+  const showReport =
+    (s.settings && s.settings.activity_enabled === false) ||
+    hourly.some(rowHasActivity) || trend.some(rowHasActivity);
+  if (hourly.length && showReport){
     html += '<div class="sub">Today by hour (minutes' +
       (zoneHead ? " " + zoneHead : "") + ' / elsewhere / unknown):</div>' +
       hourly.map(h => '<div>' + String(h.hour).padStart(2, "0") + ':00 — ' +
@@ -2485,7 +2503,7 @@ function renderBehaviour(s){
         'elsewhere ' + (h.elsewhere_s / 60).toFixed(1) +
         ', unknown ' + (h.unknown_s / 60).toFixed(1) + '</div>').join("");
   }
-  if (trend.length){
+  if (trend.length && showReport){
     html += '<div class="sub">Last ' + trend.length + ' days (minutes' +
       (zoneHead ? " " + zoneHead : "") + ' / elsewhere / unknown / active / rest):</div>' +
       trend.map(d => '<div>' + esc(d.date) + ' — ' +
@@ -2495,7 +2513,7 @@ function renderBehaviour(s){
         ', active ' + (d.active_s / 60).toFixed(1) +
         ', rest ' + (d.rest_s / 60).toFixed(1) + '</div>').join("");
   }
-  if (timeline.length){
+  if (timeline.length && showReport){
     html += '<div class="sub">Timeline (newest first):</div>' +
       timeline.slice(0, 10).map(e => '<div>' + esc(e.ts || "") + ' — ' + esc(e.type) +
         (e.zone ? ' (' + esc(e.zone) + ')' : '') + ' — ' + esc(e.detail || "") + '</div>').join("");
@@ -2536,18 +2554,26 @@ function renderFeeding(s){
   el.querySelectorAll("[data-feed-yes]").forEach(b => b.addEventListener("click", () => confirmFeeding(b.getAttribute("data-feed-yes"), "yes")));
   el.querySelectorAll("[data-feed-no]").forEach(b => b.addEventListener("click", () => confirmFeeding(b.getAttribute("data-feed-no"), "no")));
 }
-function renderHub(s){
-  const dl = $("bundle-download");
+function renderSupport(s){
+  const dl = $("support-download");
   if (dl) dl.href = "api/diagnostics-bundle?token=" + encodeURIComponent(FORM_TOKEN);
-  const stateEl = $("hub-diag-state");
+  const stateEl = $("support-diag-state");
   if (stateEl){
     const d = s.diagnostics;
-    if (!d || !d.at) stateEl.textContent = "Diagnostics: not run yet — tap Run all checks first, so the bundle is current.";
+    if (!d || !d.at) stateEl.textContent = "Diagnostics: not run yet — tap Copy support report, so the report is current.";
     else stateEl.textContent = "Diagnostics last run: " + d.at + " — " + (d.summary || "");
   }
 }
-async function copyBundle(){
-  const msg = $("bundlemsg");
+async function copySupportReport(){
+  const msg = $("supportmsg");
+  if (msg) msg.textContent = "Running checks…";
+  try {
+    const out = await postForm("diagnostics/run", {});
+    if (!out.ok) throw new Error(out.message || "checks failed");
+  } catch (e) {
+    if (msg) msg.textContent = "Could not run the checks — the report was not copied.";
+    return;
+  }
   try {
     const r = await fetch("api/diagnostics-bundle?token=" + encodeURIComponent(FORM_TOKEN), {cache: "no-store"});
     if (!r.ok) throw new Error("bundle unavailable");
@@ -2559,10 +2585,11 @@ async function copyBundle(){
       ta.value = text; document.body.appendChild(ta);
       ta.select(); document.execCommand("copy"); ta.remove();
     }
-    if (msg) msg.textContent = "Copied everything — paste it to your AI.";
+    if (msg) msg.textContent = "Copied — paste it to your AI or attach it to a bug report.";
   } catch (e) {
-    if (msg) msg.textContent = "Could not copy the bundle.";
+    if (msg) msg.textContent = "Could not copy the report.";
   }
+  tick();
 }
 async function postForm(path, fields){
   const body = new URLSearchParams(fields);
@@ -2570,17 +2597,8 @@ async function postForm(path, fields){
   const r = await fetch(path, {method: "POST", body});
   return r.json();
 }
-async function runDiagnostics(){
-  const msg = $("diagmsg");
-  if (msg) msg.textContent = "Running checks…";
-  try {
-    const out = await postForm("diagnostics/run", {});
-    if (msg) msg.textContent = out.ok ? ("Done — " + (out.diagnostics.summary || "")) : (out.message || "Checks failed.");
-  } catch (e) { if (msg) msg.textContent = "Could not run checks."; }
-  tick();
-}
 async function testConnection(){
-  const msg = $("diagmsg");
+  const msg = $("support-connmsg");
   if (msg) msg.textContent = "Testing camera…";
   try {
     const out = await postForm("test-connection", {});
@@ -2596,10 +2614,11 @@ async function confirmFeeding(id, verdict){
   tick();
 }
 
-// Per-report copy buttons removed in the single-section hub
-// (v1.12.34): all reports are copied via Copy everything, which
-// uses the same diagnostics_bundle assembler as Download
-// everything. The /api/report and /api/learn-report endpoints
+// Support reports (consolidation): every report the panel
+// offers is the one diagnostics bundle, and the only control
+// for it is Settings → Help & support → Copy support report
+// (buildSupportCard), which runs the checks fresh before it
+// copies. The /api/report and /api/learn-report endpoints
 // stay server-side for compatibility.
 const SETTINGS_GROUPS = [
   {title: "Your pet", keys: ["pet_name"]},
@@ -2938,6 +2957,33 @@ function buildAiTogglesCard(){
   host.appendChild(card);
   bindAiToggles();
 }
+function buildSupportCard(){
+  // Help & support: the panel's one logging/reporting home.
+  // Built like the AI-toggles card — a non-form card appended
+  // to the settings host, AFTER the settings <form>, so a
+  // Settings save can never see or clobber it. Handlers bind
+  // here, once, at build time.
+  const host = $("settings");
+  if (!host || $("support-card")) return;
+  const card = document.createElement("div");
+  card.className = "panelbox"; card.id = "support-card";
+  card.innerHTML =
+    '<h2>Help &amp; support</h2>' +
+    '<p class="sub">One tap copies a full report of how the app is running — settings, camera, checks and recent problems, with no passwords — ready to paste to your AI or attach to a bug report.</p>' +
+    '<div class="reportrow"><button type="button" id="support-copy" class="savebtn">Copy support report</button><span class="sub" id="supportmsg"></span></div>' +
+    '<p class="sub"><a id="support-download" href="api/diagnostics-bundle">or download it as a file</a></p>' +
+    '<div class="reportrow"><button type="button" id="support-testconn" class="savebtn outline">Test camera connection</button><span class="sub" id="support-connmsg"></span></div>' +
+    '<div id="diagnostics"><span class="sub">Not run yet.</span></div>' +
+    '<p class="sub" id="support-diag-state">Diagnostics: not run yet.</p>' +
+    '<p class="sub"><a id="frame-download" href="frame.jpg" download="bearded-dragon-latest-frame.jpg">Download latest frame</a> — the frame the detector last saw, evidence to send with the report. 404 when no frame yet; never a faked picture.</p>';
+  host.appendChild(card);
+  const copyBtn = $("support-copy");
+  if (copyBtn) copyBtn.addEventListener("click", copySupportReport);
+  const connBtn = $("support-testconn");
+  if (connBtn) connBtn.addEventListener("click", testConnection);
+  const dl = $("support-download");
+  if (dl) dl.href = "api/diagnostics-bundle?token=" + encodeURIComponent(FORM_TOKEN);
+}
 function renderSettings(s){
   // Settings lives behind its tab (v1.12.2): until the owner
   // taps Settings, its pane does not exist — the tick must
@@ -3058,6 +3104,7 @@ function renderSettings(s){
   parts.push('<button type="submit" class="savebtn">Save settings</button></form>');
   host.innerHTML = parts.join("");
   buildAiTogglesCard();
+  buildSupportCard();
   document.querySelectorAll("[data-menu-toggle]").forEach(btn => {
     btn.addEventListener("click", () => {
       const body = btn.parentElement
@@ -5390,6 +5437,18 @@ function cageStableKey(objs, suggs){
       g.object_name || "", g.suggested_name || "",
       typeof g.score === "number" ? g.score : null]));
 }
+// Fast remove: ids whose Remove POST is still unanswered, and
+// the suggestions list last rendered (for stable keys). A tap
+// removes the card at once (optimistic), and a status tick
+// that lands before the POST settles must not bring the card
+// back: renderCageObjects renders cageVisibleObjects() only,
+// so an in-flight removal stays gone until the server's
+// answer settles it — ok keeps it gone, not-ok restores it.
+let cageRemovalsInFlight = {}, cageSuggsShown = [];
+function cageVisibleObjects(objs){
+  return (objs || []).filter(o =>
+    !cageRemovalsInFlight[String((o && o.id) || "")]);
+}
 function cageListHtml(objs){
   return objs.length ? objs.map(o =>
     '<div class="card"><div class="name">' + esc(o.name) + '</div>' +
@@ -5462,16 +5521,70 @@ function bindCageListButtons(){
   });
   document.querySelectorAll("[data-cage-remove]").forEach(btn => {
     btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-cage-remove");
+      if (cageRemovalsInFlight[id]) return;
+      cageRemovalsInFlight[id] = true;
       const msg = $("cageobjectsmsg");
-      const r = await fetch("api/cage-objects/remove", {method: "POST",
-        body: new URLSearchParams({token: FORM_TOKEN,
-          id: btn.getAttribute("data-cage-remove")})});
-      const out = await r.text().then(x => { try { return JSON.parse(x); }
-        catch (e) { return {ok: false,
-          message: "Server did not return JSON (HTTP " + r.status + ")."}; } });
+      // Optimistic removal: the button shows it is working
+      // and the card leaves the screen NOW, on the tap — it
+      // no longer sits there while the POST and then a whole
+      // extra status tick make their slow way back. The
+      // server's answer is still the word: not-ok or a failed
+      // request restores the card below, with the error shown.
+      btn.disabled = true;
+      btn.textContent = "Removing\u2026";
+      const card = btn.closest ? btn.closest(".card") : null;
+      const nextCard = card ? card.nextElementSibling : null;
+      if (card && card.parentNode) card.parentNode.removeChild(card);
+      if (msg){ msg.className = ""; msg.textContent = "Removing\u2026"; }
+      let out;
+      try {
+        const r = await fetch("api/cage-objects/remove", {method: "POST",
+          body: new URLSearchParams({token: FORM_TOKEN, id: id})});
+        out = await r.text().then(x => { try { return JSON.parse(x); }
+          catch (e) { return {ok: false,
+            message: "Server did not return JSON (HTTP " + r.status + ")."}; } });
+      } catch (e) {
+        out = {ok: false, message: "Remove failed \u2014 panel connection "
+          + "dropped. If the object is still in the list, try again."};
+      }
+      delete cageRemovalsInFlight[id];
       if (msg){ msg.className = out.ok ? "ok" : "err";
         msg.textContent = out.message || ""; }
-      if (out.ok){ cageKey = ""; tick(); }
+      if (out.ok){
+        // Settle from the POST's own answer: the route returns
+        // the post-removal list, so the page does not wait for
+        // a whole extra status fetch + full render cycle.
+        if (Array.isArray(out.cage_objects)){
+          const settled = cageVisibleObjects(out.cage_objects);
+          const listEl = $("cagelist");
+          if (listEl) listEl.innerHTML = cageListHtml(settled);
+          cageKey = cageStableKey(settled, cageSuggsShown);
+          bindCageListButtons();
+        } else { cageKey = ""; tick(); }
+      } else {
+        // Honest restore: the server still has the object, so
+        // its card comes back (same place when the list was
+        // not rebuilt meanwhile, button live again) and a
+        // tick reconciles the list with fresh status.
+        if (card){
+          btn.disabled = false;
+          btn.textContent = "Remove";
+          const listEl = $("cagelist");
+          if (listEl && !card.parentNode){
+            let already = false;
+            listEl.querySelectorAll("[data-cage-remove]").forEach(b => {
+              if (b.getAttribute("data-cage-remove") === id) already = true;
+            });
+            if (!already){
+              if (nextCard && nextCard.parentNode === listEl)
+                listEl.insertBefore(card, nextCard);
+              else listEl.appendChild(card);
+            }
+          }
+        }
+        cageKey = ""; tick();
+      }
     });
   });
 }
@@ -5661,8 +5774,10 @@ function renderCageObjects(s){
   if (!host) return;
   renderObjectMoveProposals();
   if (cageDraft || cageDragging) return;  // never yank a drag
-  const objs = Array.isArray(s.cage_objects) ? s.cage_objects : [];
+  const objs = cageVisibleObjects(
+    Array.isArray(s.cage_objects) ? s.cage_objects : []);
   const suggs = Array.isArray(s.object_suggestions) ? s.object_suggestions : [];
+  cageSuggsShown = suggs;
   if (!host.dataset.built){
     host.dataset.built = "1"; cageKey = "";
     host.innerHTML =
@@ -6179,10 +6294,6 @@ async function tick(){
   } catch (e) { /* next tick retries */ }
 }
 tick();
-const bundleCopyBtn = $("bundle-copy");
-if (bundleCopyBtn) bundleCopyBtn.addEventListener("click", copyBundle);
-const bundleDl = $("bundle-download");
-if (bundleDl) bundleDl.href = "api/diagnostics-bundle?token=" + encodeURIComponent(FORM_TOKEN);
 // Tabs (v1.12.2): the bar's buttons switch sections —
 // plain show/hide, no navigation, no page reload.
 document.querySelectorAll("[data-tab]").forEach(function(btn){
@@ -6190,10 +6301,6 @@ document.querySelectorAll("[data-tab]").forEach(function(btn){
     showTab(btn.getAttribute("data-tab"));
   });
 });
-const diagBtn = $("rundiag");
-if (diagBtn) diagBtn.addEventListener("click", runDiagnostics);
-const connBtn = $("testconn");
-if (connBtn) connBtn.addEventListener("click", testConnection);
 const checkNowBtn = $("checknow");
 if (checkNowBtn) checkNowBtn.addEventListener("click", async () => {
   const msg = $("checknowmsg");
@@ -10059,7 +10166,38 @@ class PanelState:
                 return [f"{key} {row.get(key + '_s', 0) / 60:.1f}"
                         for key in shown]
 
-            if hourly:
+            # Hide the empty report (owner's ask, 2026-10-27;
+            # mirrors renderBehaviour in the panel): when nothing
+            # actually happened, the tables and timeline below do
+            # not print at all — only the zone notes above (setup
+            # honesty, not activity data) stay. Activity means any
+            # recorded zone / active / rest time or basking visit
+            # in anything the report would show; unknown time
+            # NEVER counts, and the timeline alone does not count
+            # either (see renderBehaviour). Activity tracking OFF
+            # is untouched: no tracker means no rows, which is the
+            # "No behaviour history yet" case above, and the
+            # explicit check here keeps that promise regardless.
+            def _row_has_activity(row):
+                for _k in ("basking_s", "hide_s", "feed_s",
+                           "elsewhere_s", "active_s", "rest_s"):
+                    try:
+                        _v = float(row.get(_k) or 0)
+                    except (TypeError, ValueError):
+                        _v = 0.0
+                    if _v > 0:
+                        return True
+                try:
+                    return int(row.get("basking_visits") or 0) > 0
+                except (TypeError, ValueError):
+                    return False
+
+            show_report = (
+                settings.get("activity_enabled") is False
+                or any(_row_has_activity(r) for r in hourly)
+                or any(_row_has_activity(r) for r in trend))
+
+            if hourly and show_report:
                 head = " / ".join(shown + ["elsewhere", "unknown"])
                 line(f"Today by hour (minutes {head}):")
                 for h in hourly:
@@ -10070,7 +10208,7 @@ class PanelState:
                         f"unknown {h.get('unknown_s', 0) / 60:.1f}")
                     line(f"  {int(h.get('hour', 0)):02d}:00 — "
                          + ", ".join(parts))
-            if trend:
+            if trend and show_report:
                 head = " / ".join(
                     shown + ["elsewhere", "unknown", "active", "rest"])
                 line(f"Last {len(trend)} days (minutes {head}):")
@@ -10085,7 +10223,7 @@ class PanelState:
                     parts.append(
                         f"rest {d.get('rest_s', 0) / 60:.1f}")
                     line(f"  {d.get('date')} — " + ", ".join(parts))
-            if timeline:
+            if timeline and show_report:
                 line("Timeline (newest first):")
                 for entry in timeline[:10]:
                     line(f"  {entry.get('ts')}: {entry.get('type')} "
@@ -11379,7 +11517,9 @@ def _make_handler(state: PanelState):
                     return
                 ok, message = state.cage_remove(form.get("id", ""))
                 self._send_json(200 if ok else 400,
-                                {"ok": ok, "message": message})
+                                {"ok": ok, "message": message,
+                                 "cage_objects":
+                                     state.cage_objects_view()})
             elif path == "/api/camera-shift/check":
                 # Camera-shift auto-move, phase 1: run the
                 # shift estimate on the latest frame now.

@@ -103,7 +103,7 @@ class TestAiTogglesCard(AiTogglesCase):
         return html, js
 
     def test_old_spots_have_no_switches_but_have_pointers(self):
-        html, _js = self._page()
+        html, js = self._page()
         self.assertNotIn('id="learn-enabled-toggle"', html)
         self.assertNotIn('id="activity-enabled-toggle"', html)
         self.assertIn("Settings", html)
@@ -116,9 +116,13 @@ class TestAiTogglesCard(AiTogglesCase):
         self.assertIn('id="learn-prepare"', html)
         self.assertIn('id="learn-start"', html)
         # v1.12.34: the per-report Learn copy button is gone;
-        # the Learn report is copied via the hub bundle pair.
+        # the Learn report is copied via the bundle. The
+        # logging consolidation moved the bundle's controls
+        # into Settings → Help & support (Copy support report).
         self.assertNotIn('id="learn-copy-report"', html)
-        self.assertIn('id="bundle-copy"', html)
+        # The support button is script-built (Help & support
+        # card), so it lives in the page's script half.
+        self.assertIn('id="support-copy"', js)
 
     def test_settings_card_contains_both_switches(self):
         _html, js = self._page()

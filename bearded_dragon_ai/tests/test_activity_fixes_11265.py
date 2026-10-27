@@ -145,8 +145,20 @@ class HonestDisplayTests(TrackerCase):
 
     def test_full_report_names_undefined_zones_in_words(self):
         state, tracker = self.make_state()
-        tracker.observe(datetime.now().astimezone(), CLS, None,
-                        camera_ok=True)
+        # Fixture updated for the hide-empty rule (2026-10-27):
+        # this test's subject is the rendered table FORMAT, so
+        # its day now carries real basking activity — the old
+        # fixture (a single missed scan, an all-zero day) is an
+        # empty report under the new rule and renders no tables
+        # at all; that case is pinned by
+        # test_empty_behaviour_report instead. Every assertion
+        # below is unchanged.
+        now = datetime.now().astimezone()
+        t0 = now - timedelta(minutes=15)
+        tracker.observe(t0, CLS, BASK, confidence=0.9)
+        tracker.observe(t0 + timedelta(minutes=10), CLS, BASK,
+                        confidence=0.9)
+        tracker.observe(now, CLS, None, camera_ok=True)
         report = state.full_report()
         self.assertIn("No Hide zone drawn", report)
         self.assertIn("No Feed zone drawn", report)
@@ -168,7 +180,7 @@ function extract(name, next) {
   return script.slice(start, end);
 }
 const code = extract("renderBehaviour", "renderActivityToggle")
-           + extract("renderFeeding", "renderHub");
+           + extract("renderFeeding", "renderSupport");
 const els = {};
 function $(id) {
   return els[id] || (els[id] = {innerHTML: "",
