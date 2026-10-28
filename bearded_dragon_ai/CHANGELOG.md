@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.12.78 — Safer custom models and a clearer phone teaching flow
+
+Choosing a custom model now keeps that exact model and its matching label map
+instead of being overwritten by the built-in model-version choice. A proposed
+model is loaded and checked before its setting is saved, so an invalid model
+cannot replace the running configuration. Kaggle remains the default training
+route; an optional Local learning backend is available for a separately run
+local trainer.
+
+Teaching a detected dragon no longer files an unboxed positive answer. The
+panel offers “box is good” or “adjust box”, freezes the current frame, and
+saves a boxed lesson only after confirmation. Live settings also add a switch
+to hide cage-object outlines while keeping the dragon detection box visible.
+The phone Live view compresses the camera readout and detection pills so they
+do not cover as much of the picture. The GPU add-on is unchanged.
+
 ## 1.12.77 — Progress section in the panel
 
 The Teach tab gains a Progress section, mirroring the
