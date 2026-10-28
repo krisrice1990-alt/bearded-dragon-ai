@@ -250,4 +250,180 @@ class TeachLogicTest {
         t.onQueue(0)
         assertTrue(t.isComplete())
     }
+
+    // -- Teach on demand: requested rows (SPEC §14) -------------------------
+
+    @Test fun requestedWordingNeverBorrowsTheQuestions() {
+        assertEquals("The picture you asked for", TeachLogic.requestedTitle())
+        val sub = TeachLogic.requestedSubtitle("2026-10-27T21:05:00")
+        assertTrue(sub.contains("From the detector's camera"))
+        assertTrue(sub.contains("2026-10-27 21:05"))
+        assertTrue(sub.contains("didn't flag"))
+        // The honesty fence: no AI-uncertainty wording, no invented %.
+        assertFalse(sub.contains("wasn't sure"))
+        assertFalse(sub.contains("%"))
+        assertTrue(TeachLogic.requestedSubtitle(null).contains("Time unknown"))
+    }
+
+    private data class InboxRow(
+        val requested: Boolean, val state: String, val at: String?, val id: String)
+
+    @Test fun inboxSortPinsUnresolvedRequestedFirst() {
+        val rows = listOf(
+            InboxRow(false, TeachState.READY, "2026-10-27T21:20:00", "q_newest"),
+            InboxRow(true, TeachState.READY, "2026-10-27T21:05:00", "requested_20261027-210500"),
+            InboxRow(false, TeachState.READY, "2026-10-27T21:10:00", "q_mid"),
+            InboxRow(true, TeachState.READY, "2026-10-27T21:15:00", "requested_20261027-211500"))
+        val sorted = TeachLogic.sortInboxRows(
+            rows, { it.requested }, { it.state }, { it.at }, { it.id })
+        // Both requested rows lead (newest first among themselves),
+        // even though q_newest is newer than both; questions follow
+        // in the usual newest-first order.
+        assertEquals(
+            listOf("requested_20261027-211500", "requested_20261027-210500", "q_newest", "q_mid"),
+            sorted.map { it.id })
+    }
+
+    @Test fun inboxSortReleasesThePinOnceAnswered() {
+        val rows = listOf(
+            InboxRow(false, TeachState.READY, "2026-10-27T21:10:00", "q_mid"),
+            InboxRow(true, TeachState.ANSWERED_PENDING, "2026-10-27T21:05:00", "requested_a"),
+            InboxRow(true, TeachState.ANSWER_FAILED, "2026-10-27T21:01:00", "requested_failed"))
+        val sorted = TeachLogic.sortInboxRows(
+            rows, { it.requested }, { it.state }, { it.at }, { it.id })
+        // ANSWERED_PENDING releases the pin (it sorts by time among
+        // the rest); ANSWER_FAILED stays pinned — still unresolved,
+        // the owner may redraw.
+        assertEquals(listOf("requested_failed", "q_mid", "requested_a"), sorted.map { it.id })
+        assertTrue(TeachLogic.isPinnedRequested(true, TeachState.READY))
+        assertTrue(TeachLogic.isPinnedRequested(true, TeachState.ANSWER_FAILED))
+        assertFalse(TeachLogic.isPinnedRequested(true, TeachState.ANSWERED_PENDING))
+        assertFalse(TeachLogic.isPinnedRequested(true, TeachState.ANSWER_SENT))
+        assertFalse(TeachLogic.isPinnedRequested(false, TeachState.READY))
+    }
+
+    // -- Teach on demand: the request state machine (SPEC §14) --------------
+
+    private val t0 = 1_000_000L
+    private fun req(id: String = "req-1", at: Long = t0, qid: String? = null) =
+        TeachLogic.TeachRequest(id, at, qid)
+
+    private fun status(
+        status: String?, questionId: String? = null, reason: String? = null
+    ) = TeachContract.TeachRequestStatus("req-1", status, questionId, reason)
+
+    @Test fun requestPhases() {
+        assertEquals(TeachLogic.RequestPhase.IDLE, TeachLogic.requestPhase(null, t0))
+        assertEquals(TeachLogic.RequestPhase.WAITING_REPLY,
+            TeachLogic.requestPhase(req(), t0 + 1_000))
+        assertEquals(TeachLogic.RequestPhase.WAITING_ITEM,
+            TeachLogic.requestPhase(req(qid = "requested_20261027-210500"), t0 + 1_000))
+        // The deadline is 90 s: at exactly 90 s the wait still holds…
+        assertEquals(TeachLogic.RequestPhase.WAITING_REPLY,
+            TeachLogic.requestPhase(req(), t0 + TeachLogic.REQUEST_TIMEOUT_MS))
+        // …one millisecond past it, the request is expired — even
+        // with `sent` heard: the item never came.
+        assertEquals(TeachLogic.RequestPhase.EXPIRED,
+            TeachLogic.requestPhase(req(), t0 + TeachLogic.REQUEST_TIMEOUT_MS + 1))
+        assertEquals(TeachLogic.RequestPhase.EXPIRED,
+            TeachLogic.requestPhase(
+                req(qid = "requested_20261027-210500"),
+                t0 + TeachLogic.REQUEST_TIMEOUT_MS + 1))
+        assertEquals(90_000L, TeachLogic.REQUEST_TIMEOUT_MS)
+    }
+
+    @Test fun requestTapMintsOrReplaysNeverBoth() {
+        // Idle: mint with the fresh id and the tap time.
+        val mint = TeachLogic.requestTap(null, t0, "new-id") as TeachLogic.TapAction.Mint
+        assertEquals(TeachLogic.TeachRequest("new-id", t0, null), mint.request)
+        // Waiting: the SAME outstanding request replays — the
+        // double-tap lock. The offered new id is discarded.
+        val waiting = req()
+        val replay = TeachLogic.requestTap(
+            waiting, t0 + 5_000, "other-id") as TeachLogic.TapAction.Replay
+        assertEquals(waiting, replay.request)
+        // Waiting-for-item also locks.
+        val replay2 = TeachLogic.requestTap(
+            req(qid = "requested_20261027-210500"), t0 + 5_000, "other-id")
+        assertTrue(replay2 is TeachLogic.TapAction.Replay)
+        // Expired: retired by the tap — a NEW request is minted.
+        val remint = TeachLogic.requestTap(
+            req(), t0 + TeachLogic.REQUEST_TIMEOUT_MS + 1, "fresh-id")
+                as TeachLogic.TapAction.Mint
+        assertEquals("fresh-id", remint.request.requestId)
+        assertEquals(t0 + TeachLogic.REQUEST_TIMEOUT_MS + 1, remint.request.requestedAtMs)
+    }
+
+    @Test fun requestReplayDecision() {
+        // Once per run, only while unresolved and unexpired.
+        assertTrue(TeachLogic.shouldReplayRequest(req(), t0 + 1_000, replayedThisRun = false))
+        assertFalse(TeachLogic.shouldReplayRequest(req(), t0 + 1_000, replayedThisRun = true))
+        assertTrue(TeachLogic.shouldReplayRequest(
+            req(qid = "requested_20261027-210500"), t0 + 1_000, replayedThisRun = false))
+        assertFalse(TeachLogic.shouldReplayRequest(null, t0, replayedThisRun = false))
+        assertFalse(TeachLogic.shouldReplayRequest(
+            req(), t0 + TeachLogic.REQUEST_TIMEOUT_MS + 1, replayedThisRun = false))
+    }
+
+    @Test fun requestOutcomeSent() {
+        val sent = TeachLogic.outcomeForRequestStatus(status("sent", "requested_20261027-210500"))
+        assertEquals(TeachLogic.RequestOutcome.Sent("requested_20261027-210500"), sent)
+        // A `sent` with no usable item id cannot link anything: the
+        // wait is unchanged (the item or the deadline resolves it).
+        assertEquals(TeachLogic.RequestOutcome.StillWaiting,
+            TeachLogic.outcomeForRequestStatus(status("sent")))
+        assertEquals(TeachLogic.RequestOutcome.StillWaiting,
+            TeachLogic.outcomeForRequestStatus(status("sent", "bad/id")))
+    }
+
+    @Test fun requestOutcomeNoPictureAndRateLimited() {
+        val noPic = TeachLogic.outcomeForRequestStatus(
+            status("no_picture", reason = "No picture right now — the camera has not sent a new frame."))
+        assertEquals(TeachLogic.RequestOutcome.NoPicture(
+            "No picture right now — the camera has not sent a new frame."), noPic)
+        // Missing reason ⇒ the app's own plain default, never silence.
+        assertEquals(TeachLogic.RequestOutcome.NoPicture(TeachLogic.REQUEST_NO_PICTURE_DEFAULT),
+            TeachLogic.outcomeForRequestStatus(status("no_picture")))
+        assertTrue(TeachLogic.REQUEST_NO_PICTURE_DEFAULT.contains("couldn't get a picture"))
+        val limited = TeachLogic.outcomeForRequestStatus(
+            status("rate_limited", reason = "One picture at a time — give it a few seconds."))
+        assertEquals(TeachLogic.RequestOutcome.RateLimited(
+            "One picture at a time — give it a few seconds."), limited)
+        assertEquals(TeachLogic.RequestOutcome.RateLimited(TeachLogic.REQUEST_RATE_LIMITED_DEFAULT),
+            TeachLogic.outcomeForRequestStatus(status("rate_limited")))
+    }
+
+    @Test fun requestOutcomeErrorsFollowTheSharedPermanence() {
+        val pairing = TeachLogic.outcomeForRequestStatus(status(
+            "error", reason = "pairing token not recognised — connect again from Home Assistant"))
+        assertTrue(pairing is TeachLogic.RequestOutcome.FailedPermanent)
+        // The connect-again words pass through unchanged — they ARE
+        // the app's stale-pairing surface.
+        assertEquals("pairing token not recognised — connect again from Home Assistant",
+            (pairing as TeachLogic.RequestOutcome.FailedPermanent).note)
+        assertTrue(TeachLogic.outcomeForRequestStatus(
+            status("error", reason = "bad meta: unknown field"))
+            is TeachLogic.RequestOutcome.FailedPermanent)
+        val transient = TeachLogic.outcomeForRequestStatus(
+            status("error", reason = "could not save right now"))
+        assertEquals(TeachLogic.RequestOutcome.TransientError("could not save right now"), transient)
+        assertEquals(TeachLogic.RequestOutcome.TransientError(TeachLogic.REQUEST_ERROR_DEFAULT),
+            TeachLogic.outcomeForRequestStatus(status("error")))
+    }
+
+    @Test fun requestOutcomeIgnoresTheUnknown() {
+        // Unknown status words and malformed statuses never resolve
+        // or kill the wait; the 90 s deadline is the backstop.
+        assertEquals(TeachLogic.RequestOutcome.StillWaiting,
+            TeachLogic.outcomeForRequestStatus(status("mystery")))
+        assertEquals(TeachLogic.RequestOutcome.StillWaiting,
+            TeachLogic.outcomeForRequestStatus(status(null)))
+        assertEquals(TeachLogic.RequestOutcome.StillWaiting,
+            TeachLogic.outcomeForRequestStatus(null))
+    }
+
+    @Test fun requestTimeoutNoteIsPlain() {
+        assertEquals("The detector didn't send a picture — try again",
+            TeachLogic.REQUEST_TIMEOUT_NOTE)
+    }
 }
