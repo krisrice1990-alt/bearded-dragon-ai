@@ -412,7 +412,7 @@ object Ui {
         return row
     }
 
-    /** Stat tile: optional icon, big value, caption (Progress page, home card). */
+    /** Stat tile: optional icon, big value, caption (Home progress cards). */
     fun Activity.stat(
         value: String, caption: String, iconRes: Int? = null, iconColor: Int = AMBER
     ): LinearLayout {
@@ -486,7 +486,7 @@ object Ui {
 
     // -- Bottom tab bar (REDESIGN-DESIGN.md §B.5) -----------------------
 
-    enum class Tab { HOME, LESSONS, TEACH, PROGRESS, SETTINGS }
+    enum class Tab { HOME, LESSONS, TEACH, SETTINGS }
 
     /** [root] goes to setContentView; content goes in [column];
      *  [updateBadges] refreshes the Lessons/Teach counts in place. */
@@ -520,7 +520,7 @@ object Ui {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
         })
-        // Balanced horizontal padding: the five weight-1 cells divide
+        // Balanced horizontal padding: the four weight-1 cells divide
         // the PADDED width, so the tab group sits inside the screen
         // edges instead of running to them. The BG2 background still
         // fills the full width behind the padding.
@@ -560,7 +560,6 @@ object Ui {
             TabSpec(Tab.HOME, "ic_home", "Home", MainActivity::class.java),
             TabSpec(Tab.LESSONS, "ic_lessons", "Lessons", QueueActivity::class.java),
             TabSpec(Tab.TEACH, "ic_teach", "Teach", TeachListActivity::class.java),
-            TabSpec(Tab.PROGRESS, "ic_progress", "Progress", ProgressActivity::class.java),
             TabSpec(Tab.SETTINGS, "ic_settings", "Settings", SettingsActivity::class.java)
         )
         val badges = mutableMapOf<Tab, TextView>()
