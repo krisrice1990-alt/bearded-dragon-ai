@@ -112,7 +112,7 @@ class ProgressActivity : Activity() {
                         "Detector → “Connect the Dragon Learner app”.")
                 else -> append("Paired with ${pairing.haLabel}")
             }
-            settings.lastSyncAt?.let { append("\nLast lesson confirmed sent: $it") }
+            settings.lastSyncAt?.let { append("\nLast lesson confirmed sent: ${HumanTime.format(it)}") }
             append("\nApp version ${BuildInfo.VERSION}")
         }
     }
