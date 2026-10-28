@@ -43,6 +43,7 @@
         <activity android:name=".QueueActivity" android:exported="false" />
         <activity android:name=".TeachListActivity" android:exported="false" />
         <activity android:name=".TeachQuestionActivity" android:exported="false" />
+        <activity android:name=".ProgressActivity" android:exported="false" />
         <activity android:name=".SettingsActivity" android:exported="false" />
         <!-- Serves downloaded update APKs to the system installer and
              camera photos to the system camera app (framework-only
