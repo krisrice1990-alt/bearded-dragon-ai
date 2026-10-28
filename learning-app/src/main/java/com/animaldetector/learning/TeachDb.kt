@@ -27,7 +27,10 @@ data class TeachQuestion(
     val lastError: String? = null,
     val withdrawn: Boolean = false,
     val fingerprint: String = "",
-    val receivedAtMs: Long = 0L
+    val receivedAtMs: Long = 0L,
+    /** SPEC §14.4: this row is a picture the owner asked for (teach
+     *  on demand), not an AI question. From the meta's one field. */
+    val requested: Boolean = false
 ) {
     val hasMeta: Boolean get() = metaJson != null
     val hasSealed: Boolean get() = sealedPath != null
@@ -43,33 +46,24 @@ data class TeachQuestion(
  * only while the Outline screen is open on the question.
  */
 class TeachDb(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "teach.db", null, 1) {
+    SQLiteOpenHelper(context.applicationContext, "teach.db", null, DB_VERSION) {
 
     private val appContext: Context = context.applicationContext
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """CREATE TABLE questions(
-                question_id TEXT PRIMARY KEY,
-                captured_at TEXT,
-                confidence REAL,
-                meta_json TEXT,
-                sealed_path TEXT,
-                state TEXT NOT NULL DEFAULT 'awaiting_meta',
-                verdict TEXT,
-                box_x REAL, box_y REAL, box_w REAL, box_h REAL,
-                answered_at TEXT,
-                answer_attempts INTEGER NOT NULL DEFAULT 0,
-                last_error TEXT,
-                withdrawn INTEGER NOT NULL DEFAULT 0,
-                pairing_fingerprint TEXT NOT NULL DEFAULT '',
-                received_at INTEGER NOT NULL DEFAULT 0
-            )"""
-        )
-        db.execSQL("CREATE TABLE teach_state(key TEXT PRIMARY KEY, value TEXT)")
+        db.execSQL(CREATE_QUESTIONS_SQL)
+        db.execSQL(CREATE_STATE_SQL)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    /** v1 → v2 (teach on demand): the questions table gains the
+     *  `requested` marker column (SPEC §14.4). teach_state is a
+     *  key/value table in both versions — the request-state keys
+     *  need no migration, they simply start being written. */
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            for (sql in MIGRATION_1_TO_2) db.execSQL(sql)
+        }
+    }
 
     // -- rows -----------------------------------------------------------
 
@@ -93,6 +87,7 @@ class TeachDb(context: Context) :
         put("withdrawn", if (q.withdrawn) 1 else 0)
         put("pairing_fingerprint", q.fingerprint)
         put("received_at", q.receivedAtMs)
+        put("requested", if (q.requested) 1 else 0)
     }
 
     private fun fromCursor(c: Cursor): TeachQuestion {
@@ -120,7 +115,10 @@ class TeachDb(context: Context) :
             lastError = str("last_error"),
             withdrawn = c.getInt(c.getColumnIndexOrThrow("withdrawn")) != 0,
             fingerprint = str("pairing_fingerprint") ?: "",
-            receivedAtMs = c.getLong(c.getColumnIndexOrThrow("received_at"))
+            receivedAtMs = c.getLong(c.getColumnIndexOrThrow("received_at")),
+            // Defensive: a pre-v2-shaped cursor (should not occur —
+            // onUpgrade runs first) reads as an ordinary question.
+            requested = c.getColumnIndex("requested").let { i -> i >= 0 && c.getInt(i) != 0 }
         )
     }
 
@@ -173,13 +171,15 @@ class TeachDb(context: Context) :
             upsert(TeachQuestion(
                 questionId = id, capturedAt = meta.capturedAt, confidence = meta.confidence,
                 metaJson = metaJson, state = TeachState.AWAITING_FRAME,
-                fingerprint = fingerprint, receivedAtMs = now))
+                fingerprint = fingerprint, receivedAtMs = now,
+                requested = meta.requested))
         } else if (row.state == TeachState.AWAITING_META ||
             row.state == TeachState.AWAITING_FRAME ||
             row.state == TeachState.UNOPENABLE) {
             upsert(row.copy(
                 capturedAt = meta.capturedAt, confidence = meta.confidence,
-                metaJson = metaJson, receivedAtMs = now))
+                metaJson = metaJson, receivedAtMs = now,
+                requested = meta.requested))
         }
     }
 
@@ -294,6 +294,38 @@ class TeachDb(context: Context) :
         get() = stateGet("note")
         set(v) = statePut("note", v)
 
+    // -- teach on demand: the outstanding picture request (SPEC §14) -----
+    //
+    // Persisted in teach_state like everything else cross-run: the
+    // app can die mid-wait and must still know a request is out.
+    // Keyed on the phone's request_id; the add-on's `sent` status
+    // adds the question_id of the item it produced (the link).
+
+    fun outstandingRequest(): TeachLogic.TeachRequest? {
+        val id = stateGet(KEY_REQUEST_ID) ?: return null
+        val at = stateGet(KEY_REQUEST_AT_MS)?.toLongOrNull() ?: return null
+        return TeachLogic.TeachRequest(id, at, stateGet(KEY_REQUEST_QUESTION_ID))
+    }
+
+    fun setOutstandingRequest(request: TeachLogic.TeachRequest) {
+        statePut(KEY_REQUEST_ID, request.requestId)
+        statePut(KEY_REQUEST_AT_MS, request.requestedAtMs.toString())
+        statePut(KEY_REQUEST_QUESTION_ID, request.questionId)
+    }
+
+    fun clearOutstandingRequest() {
+        statePut(KEY_REQUEST_ID, null)
+        statePut(KEY_REQUEST_AT_MS, null)
+        statePut(KEY_REQUEST_QUESTION_ID, null)
+    }
+
+    /** The last request outcome's plain words for the list screen
+     *  (no picture / too soon / error / timeout). Cleared when a
+     *  new request is minted. */
+    var requestNote: String?
+        get() = stateGet(KEY_REQUEST_NOTE)
+        set(v) = statePut(KEY_REQUEST_NOTE, v)
+
     // -- pairing fingerprint + wipe ---------------------------------------
 
     fun fingerprint(): String = stateGet("pairing_fingerprint") ?: ""
@@ -321,6 +353,10 @@ class TeachDb(context: Context) :
         statePut("last_sync_at", null)
         statePut("last_sync_error", null)
         statePut("note", null)
+        // Request state is pairing-bound teach data too: a wiped
+        // pairing takes its outstanding request + note with it.
+        clearOutstandingRequest()
+        statePut(KEY_REQUEST_NOTE, null)
         teachDir(appContext).listFiles()?.forEach { it.delete() }
     }
 
@@ -336,6 +372,61 @@ class TeachDb(context: Context) :
     }
 
     companion object {
+        const val DB_VERSION = 2
+
+        // teach_state keys for the outstanding picture request.
+        const val KEY_REQUEST_ID = "request_id"
+        const val KEY_REQUEST_AT_MS = "request_at_ms"
+        const val KEY_REQUEST_QUESTION_ID = "request_question_id"
+        const val KEY_REQUEST_NOTE = "request_note"
+
+        /** The v2 questions shape (fresh installs create this). */
+        const val CREATE_QUESTIONS_SQL =
+            """CREATE TABLE questions(
+                question_id TEXT PRIMARY KEY,
+                captured_at TEXT,
+                confidence REAL,
+                meta_json TEXT,
+                sealed_path TEXT,
+                state TEXT NOT NULL DEFAULT 'awaiting_meta',
+                verdict TEXT,
+                box_x REAL, box_y REAL, box_w REAL, box_h REAL,
+                answered_at TEXT,
+                answer_attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                withdrawn INTEGER NOT NULL DEFAULT 0,
+                pairing_fingerprint TEXT NOT NULL DEFAULT '',
+                received_at INTEGER NOT NULL DEFAULT 0,
+                requested INTEGER NOT NULL DEFAULT 0
+            )"""
+
+        /** The shipped v1 questions shape — kept so the migration
+         *  test can build a genuine v1 fixture. */
+        const val CREATE_QUESTIONS_V1_SQL =
+            """CREATE TABLE questions(
+                question_id TEXT PRIMARY KEY,
+                captured_at TEXT,
+                confidence REAL,
+                meta_json TEXT,
+                sealed_path TEXT,
+                state TEXT NOT NULL DEFAULT 'awaiting_meta',
+                verdict TEXT,
+                box_x REAL, box_y REAL, box_w REAL, box_h REAL,
+                answered_at TEXT,
+                answer_attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                withdrawn INTEGER NOT NULL DEFAULT 0,
+                pairing_fingerprint TEXT NOT NULL DEFAULT '',
+                received_at INTEGER NOT NULL DEFAULT 0
+            )"""
+
+        const val CREATE_STATE_SQL =
+            "CREATE TABLE teach_state(key TEXT PRIMARY KEY, value TEXT)"
+
+        /** v1 → v2: exactly one additive column; rows are untouched. */
+        val MIGRATION_1_TO_2: List<String> = listOf(
+            "ALTER TABLE questions ADD COLUMN requested INTEGER NOT NULL DEFAULT 0")
+
         fun teachDir(context: Context): File =
             File(context.filesDir, "teach").apply { mkdirs() }
 
