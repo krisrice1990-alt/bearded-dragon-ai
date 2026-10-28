@@ -71,6 +71,7 @@ class SettingsActivity : Activity() {
                 text = "Automatic updates"
                 textSize = 15f
                 setTextColor(Ui.TEXT)
+                tintPalette()
                 isChecked = settings.updateAutoEnabled
                 setOnCheckedChangeListener { _, checked ->
                     settings.updateAutoEnabled = checked
@@ -127,7 +128,7 @@ class SettingsActivity : Activity() {
                 "Sends to: ${pairing.mqttHost}:${pairing.mqttPort}" +
                 (if (pairing.mqttTls) " (TLS)" else "") +
                 "\nPet: ${pairing.petDisplay()}" +
-                (settings.lastSyncAt?.let { "\nLast lesson confirmed sent: $it" } ?: "")
+                (settings.lastSyncAt?.let { "\nLast lesson confirmed sent: ${HumanTime.format(it)}" } ?: "")
         }
     }
 
@@ -164,7 +165,7 @@ class SettingsActivity : Activity() {
         } else {
             availableUpdate = null
             downloadButton.visibility = View.GONE
-            updateStatus.text = "Last checked: ${settings.updateLastChecked ?: "never"} — " +
+            updateStatus.text = "Last checked: ${settings.updateLastChecked?.let { HumanTime.format(it) } ?: "never"} — " +
                 "you're on the latest version we know of."
         }
     }
@@ -172,7 +173,7 @@ class SettingsActivity : Activity() {
     private fun showAvailableUpdate(info: UpdateInfo) {
         val size = if (info.sizeBytes > 0) " (${info.sizeBytes / 1024} KB download)" else ""
         updateStatus.text = "⬆ Update available: v${info.versionName}$size\n\n" +
-            "What's new:\n${info.changelog}\n\nPublished: ${info.publishedAt}"
+            "What's new:\n${info.changelog}\n\nPublished: ${HumanTime.format(info.publishedAt)}"
         downloadButton.visibility = View.VISIBLE
     }
 
@@ -186,7 +187,7 @@ class SettingsActivity : Activity() {
                 when (result) {
                     is UpdateChecker.FetchResult.Err -> {
                         if (manual) updateStatus.text = result.reason +
-                            " (Last checked: ${settings.updateLastChecked}.)"
+                            " (Last checked: ${settings.updateLastChecked?.let { HumanTime.format(it) }}.)"
                         refreshUpdateSectionSoft()
                     }
                     is UpdateChecker.FetchResult.Ok -> {
@@ -200,7 +201,7 @@ class SettingsActivity : Activity() {
                             availableUpdate = null
                             downloadButton.visibility = View.GONE
                             updateStatus.text = "You're up to date — v${BuildInfo.VERSION} " +
-                                "is the newest version (checked ${settings.updateLastChecked})."
+                                "is the newest version (checked ${settings.updateLastChecked?.let { HumanTime.format(it) }})."
                         }
                     }
                 }
