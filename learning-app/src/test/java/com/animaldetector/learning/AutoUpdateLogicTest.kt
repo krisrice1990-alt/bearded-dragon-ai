@@ -19,32 +19,61 @@ class AutoUpdateLogicTest {
         publishedAt = ""
     )
 
-    // -- shouldCheck: the 6 h scheduled-check cadence -------------------
+    // -- shouldAutoCheck: the gate is the switch alone (v0.4.4) ---------
+    // There is NO interval gate anymore: no gap constant, no
+    // last-check stamp in the decision. On = every open/resume
+    // evaluation (and the nightly job) checks; off = no automatic
+    // check ever runs.
 
-    @Test fun firstEverStartAlwaysChecks() {
-        assertTrue(AutoUpdateLogic.shouldCheck(null, 1_000_000L))
+    @Test fun switchOnAllowsAutomaticChecks() {
+        assertTrue(AutoUpdateLogic.shouldAutoCheck(true))
     }
 
-    @Test fun checkIsSkippedInsideTheGap() {
-        val last = 10_000_000L
-        assertFalse(AutoUpdateLogic.shouldCheck(last, last + 1))
-        assertFalse(AutoUpdateLogic.shouldCheck(
-            last, last + AutoUpdateLogic.CHECK_GAP_MS - 1))
+    @Test fun switchOffBlocksAllAutomaticChecks() {
+        assertFalse(AutoUpdateLogic.shouldAutoCheck(false))
     }
 
-    @Test fun checkRunsAtAndPastTheGapBoundary() {
-        val last = 10_000_000L
-        assertTrue(AutoUpdateLogic.shouldCheck(
-            last, last + AutoUpdateLogic.CHECK_GAP_MS))
-        assertTrue(AutoUpdateLogic.shouldCheck(
-            last, last + AutoUpdateLogic.CHECK_GAP_MS + 1))
-        assertTrue(AutoUpdateLogic.shouldCheck(
-            last, last + 24L * 60 * 60 * 1000))
+    // -- nightlyAction: the nightly job follows the switch --------------
+
+    @Test fun switchOnEnsuresTheNightlyJob() {
+        assertEquals(AutoUpdateLogic.NightlyAction.ENSURE,
+            AutoUpdateLogic.nightlyAction(true))
     }
 
-    @Test fun clockSkewBackwardsDoesNotTriggerACheck() {
-        val last = 10_000_000L
-        assertFalse(AutoUpdateLogic.shouldCheck(last, last - 5000L))
+    @Test fun switchOffCancelsTheNightlyJob() {
+        assertEquals(AutoUpdateLogic.NightlyAction.CANCEL,
+            AutoUpdateLogic.nightlyAction(false))
+    }
+
+    // -- decideStaged: the nightly job's staged download -----------------
+
+    @Test fun nothingStagedIsNoDecision() {
+        assertEquals(AutoUpdateLogic.StagedDecision.None,
+            AutoUpdateLogic.decideStaged(null, 16, 0))
+    }
+
+    @Test fun stagedNewerAndNeverOfferedPresents() {
+        assertEquals(AutoUpdateLogic.StagedDecision.Present(17),
+            AutoUpdateLogic.decideStaged(17, 16, 0))
+        // Still newer than a previous offer record for an older
+        // version: presents (the record is stamped at presentation,
+        // not at staging, so this was never presented).
+        assertEquals(AutoUpdateLogic.StagedDecision.Present(18),
+            AutoUpdateLogic.decideStaged(18, 16, 17))
+    }
+
+    @Test fun stagedAtOrBelowInstalledIsCleared() {
+        assertEquals(AutoUpdateLogic.StagedDecision.Clear,
+            AutoUpdateLogic.decideStaged(16, 16, 0))
+        assertEquals(AutoUpdateLogic.StagedDecision.Clear,
+            AutoUpdateLogic.decideStaged(15, 16, 0))
+    }
+
+    @Test fun stagedAlreadyOfferedIsClearedNotPresentedTwice() {
+        assertEquals(AutoUpdateLogic.StagedDecision.Clear,
+            AutoUpdateLogic.decideStaged(17, 16, 17))
+        assertEquals(AutoUpdateLogic.StagedDecision.Clear,
+            AutoUpdateLogic.decideStaged(17, 16, 18))
     }
 
     // -- decideOffer: once per version, switch-gated --------------------
