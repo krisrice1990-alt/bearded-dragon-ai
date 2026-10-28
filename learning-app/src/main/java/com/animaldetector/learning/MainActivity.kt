@@ -13,7 +13,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.File
-import kotlin.concurrent.thread
 
 /**
  * Home: the dashboard — pairing header + status card, then the
@@ -149,11 +148,27 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshHome()
-        runScheduledUpdateCheck()
+        // Scheduled update check (v0.4.4): the ONE entry point lives
+        // in AutoUpdateRunner and is also fired by LearningApp on
+        // every foreground return, on any screen; this call covers
+        // cold start and returns to Home, and registers the banner
+        // as the surface for a known update while Home is up.
+        AutoUpdateRunner.updateKnownListener = { info ->
+            runOnUiThread { showUpdateBanner(info) }
+        }
+        AutoUpdateRunner.evaluate(this)
         // Auto-send on app open (offline queue drains itself).
         SendRunner.kick(this) { refreshHome() }
         // Same for the teach inbox: a bounded sync session per kick.
         TeachRunner.kick(this) { refreshHome() }
+    }
+
+    override fun onPause() {
+        // Home is no longer the surface for a known update; a check
+        // that lands later still leaves the cached manifest, which
+        // the next resume (or Settings) surfaces.
+        AutoUpdateRunner.updateKnownListener = null
+        super.onPause()
     }
 
     /** Store a pairing delivered by the panel button/link, then verify it. */
@@ -327,120 +342,9 @@ class MainActivity : Activity() {
         }
     }
 
-    /**
-     * Scheduled update check (v0.4.0): runs on app start, and again
-     * when the app is opened at least 6 h after the last check
-     * (AutoUpdateLogic.shouldCheck; the manual Settings check ignores
-     * the gap). With automatic updates ON, a newer version is
-     * downloaded in the background, SHA-256-verified, and the
-     * installer is brought forward ONCE per version. With it OFF
-     * this is the old quiet check exactly: banner → cog screen, and
-     * nothing downloads by itself.
-     */
-    private fun runScheduledUpdateCheck() {
-        val now = System.currentTimeMillis()
-        if (!AutoUpdateLogic.shouldCheck(settings.updateLastCheckAtMs, now)) {
-            // Inside the gap: still surface an already-known update.
-            showCachedUpdateBanner()
-            return
-        }
-        settings.updateLastCheckAtMs = now
-        thread {
-            val info = UpdateChecker.fetchManifest() ?: return@thread
-            settings.updateLastChecked = IsoTime.nowIso()
-            if (!UpdateChecker.isNewer(info, BuildInfo.VERSION_CODE)) {
-                settings.updateManifestJson = null
-                return@thread
-            }
-            settings.updateManifestJson = manifestJsonOf(info)
-            when (AutoUpdateLogic.decideOffer(
-                settings.updateAutoEnabled, info, BuildInfo.VERSION_CODE,
-                settings.updateOfferedVersionCode)) {
-                is AutoUpdateLogic.OfferDecision.Offer ->
-                    autoDownloadAndOffer(info)
-                AutoUpdateLogic.OfferDecision.None ->
-                    runOnUiThread { showUpdateBanner(info) }
-            }
-        }
-    }
-
-    private fun showCachedUpdateBanner() {
-        val cached = settings.updateManifestJson
-            ?.let { UpdateChecker.parseManifest(it) } ?: return
-        if (UpdateChecker.isNewer(cached, BuildInfo.VERSION_CODE)) {
-            showUpdateBanner(cached)
-        }
-    }
-
     private fun showUpdateBanner(info: UpdateInfo) {
         updateBanner.text = "⬆ Update available: v${info.versionName} — tap to see what's new"
         updateBanner.visibility = View.VISIBLE
     }
 
-    /**
-     * The automatic offer, on the check's background thread. Only a
-     * SHA-verified download may fire the installer —
-     * AutoUpdateLogic.installDecision is the gate, and the offered
-     * record is persisted BEFORE the intent fires (a version never
-     * pops twice, even across restarts). Any failure writes a plain
-     * note into the Settings update area and waits for a later
-     * scheduled check; nothing nags in a loop.
-     */
-    private fun autoDownloadAndOffer(info: UpdateInfo) {
-        if (android.os.Build.VERSION.SDK_INT >= 26 &&
-            !packageManager.canRequestPackageInstalls()) {
-            // Android's one-time per-app install permission isn't
-            // granted yet: don't download, don't record the offer —
-            // leave the note and the manual path finishes the setup.
-            settings.updateAutoNote =
-                "Automatic updates found v${info.versionName}, but Android " +
-                    "needs you to allow installs from this app once before " +
-                    "it can be brought to you. Open Connection & updates → " +
-                    "Updates and tap “Download & install update” — Android " +
-                    "will show the permission. Nothing was downloaded."
-            return
-        }
-        try {
-            val file = UpdateChecker.downloadApk(info, File(cacheDir, "updates")) {}
-            val actual = UpdateChecker.sha256Hex(file)
-            if (!AutoUpdateLogic.installDecision(
-                    info, BuildInfo.VERSION_CODE,
-                    settings.updateOfferedVersionCode, actual)) {
-                file.delete()
-                settings.updateAutoNote =
-                    "An automatic update to v${info.versionName} was downloaded, " +
-                        "but it didn't match the fingerprint (SHA-256) in the " +
-                        "update feed, so it was deleted and NOT installed. " +
-                        "The next automatic check will try again."
-                return
-            }
-            settings.updateOfferedVersionCode = AutoUpdateLogic.recordOffered(
-                settings.updateOfferedVersionCode, info.versionCode)
-            settings.updateAutoNote = null
-            runOnUiThread {
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(ApkProvider.uriFor(file),
-                        "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                try {
-                    startActivity(intent)
-                } catch (e: Exception) {
-                    // The banner → Settings path still offers it manually.
-                }
-            }
-        } catch (e: Exception) {
-            settings.updateAutoNote =
-                "An automatic update to v${info.versionName} couldn't be " +
-                    "downloaded (${e.message ?: "connection lost"}). Nothing " +
-                    "was installed; the next automatic check will try again."
-        }
-    }
-
-    private fun manifestJsonOf(info: UpdateInfo): String =
-        "{\"version_name\":\"${info.versionName}\",\"version_code\":${info.versionCode}," +
-            "\"apk_url\":\"${info.apkUrl}\",\"sha256\":\"${info.sha256}\"," +
-            "\"size_bytes\":${info.sizeBytes},\"published_at\":\"${info.publishedAt}\"," +
-            "\"changelog\":\"${info.changelog.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"}"
 }
