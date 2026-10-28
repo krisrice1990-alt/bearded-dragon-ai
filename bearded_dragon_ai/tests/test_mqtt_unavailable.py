@@ -148,6 +148,7 @@ class FakePublisher:
         self.phone_lessons_handler = None
         self.teach_handler = None
         self.teach_reconnect = None
+        self.teach_request_handler = None
 
     def connect(self):
         if self.fail:
@@ -165,13 +166,18 @@ class FakePublisher:
     def publish_phone_ack(self, event_id, ack):
         pass
 
-    def enable_teach(self, handler, on_reconnect=None):
+    def enable_teach(self, handler, on_reconnect=None,
+                     request_handler=None):
         # Teach contract v1: main() wires teach-to-phone onto the
         # publisher the same way; the stand-in records the
-        # handler and swallows the teach publishes the sync
+        # handlers and swallows the teach publishes the sync
         # engine makes against it.
         self.teach_handler = handler
         self.teach_reconnect = on_reconnect
+        self.teach_request_handler = request_handler
+
+    def publish_teach_request_status(self, request_id, status):
+        pass
 
     def publish_teach_ack(self, question_id, ack):
         pass

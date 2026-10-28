@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.72 — Teach on demand (GPU variant, version unchanged)
+
+The main variant's 1.12.72 lets a paired phone ask the detector for the camera's current picture and outline it as a teach lesson. This variant does not have the phone teach features and is unchanged, but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.71 — Teach-to-phone wiring restored (GPU variant, version unchanged)
 
 The main variant's 1.12.71 restores the teach-to-phone startup wiring that a stacking error dropped in 1.12.69. This variant never had that feature and is unchanged, but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.

@@ -56,6 +56,20 @@ exactly what this seals:
   tag = HMAC(K_mac, b"teach/v1" || nonce || ciphertext);
   nonce/tag ride in the meta as base64url WITHOUT padding.
 
+Teach on demand (SPEC §14): the phone can also ASK for a
+picture — one small request message on teach/v1/request/<id>;
+the add-on grabs the detector pipeline's current frame (never
+a stale cache: age must be <= FRESH_FRAME_MAX_AGE_S), registers
+it as requested_<ts>.jpg in the same dir, and from there it is
+an ordinary teach item — same sync window, same sealed
+publishing (its meta alone carries "requested": true), same
+answers, same filing. Every request gets exactly one status on
+teach/v1/request_status/<id>: sent / no_picture /
+rate_limited / error. At most one requested item waits at a
+time; a new accepted request replaces it. Requested items are
+the phone's only — the panel's queue (feedback.list_unanswered)
+never sees them.
+
 Discipline mirrors phone_lessons: malformed messages are logged
 and dropped or error-acked; nothing here raises into the MQTT
 callback thread. Training data only — detection, presence and
@@ -92,18 +106,37 @@ SYNC_INTERVAL_S = 15
 SEAL_ALG = "hmac-sha256-ctr+etm/v1"
 _NONCE_BYTES = 16
 
+#: Teach on demand (SPEC §14): the rate limit between accepted
+#: requests, the freshness bound for the grabbed frame, and how
+#: many request outcomes are remembered for idempotent replays.
+REQUEST_MIN_INTERVAL_S = 5.0
+FRESH_FRAME_MAX_AGE_S = 30.0
+REQUEST_MEMORY = 8
+
 _VERDICTS = ("yes", "no", "boxed")
 _ANSWER_FIELDS = {
     "type", "version", "question_id", "pairing_token",
     "answered_at", "verdict", "box",
 }
+_REQUEST_FIELDS = {
+    "type", "version", "request_id", "pairing_token", "requested_at",
+}
 
-# A question_id is the stem of a collector filename
-# (feedback._FRAME_RE without the .jpg): topic-safe by shape.
+# A question_id is the stem of a teach frame's filename: a
+# collector uncertain frame (feedback._FRAME_RE without the
+# .jpg) or a requested frame (SPEC §14.4). Topic-safe by shape.
 _QUESTION_ID_RE = re.compile(
-    r"^uncertain_\d{8}-\d{6}_\d+(?:\.\d+)?(?:_\d+)?$")
+    r"^(?:uncertain_\d{8}-\d{6}_\d+(?:\.\d+)?"
+    r"|requested_\d{8}-\d{6})(?:_\d+)?$")
+_REQUESTED_NAME_RE = re.compile(
+    r"^requested_(?P<date>\d{8})-(?P<time>\d{6})(?:_\d+)?\.jpg$")
 _TOPIC_RE = re.compile(
     r"^animal_detector/[^/]+/teach/v1/answer/([^/]+)$")
+_REQUEST_TOPIC_RE = re.compile(
+    r"^animal_detector/[^/]+/teach/v1/request/([^/]+)$")
+# The request_id shape — the same one the phone generates for
+# v2 lesson events (phone_lessons._EVENT_ID_RE).
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$")
 _EXIF_ORIENTATION_TAG = 0x0112
 
 
@@ -123,6 +156,14 @@ class SkipQuestion(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
 
 
 # ------------------------------------------------------------------
@@ -282,10 +323,165 @@ def make_view_copy(data: bytes):
 
 
 def question_id_for(entry: dict) -> str:
-    """The contract id for one list_unanswered() entry."""
+    """The contract id for one teach listing entry."""
     filename = str(entry.get("filename") or "")
     return filename[:-len(".jpg")] if filename.endswith(".jpg") \
         else filename
+
+
+def _requested_entry(path: str):
+    """One requested frame's listing entry, or None when the
+    file is not a requested frame (or vanished mid-listing).
+
+    Same shape as feedback.list_unanswered entries, plus
+    "requested": True; timestamp parsed from the filename
+    (registration time), confidence always None — a requested
+    frame has no near-miss confidence and none is invented.
+    """
+    filename = os.path.basename(path)
+    match = _REQUESTED_NAME_RE.match(filename)
+    if not match:
+        return None
+    date, time_ = match.group("date"), match.group("time")
+    timestamp = (
+        f"{date[0:4]}-{date[4:6]}-{date[6:8]}"
+        f"T{time_[0:2]}:{time_[2:4]}:{time_[4:6]}")
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return None
+    return {
+        "path": path,
+        "filename": filename,
+        "timestamp": timestamp,
+        "confidence": None,
+        "mtime": mtime,
+        "requested": True,
+    }
+
+
+# The request_id registry (SPEC §14.10): which phone
+# request minted each waiting requested frame, persisted
+# beside the frames so the meta echo survives restarts.
+_REQUESTED_INDEX_NAME = "requested_index.json"
+
+
+def _requested_index_path(uncertain_dir: str) -> str:
+    return os.path.join(str(uncertain_dir), _REQUESTED_INDEX_NAME)
+
+
+def _load_requested_index(uncertain_dir: str) -> dict:
+    try:
+        with open(_requested_index_path(uncertain_dir),
+                  encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): str(v) for k, v in data.items()
+            if isinstance(v, str)}
+
+
+def _save_requested_index(uncertain_dir: str, index: dict) -> None:
+    path = _requested_index_path(uncertain_dir)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(index, fh)
+        os.replace(tmp, path)
+    except OSError:
+        log.warning("could not save the requested-frame index")
+
+
+def _prune_requested_index(uncertain_dir: str, live_qids) -> None:
+    index = _load_requested_index(uncertain_dir)
+    pruned = {q: r for q, r in index.items() if q in live_qids}
+    if pruned != index:
+        _save_requested_index(uncertain_dir, pruned)
+
+
+def _forget_request_id(uncertain_dir: str, question_id_: str) -> None:
+    """Drop one registry entry (a registration that failed its
+    pre-flight): an emptied registry file is removed, so a
+    failed request leaves nothing behind at all."""
+    index = _load_requested_index(uncertain_dir)
+    if question_id_ not in index:
+        return
+    del index[question_id_]
+    if index:
+        _save_requested_index(uncertain_dir, index)
+    else:
+        _remove_quietly(_requested_index_path(uncertain_dir))
+
+
+def list_requested(uncertain_dir: str) -> list[dict]:
+    """The waiting requested frames, newest first (SPEC §14).
+    Each entry carries "request_id" when the registry knows
+    which request minted it (§14.10)."""
+    import glob as _glob
+    entries = []
+    if uncertain_dir:
+        index = _load_requested_index(uncertain_dir)
+        for path in _glob.glob(
+                os.path.join(str(uncertain_dir), "requested_*.jpg")):
+            if not os.path.isfile(path):
+                continue
+            entry = _requested_entry(path)
+            if entry is not None:
+                request_id = index.get(question_id_for(entry))
+                if request_id:
+                    entry["request_id"] = request_id
+                entries.append(entry)
+    entries.sort(key=lambda e: (e["mtime"], e["filename"]),
+                 reverse=True)
+    return entries
+
+
+def list_teach_frames(uncertain_dir: str) -> list[dict]:
+    """The phone queue's full listing: the panel's unanswered
+    questions (feedback.list_unanswered, marked
+    "requested": False) merged with the requested frames,
+    newest first — ONE queue for the sync cap and the
+    handler's resolution. The panel's own listing is never
+    widened; this merge lives here, for the phone only."""
+    merged = []
+    for entry in feedback.list_unanswered(uncertain_dir):
+        entry = dict(entry)
+        entry["requested"] = False
+        merged.append(entry)
+    merged.extend(list_requested(uncertain_dir))
+    merged.sort(key=lambda e: (e["mtime"], e["filename"]),
+                reverse=True)
+    return merged
+
+
+def save_requested_frame(uncertain_dir: str, data: bytes,
+                         request_id: str | None = None) -> dict:
+    """Register one grabbed frame as a requested teach item:
+    the original bytes saved as requested_<ts>.jpg (collector
+    naming, collision suffix), returning its listing entry.
+    The minting request_id is recorded in the registry so
+    the item's meta can echo it (§14.10)."""
+    os.makedirs(str(uncertain_dir), exist_ok=True)
+    ts = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+    base = os.path.join(str(uncertain_dir), f"requested_{ts}.jpg")
+    path = base
+    n = 1
+    while os.path.exists(path):
+        path = base[:-len(".jpg")] + f"_{n}.jpg"
+        n += 1
+    with open(path, "wb") as fh:
+        fh.write(data)
+    entry = _requested_entry(path)
+    if entry is None:  # the name we just wrote always parses
+        raise OSError(f"could not register requested frame {path}")
+    if request_id:
+        index = _load_requested_index(uncertain_dir)
+        index[question_id_for(entry)] = request_id
+        _save_requested_index(uncertain_dir, index)
+        entry["request_id"] = request_id
+    return entry
 
 
 def build_question(entry: dict, pairing_token: str):
@@ -319,6 +515,15 @@ def build_question(entry: dict, pairing_token: str):
         },
         "frame": {"width": frame_size[0], "height": frame_size[1]},
     }
+    if entry.get("requested"):
+        # SPEC §14.4: the one meta addition — present ONLY on
+        # requested items, so the phone can label the item as
+        # the picture its owner asked for.
+        meta["requested"] = True
+        if entry.get("request_id"):
+            # SPEC §14.10: the correlation echo — which phone
+            # request minted this picture.
+            meta["request_id"] = entry["request_id"]
     return sealed["ciphertext"], meta
 
 
@@ -345,11 +550,12 @@ def build_teach_ack(question_id: str, status: str,
 def load_answered_question_ids(feedback_root: str) -> set:
     """Question ids already answered, rebuilt from verdicts.jsonl.
 
-    A panel or phone filing of an uncertain frame records the
-    frame's path as source_frame; its basename is the collector
-    filename, whose stem is the question id. Snapshot/live/phone
-    filings name other files and never match the collector
-    pattern, so they cannot masquerade as Teach answers."""
+    A panel or phone filing of a teach frame records the
+    frame's path as source_frame; its basename is the frame's
+    filename (uncertain_* or requested_*), whose stem is the
+    question id. Snapshot/live/phone filings name other files
+    and never match either teach pattern, so they cannot
+    masquerade as Teach answers."""
     answered = set()
     index_path = os.path.join(str(feedback_root), "verdicts.jsonl")
     try:
@@ -573,12 +779,12 @@ class TeachAnswerHandler:
         ack(question_id, build_teach_ack(question_id, "filed"))
 
     def _resolve(self, question_id: str):
-        """The live list_unanswered() entry for one id, or None.
+        """The live teach-listing entry for one id, or None.
 
         The id is only ever MATCHED against a fresh listing —
         never turned into a filesystem path directly."""
         filename = question_id + ".jpg"
-        for entry in feedback.list_unanswered(self._uncertain_dir):
+        for entry in list_teach_frames(self._uncertain_dir):
             if entry["filename"] == filename:
                 return entry
         return None
@@ -601,7 +807,8 @@ class TeachQuestionSync:
     ``publisher`` is the MqttPublisher (or a test fake) with the
     publish_teach_* / withdraw_teach_question methods. A pass:
 
-      1. lists the true queue (feedback.list_unanswered),
+      1. lists the true queue (list_teach_frames — questions
+         plus requested items, SPEC §14.1),
       2. computes the desired set — the newest TEACH_PUSH_CAP
          publishable questions (skips never consume a slot),
       3. issues ALL question/meta publishes and tombstones,
@@ -638,7 +845,10 @@ class TeachQuestionSync:
     def _sync_pass(self, force_republish: bool) -> dict:
         token = self._token_provider()
         fingerprint = token_fingerprint(token)
-        entries = feedback.list_unanswered(self._uncertain_dir)
+        entries = list_teach_frames(self._uncertain_dir)
+        _prune_requested_index(
+            self._uncertain_dir,
+            {question_id_for(e) for e in entries if e.get("requested")})
         awaiting = len(entries)
         desired: dict = {}   # qid -> (entry, sig)
         publish: list = []   # (entry, sig) needing (re)publish
@@ -706,7 +916,7 @@ class TeachQuestionSync:
                 if question_id in self._published:
                     self._publisher.withdraw_teach_question(question_id)
                     del self._published[question_id]
-                awaiting = len(feedback.list_unanswered(
+                awaiting = len(list_teach_frames(
                     self._uncertain_dir))
                 pushed = len(self._published)
                 if (awaiting, pushed) != self._last_queue:
@@ -738,7 +948,7 @@ class TeachQuestionSync:
 
     def _stats_locked(self, awaiting) -> dict:
         if awaiting is None:
-            awaiting = len(feedback.list_unanswered(self._uncertain_dir))
+            awaiting = len(list_teach_frames(self._uncertain_dir))
         skipped = {}
         for _qid, (_s, _m, reason) in self._skipped.items():
             skipped[reason] = skipped.get(reason, 0) + 1
@@ -751,3 +961,232 @@ class TeachQuestionSync:
             "sync_passes": self._passes,
             "last_sync_at": self._last_sync_at,
         }
+
+
+# ------------------------------------------------------------------
+# Teach on demand — the request handler (SPEC §14)
+# ------------------------------------------------------------------
+
+def build_request_status(request_id: str, status: str,
+                         reason: str | None = None,
+                         question_id: str | None = None) -> dict:
+    """One request-status payload (§14.6)."""
+    payload = {"request_id": request_id, "status": status}
+    if question_id:
+        payload["question_id"] = question_id
+    if reason:
+        payload["reason"] = reason
+    return payload
+
+
+def parse_request_topic(topic: str):
+    """The request_id from a teach/v1 request topic, else None."""
+    match = _REQUEST_TOPIC_RE.match(str(topic or ""))
+    return match.group(1) if match else None
+
+
+def validate_request(raw, expected_token: str) -> dict:
+    """Validate one request message (bytes or dict) ->
+    {"request_id"}. Same discipline as validate_answer: the
+    pairing token is checked first, right after the JSON
+    parse; every permanent rejection carries one of the
+    phone's known reason prefixes."""
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            raw = json.loads(bytes(raw).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise TeachError("malformed: request is not valid JSON")
+    if not isinstance(raw, dict):
+        raise TeachError("bad meta: request is not a JSON object")
+    token = raw.get("pairing_token")
+    if not isinstance(token, str) or not expected_token \
+            or not hmac.compare_digest(token, expected_token):
+        raise TeachError(
+            "pairing token not recognised — connect again from "
+            "Home Assistant")
+    unknown = set(raw) - _REQUEST_FIELDS
+    if unknown:
+        raise TeachError(
+            "bad meta: unexpected field(s): "
+            f"{', '.join(sorted(unknown))}")
+    if raw.get("type") != "teach_request":
+        raise TeachError("bad meta: type is not teach_request")
+    if raw.get("version") != 1:
+        raise TeachError("bad meta: version is not 1")
+    request_id = raw.get("request_id")
+    if not isinstance(request_id, str) \
+            or not _REQUEST_ID_RE.match(request_id):
+        raise TeachError("bad meta: request_id is missing or malformed")
+    requested_at = raw.get("requested_at")
+    if requested_at is not None and not isinstance(requested_at, str):
+        raise TeachError("bad meta: requested_at is malformed")
+    return {"request_id": request_id}
+
+
+class TeachRequestHandler:
+    """Answers the phone's "send me the current picture" asks.
+
+    ``frame_provider`` is set by main once the worker/panel
+    exist: a zero-arg callable returning (jpeg_bytes, age_s)
+    for the pipeline's current frame, or None when there is
+    no current frame. ``on_registered`` (also set by main) is
+    invoked after a successful registration — main wires it
+    to the sync engine so the item publishes at once instead
+    of waiting for the poll. Thread-safe; never raises into
+    the MQTT callback thread. Every handled request produces
+    exactly one status via the ``status`` callable given to
+    handle() (request_id, status_dict).
+    """
+
+    def __init__(self, uncertain_dir: str, token_provider,
+                 clock=time.monotonic):
+        self._uncertain_dir = str(uncertain_dir)
+        self._token_provider = token_provider
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._recent: dict = {}   # request_id -> status dict
+        self._last_accept: float | None = None
+        self.frame_provider = None
+        self.on_registered = None
+        self._registered_count = 0
+
+    def handle(self, topic: str, payload, status) -> None:
+        """One inbound teach/v1 request. Never raises."""
+        try:
+            self._handle(topic, payload, status)
+        except Exception:
+            log.exception("teach request handling failed for %s", topic)
+
+    def _handle(self, topic: str, payload, status) -> None:
+        request_id = parse_request_topic(topic)
+        if request_id is None:
+            log.warning("teach request on unexpected topic %s — dropped",
+                        topic)
+            return
+        if not _REQUEST_ID_RE.match(request_id):
+            log.warning("teach request with malformed id — dropped")
+            return
+        try:
+            request = validate_request(payload, self._token_provider())
+        except TeachError as exc:
+            reason = str(exc)
+            if reason.startswith("pairing"):
+                log.warning(
+                    "teach request %s rejected: pairing token not "
+                    "recognised", request_id)
+            status(request_id, build_request_status(
+                request_id, "error", reason=reason))
+            return
+        if request["request_id"] != request_id:
+            status(request_id, build_request_status(
+                request_id, "error",
+                reason="bad meta: request_id does not match its topic"))
+            return
+        with self._lock:
+            self._serve(request_id, status)
+
+    def _serve(self, request_id: str, status) -> None:
+        recorded = self._recent.get(request_id)
+        if recorded is not None:
+            # Idempotent replay: the recorded outcome, no new
+            # work, and not subject to the rate limiter.
+            status(request_id, dict(recorded))
+            return
+        now = self._clock()
+        if self._last_accept is not None \
+                and now - self._last_accept < REQUEST_MIN_INTERVAL_S:
+            self._record(request_id, build_request_status(
+                request_id, "rate_limited",
+                reason="One picture at a time — give it a few "
+                       "seconds."))
+            status(request_id, dict(self._recent[request_id]))
+            return
+        self._last_accept = now
+        outcome = self._grab_and_register(request_id)
+        self._record(request_id, outcome)
+        status(request_id, dict(outcome))
+
+    def _grab_and_register(self, request_id: str) -> dict:
+        """The accepted path (SPEC §14.3/§14.4/§14.7): grab the
+        current frame, prove it fresh and publishable, register
+        it, replace the previously waiting requested item, and
+        kick the sync engine. Any failure is an honest status —
+        and a failed request never displaces a waiting item."""
+        no_picture = build_request_status(
+            request_id, "no_picture",
+            reason="No picture right now — the camera has not "
+                   "sent a new frame.")
+        provider = self.frame_provider
+        if provider is None:
+            return no_picture
+        try:
+            offered = provider()
+        except Exception:
+            log.exception("teach frame provider failed")
+            return no_picture
+        if offered is None:
+            return no_picture
+        data, age_s = offered
+        if not data or age_s is None or age_s > FRESH_FRAME_MAX_AGE_S:
+            return no_picture
+        try:
+            entry = save_requested_frame(
+                self._uncertain_dir, data, request_id=request_id)
+        except OSError:
+            log.exception("could not save requested frame")
+            return build_request_status(
+                request_id, "error",
+                reason="could not save that picture")
+        try:
+            # Pre-flight (§14.4): a frame that can never be
+            # published must fail HERE, not occupy the slot.
+            build_question(entry, self._token_provider())
+        except SkipQuestion as exc:
+            _remove_quietly(entry["path"])
+            _forget_request_id(
+                self._uncertain_dir, question_id_for(entry))
+            if exc.reason == "orientation":
+                reason = ("That picture is tagged with a rotation "
+                          "the phone can't display.")
+            else:
+                reason = ("No picture right now — that frame "
+                          "could not be prepared for the phone.")
+            return build_request_status(
+                request_id, "no_picture", reason=reason)
+        except OSError:
+            _remove_quietly(entry["path"])
+            _forget_request_id(
+                self._uncertain_dir, question_id_for(entry))
+            return no_picture
+        # Success is certain now: replace the previously
+        # waiting requested item (§14.7) — requested files
+        # only; uncertain questions are never touched here.
+        for old in list_requested(self._uncertain_dir):
+            if old["path"] != entry["path"]:
+                _remove_quietly(old["path"])
+        _prune_requested_index(
+            self._uncertain_dir,
+            {question_id_for(e)
+             for e in list_requested(self._uncertain_dir)})
+        self._registered_count += 1
+        log.info("teach picture registered on request: %s",
+                 entry["filename"])
+        if self.on_registered is not None:
+            try:
+                self.on_registered()
+            except Exception:
+                # The 15 s sync poll publishes it regardless;
+                # the kick must never eat the status.
+                log.exception("teach on-registered kick failed")
+        return build_request_status(
+            request_id, "sent",
+            question_id=question_id_for(entry))
+
+    def _record(self, request_id: str, outcome: dict) -> None:
+        self._recent[request_id] = outcome
+        while len(self._recent) > REQUEST_MEMORY:
+            self._recent.pop(next(iter(self._recent)))
+
+    def stats(self) -> dict:
+        with self._lock:
+            return {"requests_registered": self._registered_count}

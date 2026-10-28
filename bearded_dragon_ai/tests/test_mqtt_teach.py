@@ -224,5 +224,74 @@ class TestPublishShapes(unittest.TestCase):
         self.assertEqual((a[2], a[3]), (1, False))
 
 
+class TestTeachOnDemandWiring(unittest.TestCase):
+    """Teach on demand (SPEC §14): the request topic joins the
+    teach subscription only when a request handler is wired;
+    dispatch keeps request/answer traffic separate; the
+    request status publishes unretained at QoS 1."""
+
+    @staticmethod
+    def _flat(client):
+        return [t for batch in client.subscriptions for t, _q in batch]
+
+    def test_request_topic_helpers(self):
+        pub, _ = make_pub()
+        self.assertEqual(
+            pub.teach_v1_request_topic(),
+            "animal_detector/direct_rtsp/teach/v1/request/+")
+        self.assertEqual(
+            pub.teach_v1_request_status_topic("req-1"),
+            "animal_detector/direct_rtsp/teach/v1/"
+            "request_status/req-1")
+
+    def test_subscribe_includes_request_only_with_handler(self):
+        pub, client = make_pub()
+        pub.enable_teach(lambda t, p: None,
+                         request_handler=lambda t, p: None)
+        pub.connect()
+        client.on_connect(client, None, {}, 0)
+        flat = self._flat(client)
+        self.assertIn(pub.teach_v1_request_topic(), flat)
+        self.assertIn(pub.teach_v1_answer_topic(), flat)
+        bare, client2 = make_pub()
+        bare.enable_teach(lambda t, p: None)
+        bare.connect()
+        client2.on_connect(client2, None, {}, 0)
+        flat2 = self._flat(client2)
+        self.assertNotIn(bare.teach_v1_request_topic(), flat2)
+        self.assertIn(bare.teach_v1_answer_topic(), flat2)
+
+    def test_request_dispatch_is_separate(self):
+        pub, client = make_pub()
+        seen = {"answer": [], "request": []}
+        pub.enable_teach(
+            lambda t, p: seen["answer"].append((t, p)),
+            request_handler=lambda t, p: seen["request"].append((t, p)))
+        pub.connect()
+        pub._on_message(client, None, Msg(
+            "animal_detector/direct_rtsp/teach/v1/request/req-1",
+            b"{}"))
+        pub._on_message(client, None, Msg(
+            "animal_detector/direct_rtsp/teach/v1/answer/"
+            "uncertain_20261027-120000_512345", b"{}"))
+        self.assertEqual(len(seen["request"]), 1)
+        self.assertEqual(len(seen["answer"]), 1)
+
+    def test_request_status_publish_shape(self):
+        pub, client = make_pub()
+        pub.connect()
+        pub.publish_teach_request_status(
+            "req-1", {"request_id": "req-1", "status": "sent",
+                      "question_id": "requested_20261027-210500"})
+        (call,) = [p for p in client.published
+                   if "request_status" in p[0]]
+        self.assertEqual(
+            call[0],
+            "animal_detector/direct_rtsp/teach/v1/"
+            "request_status/req-1")
+        self.assertEqual((call[2], call[3]), (1, False))
+        self.assertEqual(json.loads(call[1])["status"], "sent")
+
+
 if __name__ == "__main__":
     unittest.main()

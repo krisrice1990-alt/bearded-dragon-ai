@@ -919,8 +919,8 @@ class Worker:
             # there — reported here so the owner can see it.
             "cpu_avx2": cpu_features()["avx2"],
             # Teach-to-phone (teach contract v1): the sync
-            # engine + answer handler counters, attached by
-            # main() as teach_phone_stats (a stand-in worker
+            # engine + answer/request handler counters, attached
+            # by main() as teach_phone_stats (a stand-in worker
             # without the attribute reports None — no teach
             # check runs, exactly as before this feature).
             "teach_phone": self._teach_phone_stats(),
@@ -2615,15 +2615,16 @@ def main() -> int:
         publisher.enable_phone_lessons(
             lambda topic, payload: phone_handler.handle(
                 topic, payload, publisher.publish_phone_ack))
-        # Teach-to-phone (teach contract v1): the panel's Teach
-        # queue becomes answerable in the phone app over this same
-        # connection and pairing. The sync engine publishes the
-        # waiting questions (sealed view copies, retained) and
-        # mirrors withdrawals; the answer handler files phone
-        # answers through the same feedback.py functions the
-        # panel's /answer calls. Same pairing holder — a panel
-        # rotation takes effect for Teach at the same instant as
-        # for lessons, answers and picture-sealing alike.
+        # Teach-to-phone (teach contract v1, teach-to-phone
+        # SPEC): the panel's waiting questions become answerable
+        # in Dragon Learner over this same paired connection.
+        # The sync engine owns the retained question window; the
+        # answer handler files through feedback.py exactly like
+        # the panel; the request handler (teach on demand,
+        # SPEC §14) registers the camera's current picture as
+        # a question when the phone asks. All three share the
+        # lessons' pairing holder, so rotating the pairing cuts
+        # Teach off at the same instant as lessons.
         teach_handler = teach_phone.TeachAnswerHandler(
             str(config.get("uncertain_dir", "/data/uncertain")),
             str(config.get("feedback_root",
@@ -2636,10 +2637,20 @@ def main() -> int:
             publisher,
         )
         teach_handler.after_filed = teach_sync.note_filed
+        teach_request_handler = teach_phone.TeachRequestHandler(
+            str(config.get("uncertain_dir", "/data/uncertain")),
+            lambda: pairing_holder["token"],
+        )
+        teach_request_handler.on_registered = teach_sync.sync_once
         publisher.enable_teach(
             lambda topic, payload: teach_handler.handle(
                 topic, payload, publisher.publish_teach_ack),
-            on_reconnect=teach_sync.reconcile)
+            on_reconnect=teach_sync.reconcile,
+            request_handler=(
+                lambda topic, payload: teach_request_handler.handle(
+                    topic, payload,
+                    publisher.publish_teach_request_status)),
+        )
 
         def pairing_provider():
             return build_pairing_payload(
@@ -2782,35 +2793,60 @@ def main() -> int:
                 panel_server = None
         if tracker is not None:
             worker.export_activity()
-        # Teach-to-phone diagnostics: the worker's diagnostics
-        # state reads this provider (getattr — stand-in workers
-        # in tests simply don't have it and report no teach
-        # check, exactly as before this feature).
-        def _teach_stats():
-            merged = teach_sync.stats()
-            merged.update(teach_handler.stats())
-            return merged
+
+        def _teach_stats() -> dict:
+            stats = teach_sync.stats()
+            stats.update(teach_handler.stats())
+            stats.update(teach_request_handler.stats())
+            return stats
 
         worker.teach_phone_stats = _teach_stats
-        # Teach sync loop: a plain daemon thread polling the
-        # uncertain dir every SYNC_INTERVAL_S — Teach is not
-        # realtime, and the (re)connect reconcile covers the
-        # moments that matter sooner. A failed pass is logged
-        # and retried next interval; it must never take the
-        # detector down.
+
+        def _teach_current_frame():
+            # Teach on demand (SPEC §14.3): the pipeline's
+            # current frame — the live source's newest where
+            # one is attached, else the panel's latest scanned
+            # frame (the same bytes the panel's live lesson
+            # files from) — with its age from the worker's
+            # last-good-frame timestamp. None whenever freshness
+            # cannot be proven; the handler turns that into an
+            # honest no_picture, never a stale send.
+            if panel is None:
+                return None
+            data = panel.live_frame_bytes() or panel.frame()
+            if data is None:
+                return None
+            frame_iso = worker._last_frame_iso or worker._last_frame_at
+            if not frame_iso:
+                return None
+            try:
+                captured = datetime.fromisoformat(str(frame_iso))
+                age = (datetime.now().astimezone()
+                       - captured).total_seconds()
+            except ValueError:
+                return None
+            return data, max(0.0, age)
+
+        teach_request_handler.frame_provider = _teach_current_frame
+        # Teach question sync (teach contract v1): reconcile
+        # the retained phone queue against the true queue now,
+        # then keep it reconciled on a short poll so questions
+        # answered in the panel (or pruned) are withdrawn and
+        # new ones published without waiting for an MQTT event.
+        # Failures are logged and never take the detector down.
         teach_stop = threading.Event()
 
-        def _teach_loop():
+        def _teach_sync_loop() -> None:
             while not teach_stop.is_set():
                 try:
                     teach_sync.sync_once()
                 except Exception:
-                    log.exception("teach sync pass failed")
+                    log.exception("teach question sync failed")
                 teach_stop.wait(teach_phone.SYNC_INTERVAL_S)
 
-        teach_thread = threading.Thread(
-            target=_teach_loop, daemon=True, name="teach-sync")
-        teach_thread.start()
+        threading.Thread(
+            target=_teach_sync_loop, name="teach-sync",
+            daemon=True).start()
         try:
             worker.run_forever()
         except KeyboardInterrupt:

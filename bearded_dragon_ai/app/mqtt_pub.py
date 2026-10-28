@@ -157,6 +157,7 @@ class MqttPublisher:
         # lessons: no new sensors, discovery output identical.
         self._teach_handler = None
         self._teach_reconnect = None
+        self._teach_request_handler = None
 
     # -- topics / discovery payloads ------------------------------------
     def state_topic(self, class_name: str) -> str:
@@ -209,6 +210,12 @@ class MqttPublisher:
 
     def teach_v1_answer_topic(self) -> str:
         return f"animal_detector/{self.node}/teach/v1/answer/+"
+
+    def teach_v1_request_topic(self) -> str:
+        return f"animal_detector/{self.node}/teach/v1/request/+"
+
+    def teach_v1_request_status_topic(self, request_id: str) -> str:
+        return f"animal_detector/{self.node}/teach/v1/request_status/{request_id}"
 
     def teach_v1_ack_topic(self, question_id: str) -> str:
         return f"animal_detector/{self.node}/teach/v1/ack/{question_id}"
@@ -329,7 +336,8 @@ class MqttPublisher:
         client.will_set(self.availability_topic, payload="offline", qos=1, retain=True)
         client.on_connect = self._on_connect
         if self._phone_lessons_handler is not None \
-                or self._teach_handler is not None:
+                or self._teach_handler is not None \
+                or self._teach_request_handler is not None:
             client.on_message = self._on_message
         host = self.settings["host"]
         port = int(self.settings["port"])
@@ -391,16 +399,20 @@ class MqttPublisher:
         subscribe([(topic, 1) for topic in self.learning_v2_topics()])
 
     # -- teach-to-phone: opt-in subscribe ----------------------------
-    def enable_teach(self, handler, on_reconnect=None) -> None:
+    def enable_teach(self, handler, on_reconnect=None,
+                     request_handler=None) -> None:
         """Opt in to teach contract v1 traffic.
 
         ``handler`` is a callable(topic, payload_bytes) for the
         teach/v1 answer topic; ``on_reconnect`` (optional) runs
         after every (re)connect's resubscribe so the sync engine
-        can reconcile the retained question set. Discovery
+        can reconcile the retained question set.
+        ``request_handler`` (optional, teach on demand) is the
+        callable for the teach/v1 request topic. Discovery
         messages are unchanged — the feature adds no sensors."""
         self._teach_handler = handler
         self._teach_reconnect = on_reconnect
+        self._teach_request_handler = request_handler
         if self._client is not None:
             self._client.on_message = self._on_message
             self._subscribe_teach(self._client)
@@ -409,7 +421,10 @@ class MqttPublisher:
         subscribe = getattr(client, "subscribe", None)
         if subscribe is None:
             return
-        subscribe([(self.teach_v1_answer_topic(), 1)])
+        topics = [(self.teach_v1_answer_topic(), 1)]
+        if self._teach_request_handler is not None:
+            topics.append((self.teach_v1_request_topic(), 1))
+        subscribe(topics)
 
     def _on_message(self, client, userdata, msg) -> None:
         """Dispatch an inbound message to the right handler.
@@ -421,6 +436,14 @@ class MqttPublisher:
         only other inbound traffic there has ever been).
         """
         topic = str(getattr(msg, "topic", "") or "")
+        if self._teach_request_handler is not None and topic.startswith(
+                f"animal_detector/{self.node}/teach/v1/request/"):
+            try:
+                self._teach_request_handler(topic, msg.payload)
+            except Exception:
+                log.exception(
+                    "teach request handler failed for topic %s", topic)
+            return
         if self._teach_handler is not None and topic.startswith(
                 f"animal_detector/{self.node}/teach/v1/answer/"):
             try:
@@ -505,6 +528,21 @@ class MqttPublisher:
         self._client.publish(
             self.teach_v1_ack_topic(question_id),
             json.dumps(ack),
+            qos=1,
+            retain=False,
+        )
+
+    def publish_teach_request_status(self, request_id: str,
+                                     status: dict) -> None:
+        """Publish one teach-on-demand request status (QoS 1,
+        not retained — a status is a moment in time, not a
+        state; the requested item itself is the retained
+        state)."""
+        if self._client is None:
+            raise MqttError("publish attempted before connect()")
+        self._client.publish(
+            self.teach_v1_request_status_topic(request_id),
+            json.dumps(status),
             qos=1,
             retain=False,
         )
