@@ -276,6 +276,10 @@ class TestMqttStartupWait(unittest.TestCase):
                 "notify_events": ["crash"],
                 "crash_log_dir": tmp,
                 "uncertain_dir": os.path.join(tmp, "uncertain"),
+                # Keep the test self-contained.  Production defaults to
+                # /share, but a CI runner must not need that mount merely to
+                # create the per-install pairing token.
+                "feedback_root": os.path.join(tmp, "feedback"),
                 "panel_enabled": False,
                 "mqtt_host": "127.0.0.1",
                 "mqtt_port": 59999,
