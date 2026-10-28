@@ -1,9 +1,12 @@
 package com.animaldetector.learning
 
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
@@ -11,6 +14,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -18,33 +23,101 @@ import android.widget.ArrayAdapter
 import android.widget.TextView
 
 /**
- * Framework-only UI kit — modern dark design (v0.1.7): deep ink
- * background with a soft vertical gradient, rounded surface cards,
- * mint accent, tinted icon chips, big touch targets (>=56dp).
- * No AndroidX / no Material library: everything is GradientDrawable,
- * RippleDrawable and stock widgets.
+ * Framework-only UI kit — v0.4.0 redesign (REDESIGN-DESIGN.md §A):
+ * the HA add-on panel's palette (dark warm browns, terracotta
+ * primary, amber accents) + Inter, laid out in the mockup's language
+ * (dashboard cards, chunky rounded buttons, bottom tab bar). No
+ * AndroidX / no Material library: everything is GradientDrawable,
+ * RippleDrawable, stock widgets, subset Inter from assets, and
+ * Lucide VectorDrawables loaded BY NAME (the manual pipeline
+ * generates no R.java — see [iconRes]).
+ *
+ * Palette tokens are the single source of truth; activities never
+ * name a colour or a typeface directly.
  */
 object Ui {
-    val BG_TOP = Color.rgb(14, 17, 22)
-    val BG_BOT = Color.rgb(18, 22, 29)
-    val BG = BG_BOT
-    val SURFACE = Color.rgb(26, 31, 39)
-    val SURFACE2 = Color.rgb(18, 22, 29)
-    val PANEL = SURFACE
-    val STROKE = Color.rgb(38, 45, 56)
-    val TEXT = Color.rgb(238, 241, 244)
-    val DIM = Color.rgb(154, 165, 177)
-    val FAINT = Color.rgb(91, 102, 114)
-    val ACCENT = Color.rgb(62, 207, 122)
-    val ACCENT_DEEP = Color.rgb(34, 163, 91)
-    val ACCENT_2 = Color.rgb(47, 191, 113)
-    val BLUE = Color.rgb(66, 165, 245)
-    val PURPLE = Color.rgb(179, 157, 245)
-    val ORANGE = Color.rgb(255, 183, 77)
-    val WARN = Color.rgb(255, 152, 0)
-    val ERROR = Color.rgb(239, 83, 80)
+    // -- Palette (REDESIGN-DESIGN.md §A.1; HA panel = source of truth)
+    val BG = Color.rgb(0x13, 0x11, 0x10)            // #131110 window background
+    val BG2 = Color.rgb(0x1e, 0x1a, 0x15)           // #1e1a15 tab bar, tiles, inputs
+    val CARD = Color.rgb(0x27, 0x22, 0x1b)          // #27221b cards, rows
+    val STROKE = Color.rgb(0x3a, 0x33, 0x2a)        // #3A332A (derived warm edge)
+    val PRIMARY = Color.rgb(0xd9, 0x77, 0x57)       // #d97757 terracotta
+    val PRIMARY_DEEP = Color.rgb(0xb8, 0x5c, 0x3e)  // #B85C3E (derived gradient start)
+    val AMBER = Color.rgb(0xe8, 0xa3, 0x3d)         // #e8a33d accent
+    val AMBER_LIGHT = Color.rgb(0xf0, 0xb9, 0x5c)   // #f0b95c warning / highlights
+    val TEXT = Color.rgb(0xf3, 0xec, 0xdc)          // #f3ecdc primary text
+    val DIM = Color.rgb(0xa8, 0x9e, 0x8c)           // #a89e8c secondary text
+    val FAINT = Color.rgb(0x6e, 0x65, 0x57)         // #6E6557 (derived tertiary)
+    val SUCCESS = Color.rgb(0x7b, 0xc4, 0x7f)       // #7bc47f
+    val ERROR = Color.rgb(0xe8, 0x8a, 0x75)         // #e88a75
+    val MINT = Color.rgb(0x63, 0xe6, 0xa4)          // #63e6a4 paired dot
+    val WARN = AMBER_LIGHT
+
+    /** Tinted-wash formula shared by banners, chips, pills, icon chips. */
+    fun wash(color: Int, alpha: Int): Int =
+        Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+
+    // -- Inter (subset statics in assets/fonts; REDESIGN-DESIGN.md §A.2)
+
+    object Fonts {
+        @Volatile private var regular: Typeface? = null
+        @Volatile private var semiBold: Typeface? = null
+        @Volatile private var bold: Typeface? = null
+
+        private fun load(context: Context, path: String): Typeface? =
+            try {
+                Typeface.createFromAsset(context.assets, path)
+            } catch (e: Exception) {
+                null // a font must never crash the app; DEFAULT takes over
+            }
+
+        private fun ensure(context: Context) {
+            if (regular != null) return
+            synchronized(this) {
+                if (regular != null) return
+                regular = load(context, "fonts/Inter-Regular.ttf") ?: Typeface.DEFAULT
+                semiBold = load(context, "fonts/Inter-SemiBold.ttf") ?: Typeface.DEFAULT_BOLD
+                bold = load(context, "fonts/Inter-Bold.ttf") ?: Typeface.DEFAULT_BOLD
+            }
+        }
+
+        fun regular(context: Context): Typeface {
+            ensure(context); return regular!!
+        }
+
+        fun semiBold(context: Context): Typeface {
+            ensure(context); return semiBold!!
+        }
+
+        fun bold(context: Context): Typeface {
+            ensure(context); return bold!!
+        }
+    }
 
     fun Activity.dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    /** Drawable id by name (no R.java in the manual pipeline). */
+    fun Activity.iconRes(name: String): Int =
+        resources.getIdentifier(name, "drawable", packageName)
+
+    /** A Lucide drawable tinted [color] and bound to [sizeDp]. */
+    fun Activity.tintedDrawable(iconRes: Int, color: Int, sizeDp: Int): Drawable? {
+        val base = try {
+            @Suppress("DEPRECATION") getDrawable(iconRes)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        val d = base.mutate()
+        d.setTint(color)
+        d.setBounds(0, 0, dp(sizeDp), dp(sizeDp))
+        return d
+    }
+
+    fun Activity.iconView(iconRes: Int, color: Int, sizeDp: Int): ImageView =
+        ImageView(this).apply {
+            setImageDrawable(tintedDrawable(iconRes, color, sizeDp))
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        }
 
     fun Activity.rounded(radiusDp: Int, color: Int, stroke: Int? = STROKE): GradientDrawable =
         GradientDrawable().apply {
@@ -64,18 +137,17 @@ object Ui {
     }
 
     fun Activity.modernWindow() {
-        window.statusBarColor = BG_TOP
-        window.navigationBarColor = BG_BOT
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
     }
 
     fun Activity.rootColumn(): Pair<ScrollView, LinearLayout> {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(20), dp(18), dp(24))
+            setPadding(dp(20), dp(20), dp(20), dp(24))
         }
         val scroll = ScrollView(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(BG_TOP, BG_BOT))
+            setBackgroundColor(BG)
             addView(col)
         }
         return scroll to col
@@ -83,17 +155,17 @@ object Ui {
 
     fun Activity.card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(18, SURFACE)
-        setPadding(dp(16), dp(14), dp(16), dp(14))
+        background = rounded(20, CARD)
+        setPadding(dp(16), dp(16), dp(16), dp(16))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, dp(7), 0, dp(7)) }
+        ).apply { setMargins(0, dp(8), 0, dp(8)) }
     }
 
     fun Activity.title(text: String): TextView = TextView(this).apply {
         this.text = text
         textSize = 24f
-        typeface = Typeface.DEFAULT_BOLD
+        typeface = Fonts.bold(context)
         setTextColor(TEXT)
         setPadding(0, 0, 0, dp(6))
     }
@@ -101,6 +173,7 @@ object Ui {
     fun Activity.subtitle(text: String): TextView = TextView(this).apply {
         this.text = text
         textSize = 14f
+        typeface = Fonts.regular(context)
         setTextColor(DIM)
         setPadding(0, 0, 0, dp(10))
     }
@@ -108,16 +181,25 @@ object Ui {
     fun Activity.sectionTitle(text: String): TextView = TextView(this).apply {
         this.text = text
         textSize = 17f
-        typeface = Typeface.DEFAULT_BOLD
+        typeface = Fonts.semiBold(context)
         setTextColor(TEXT)
         setPadding(0, dp(16), 0, dp(6))
     }
 
+    /** Card/row heading (16sp SemiBold) — for titles inside a card. */
+    fun Activity.cardTitle(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 16f
+        typeface = Fonts.semiBold(context)
+        setTextColor(TEXT)
+        setPadding(0, 0, 0, dp(4))
+    }
+
     fun Activity.label(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 13f
-        typeface = Typeface.DEFAULT_BOLD
-        letterSpacing = 0.04f
+        textSize = 12.5f
+        typeface = Fonts.semiBold(context)
+        letterSpacing = 0.06f
         setTextColor(DIM)
         setPadding(dp(2), dp(12), 0, dp(5))
     }
@@ -125,80 +207,159 @@ object Ui {
     fun Activity.text(text: String, size: Float = 16f, color: Int = TEXT): TextView = TextView(this).apply {
         this.text = text
         textSize = size
+        typeface = Fonts.regular(context)
         setTextColor(color)
         setLineSpacing(0f, 1.12f)
         setPadding(0, dp(4), 0, dp(4))
     }
 
-    fun Activity.bigButton(text: String, danger: Boolean = false, onClick: () -> Unit): Button =
+    /** SemiBold body text (row titles, times, card headings at body size). */
+    fun Activity.semiText(text: String, size: Float = 16f, color: Int = TEXT): TextView = TextView(this).apply {
+        this.text = text
+        textSize = size
+        typeface = Fonts.semiBold(context)
+        setTextColor(color)
+        setLineSpacing(0f, 1.12f)
+        setPadding(0, dp(4), 0, dp(4))
+    }
+
+    private fun Button.applyIcon(act: Activity, iconRes: Int?, tint: Int) {
+        if (iconRes == null) return
+        val d = act.tintedDrawable(iconRes, tint, 20) ?: return
+        setCompoundDrawables(d, null, null, null)
+        compoundDrawablePadding = act.dp(8)
+    }
+
+    fun Activity.bigButton(
+        text: String, danger: Boolean = false, iconRes: Int? = null, onClick: () -> Unit
+    ): Button =
         Button(this).apply {
             this.text = text
             isAllCaps = false
             textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(if (danger) ERROR else TEXT)
-            minHeight = dp(58)
-            background = ripple(rounded(16, SURFACE))
+            typeface = Fonts.semiBold(context)
+            val fg = if (danger) ERROR else TEXT
+            setTextColor(fg)
+            minHeight = dp(60)
+            background = ripple(rounded(20, CARD))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, dp(6), 0, dp(6)) }
+            applyIcon(this@bigButton, iconRes, fg)
             setOnClickListener { onClick() }
         }
 
-    fun Activity.primaryButton(text: String, onClick: () -> Unit): Button = Button(this).apply {
+    /** The mockup's un-selected choice/tile style: card fill, stroke, quiet. */
+    fun Activity.secondaryButton(
+        text: String, danger: Boolean = false, iconRes: Int? = null, onClick: () -> Unit
+    ): Button =
+        Button(this).apply {
+            this.text = text
+            isAllCaps = false
+            textSize = 16.5f
+            typeface = Fonts.semiBold(context)
+            val fg = if (danger) ERROR else TEXT
+            setTextColor(fg)
+            minHeight = dp(60)
+            background = ripple(rounded(20, CARD))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(6), 0, dp(6)) }
+            applyIcon(this@secondaryButton, iconRes, fg)
+            setOnClickListener { onClick() }
+        }
+
+    fun Activity.primaryButton(
+        text: String, iconRes: Int? = null, onClick: () -> Unit
+    ): Button = Button(this).apply {
         this.text = text
         isAllCaps = false
         textSize = 16.5f
-        typeface = Typeface.DEFAULT_BOLD
+        typeface = Fonts.semiBold(context)
         setTextColor(Color.WHITE)
-        minHeight = dp(58)
+        minHeight = dp(60)
         val grad = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(ACCENT_DEEP, ACCENT_2)
-        ).apply { cornerRadius = dp(16).toFloat() }
+            GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(PRIMARY_DEEP, PRIMARY)
+        ).apply { cornerRadius = dp(20).toFloat() }
         background = ripple(grad)
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { setMargins(0, dp(8), 0, dp(6)) }
+        applyIcon(this@primaryButton, iconRes, Color.WHITE)
         setOnClickListener { onClick() }
     }
 
     /** Tinted banner (update notices, hints): rounded, soft colour wash. */
-    fun Activity.banner(text: String, fg: Int = BLUE): TextView = TextView(this).apply {
+    fun Activity.banner(text: String, fg: Int = AMBER): TextView = TextView(this).apply {
         this.text = text
         textSize = 14.5f
-        typeface = Typeface.DEFAULT_BOLD
+        typeface = Fonts.semiBold(context)
         setTextColor(fg)
         setPadding(dp(14), dp(11), dp(14), dp(11))
-        background = rounded(14, Color.argb(36, Color.red(fg), Color.green(fg), Color.blue(fg)),
-            Color.argb(90, Color.red(fg), Color.green(fg), Color.blue(fg)))
+        background = rounded(14, wash(fg, 36), wash(fg, 90))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { setMargins(0, dp(7), 0, dp(7)) }
     }
 
-    /** Home-screen navigation row: tinted icon chip + title + subtitle + chevron. */
+    /** Small pill chip (state labels, counts): wash fill + coloured text. */
+    fun Activity.chip(text: String, color: Int): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 12f
+        typeface = Fonts.semiBold(context)
+        setTextColor(color)
+        setPadding(dp(10), dp(4), dp(10), dp(4))
+        background = rounded(100, wash(color, 36), wash(color, 90))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+    }
+
+    /** Dot + label pill (the Home connection pill). Wash follows the dot. */
+    fun Activity.pill(dotColor: Int, labelText: String): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(100, wash(dotColor, 36), wash(dotColor, 90))
+            setPadding(dp(10), dp(5), dp(12), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        row.addView(row.statusDot(dotColor))
+        row.addView(TextView(this).apply {
+            text = labelText
+            textSize = 12.5f
+            typeface = Fonts.semiBold(context)
+            setTextColor(TEXT)
+        })
+        return row
+    }
+
+    /**
+     * Navigation row: tinted Lucide icon chip + title + subtitle + chevron.
+     * The row's `tag` is its subtitle TextView, so callers whose subtitle
+     * is live data (Home's queue/teach rows) can keep updating it.
+     */
     fun Activity.navItem(
-        glyph: String, chip: Int, titleText: String, subText: String, onClick: () -> Unit
+        iconRes: Int, chip: Int, titleText: String, subText: String, onClick: () -> Unit
     ): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ripple(rounded(16, SURFACE))
-            setPadding(dp(12), dp(11), dp(12), dp(11))
+            background = ripple(rounded(16, CARD))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, dp(5), 0, dp(5)) }
             isClickable = true
             setOnClickListener { onClick() }
         }
-        val chipView = TextView(this).apply {
-            text = glyph
-            textSize = 19f
+        val chipView = LinearLayout(this).apply {
             gravity = Gravity.CENTER
-            setTextColor(chip)
-            background = rounded(12, Color.argb(38, Color.red(chip), Color.green(chip), Color.blue(chip)), null)
+            background = rounded(12, wash(chip, 38), null)
             layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
         }
+        chipView.addView(iconView(iconRes, chip, 22))
         row.addView(chipView)
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -206,32 +367,39 @@ object Ui {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         texts.addView(TextView(this).apply {
-            text = titleText; textSize = 16f; typeface = Typeface.DEFAULT_BOLD; setTextColor(TEXT)
+            text = titleText; textSize = 16f
+            typeface = Fonts.semiBold(context); setTextColor(TEXT)
         })
-        texts.addView(TextView(this).apply {
-            text = subText; textSize = 12.5f; setTextColor(DIM)
-        })
+        val subView = TextView(this).apply {
+            text = subText; textSize = 12.5f
+            typeface = Fonts.regular(context); setTextColor(DIM)
+        }
+        texts.addView(subView)
         row.addView(texts)
-        row.addView(TextView(this).apply {
-            text = "›"; textSize = 22f; setTextColor(FAINT)
-        })
+        row.addView(iconView(iconRes("ic_chevron"), FAINT, 20))
+        row.tag = subView
         return row
     }
 
-    /** Small stat block for the home status card: big number + caption. */
-    fun Activity.stat(value: String, caption: String): LinearLayout {
+    /** Stat tile: optional icon, big value, caption (Progress page, home card). */
+    fun Activity.stat(
+        value: String, caption: String, iconRes: Int? = null, iconColor: Int = AMBER
+    ): LinearLayout {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(12, SURFACE2)
-            setPadding(dp(11), dp(8), dp(11), dp(8))
+            background = rounded(14, BG2)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                .apply { setMargins(dp(4), dp(4), dp(4), 0) }
+                .apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
         }
+        if (iconRes != null) box.addView(iconView(iconRes, iconColor, 20))
         box.addView(TextView(this).apply {
-            text = value; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(TEXT)
+            text = value; textSize = 22f
+            typeface = Fonts.bold(context); setTextColor(TEXT)
         })
         box.addView(TextView(this).apply {
-            text = caption; textSize = 11.5f; setTextColor(DIM)
+            text = caption; textSize = 11.5f
+            typeface = Fonts.regular(context); setTextColor(DIM)
         })
         return box
     }
@@ -240,10 +408,11 @@ object Ui {
         this.hint = hint
         setText(value)
         textSize = 16f
+        typeface = Fonts.regular(context)
         minHeight = dp(54)
         setTextColor(TEXT)
         setHintTextColor(FAINT)
-        background = rounded(14, SURFACE2)
+        background = rounded(16, BG2)
         setPadding(dp(14), 0, dp(14), 0)
         if (password) inputType = android.text.InputType.TYPE_CLASS_TEXT or
             android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -257,12 +426,20 @@ object Ui {
             this@apply.context, android.R.layout.simple_spinner_dropdown_item, items
         )
         if (selected in items.indices) setSelection(selected)
-        background = rounded(14, SURFACE)
+        background = rounded(16, CARD)
         setPadding(dp(10), 0, dp(6), 0)
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(54)
         ).apply { setMargins(0, dp(2), 0, dp(2)) }
     }
+
+    /** Round-rect outline provider for clipToOutline photo headers/heroes. */
+    fun Activity.roundOutline(radiusDp: Int): android.view.ViewOutlineProvider =
+        object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, dp(radiusDp).toFloat())
+            }
+        }
 
     fun View.statusDot(color: Int): View = View(context).apply {
         val size = (11 * resources.displayMetrics.density).toInt()
@@ -274,5 +451,130 @@ object Ui {
             shape = GradientDrawable.OVAL
             setColor(color)
         }
+    }
+
+    // -- Bottom tab bar (REDESIGN-DESIGN.md §B.5) -----------------------
+
+    enum class Tab { HOME, LESSONS, TEACH, PROGRESS, SETTINGS }
+
+    /** [root] goes to setContentView; content goes in [column];
+     *  [updateBadges] refreshes the Lessons/Teach counts in place. */
+    class TabRoot(
+        val root: View,
+        val column: LinearLayout,
+        val updateBadges: (teach: Int, lessons: Int) -> Unit
+    )
+
+    fun Activity.tabRoot(selected: Tab, teachBadge: Int = 0, lessonBadge: Int = 0): TabRoot {
+        val act = this
+        val rootCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(BG)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(24))
+        }
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(BG)
+            addView(col)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        rootCol.addView(scroll)
+        rootCol.addView(View(this).apply {
+            setBackgroundColor(STROKE)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+        })
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(BG2)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(68))
+        }
+        rootCol.addView(bar)
+
+        data class TabSpec(
+            val tab: Tab, val icon: String, val label: String,
+            val dest: Class<out Activity>
+        )
+        val specs = listOf(
+            TabSpec(Tab.HOME, "ic_home", "Home", MainActivity::class.java),
+            TabSpec(Tab.LESSONS, "ic_lessons", "Lessons", QueueActivity::class.java),
+            TabSpec(Tab.TEACH, "ic_teach", "Teach", TeachListActivity::class.java),
+            TabSpec(Tab.PROGRESS, "ic_progress", "Progress", ProgressActivity::class.java),
+            TabSpec(Tab.SETTINGS, "ic_settings", "Settings", SettingsActivity::class.java)
+        )
+        val badges = mutableMapOf<Tab, TextView>()
+        for (spec in specs) {
+            val active = spec.tab == selected
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                isClickable = true
+                if (!active) {
+                    // Plain intents, no flags, no finish(): the Back
+                    // stack unwinds exactly as the old nav rows did.
+                    setOnClickListener {
+                        act.startActivity(Intent(act, spec.dest))
+                    }
+                }
+            }
+            val wrap = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            val iconHolder = LinearLayout(this).apply {
+                gravity = Gravity.CENTER
+                if (active) background = rounded(14, CARD, null)
+                setPadding(dp(12), dp(3), dp(12), dp(3))
+            }
+            iconHolder.addView(
+                iconView(iconRes(spec.icon), if (active) AMBER_LIGHT else DIM, 23))
+            wrap.addView(iconHolder)
+            val badge = TextView(this).apply {
+                textSize = 10f
+                typeface = Fonts.bold(context)
+                setTextColor(BG)
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(AMBER)
+                }
+                visibility = View.GONE
+                layoutParams = FrameLayout.LayoutParams(
+                    dp(16), dp(16), Gravity.END or Gravity.TOP)
+            }
+            wrap.addView(badge)
+            badges[spec.tab] = badge
+            cell.addView(wrap)
+            cell.addView(TextView(this).apply {
+                text = spec.label
+                textSize = 11f
+                typeface = if (active) Fonts.semiBold(context) else Fonts.regular(context)
+                setTextColor(if (active) TEXT else DIM)
+            })
+            bar.addView(cell)
+        }
+        fun setBadge(tab: Tab, count: Int) {
+            val b = badges[tab] ?: return
+            if (count > 0) {
+                b.text = if (count > 99) "99+" else count.toString()
+                b.visibility = View.VISIBLE
+            } else {
+                b.visibility = View.GONE
+            }
+        }
+        val update = { teach: Int, lessons: Int ->
+            setBadge(Tab.TEACH, teach)
+            setBadge(Tab.LESSONS, lessons)
+        }
+        update(teachBadge, lessonBadge)
+        return TabRoot(rootCol, col, update)
     }
 }
