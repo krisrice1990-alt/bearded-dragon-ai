@@ -30,31 +30,38 @@ class ConnectActivity : Activity() {
             modernWindow()
             val (scroll, col) = rootColumn()
             col.addView(title("Connect"))
-            col.addView(text(
+            val introCard = card()
+            introCard.addView(text(
                 "This app does one thing: you take a photo of your pet, outline " +
                     "him, and it sends the photo to the detector in Home Assistant " +
                     "so the AI learns what he looks like.", 15f))
+            col.addView(introCard)
             col.addView(sectionTitle("Connect from this phone"))
-            col.addView(text(
+            val stepsCard = card()
+            stepsCard.addView(text(
                 "1. Open Home Assistant\n" +
                     "2. Open Bearded Dragon Detector\n" +
                     "3. Tap “Connect the Dragon Learner app”\n\n" +
                     "This app opens by itself, already connected — nothing to type. " +
                     "If someone has Home Assistant open on a computer, the same " +
                     "section shows a code you can scan from there instead.", 15f))
-            statusText = text("", 15f, Ui.ACCENT)
+            col.addView(stepsCard)
+            statusText = text("", 15f, Ui.PRIMARY)
             col.addView(statusText)
-            checkButton = bigButton("Check the connection") { verify() }
+            checkButton = secondaryButton(
+                "Check the connection", iconRes = iconRes("ic_refresh")) { verify() }
             col.addView(checkButton)
             col.addView(sectionTitle("Or paste a pairing link"))
-            col.addView(text(
+            val pasteCard = card()
+            pasteCard.addView(text(
                 "If tapping the button in Home Assistant didn't open this app, " +
                     "copy the pairing link there and paste it here.", 13.5f, Ui.DIM))
             pasteInput = input("dragonlearning://pair?…")
-            col.addView(pasteInput)
-            pasteButton = bigButton("Use this link") { usePastedLink() }
-            col.addView(pasteButton)
-            col.addView(bigButton("Back") { finish() })
+            pasteCard.addView(pasteInput)
+            pasteButton = secondaryButton("Use this link") { usePastedLink() }
+            pasteCard.addView(pasteButton)
+            col.addView(pasteCard)
+            col.addView(secondaryButton("Back") { finish() })
             setContentView(scroll)
         }
         refreshStatus()
