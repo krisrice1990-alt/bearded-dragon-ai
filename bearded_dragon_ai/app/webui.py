@@ -2842,7 +2842,7 @@ const SETTINGS_GROUPS = [
   {title: "Your pet", keys: ["pet_name"]},
   {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold", "show_live_overlays", "show_cage_object_outlines"]},
   {title: "Motion", keys: ["motion_enabled"]},
-  {title: "AI model", keys: ["model_version", "use_home_model", "use_internet_model", "learn_backend"]},
+  {title: "AI model", keys: []},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
   {title: "Connect Dragon Learner", keys: []},
@@ -3046,6 +3046,25 @@ function modelChooserHtml(s, st, byKey){
         ' model</button><div id="dlmsg"></div>'
       : "") +
     statusLines + '</div>';
+}
+// Everyday Settings needs to answer one question: which model is actually
+// running? The legacy v1/v3 selector and the optional second internet model
+// remain in configuration for compatibility, but are not competing choices
+// for a normal owner. The active local model is what matters here.
+function modelSettingsSummaryHtml(s, st){
+  const ai = s.ai_status || {};
+  const path = String(ai.model_path || st.model_path || "");
+  const name = path ? path.split("/").pop() : "No model selected";
+  const classes = Array.isArray(ai.classes) && ai.classes.length
+    ? ai.classes.join(", ") : "class names unavailable";
+  const state = ai.ai_on ? "Loaded and running" : "Not running";
+  return '<div class="field"><label>Active model</label>' +
+    '<div class="hint"><strong>' + esc(name) + '</strong> — ' +
+      esc(state) + '</div>' +
+    '<div class="hint">Looking for: ' + esc(classes) + '</div>' +
+    '<div class="hint">This is the single model trained from the photos ' +
+      'and boxed lessons you give in Teach. The optional internet-photo ' +
+      'model is not installed or active here.</div></div>';
 }
 // Save-recovery helpers (v1.5.5 hotfix). A settings save
 // restarts the app; if the save's own answer is cut off by
@@ -3291,6 +3310,12 @@ function renderSettings(s){
   // Camera & scanning.
   for (const lk of ["panel_enabled"])
     if (byKey[lk]) rendered.add(lk);
+  // Keep these settings compatible for existing installs, but do not expose
+  // them as competing everyday model choices.
+  for (const mk of ["model_version", "use_home_model", "use_internet_model",
+    "internet_model_path", "internet_labelmap_path", "internet_model_sha256",
+    "learn_backend"])
+    if (byKey[mk]) rendered.add(mk);
   // The Detection / Zones & behaviour / AI model menus are
   // gone (v1.10.4, the owner's call) — their 12 options are
   // NOT settings-menu fields any more, but they stay in the
@@ -3356,6 +3381,16 @@ function renderSettings(s){
       parts.push('<div class="menu-body" data-menu-body="' +
         esc(group.title) + '" hidden><div id="dl-learner-slot"></div></div>');
       parts.push('</div>');
+      return;
+    }
+    if (group.title === "AI model"){
+      parts.push('<div class="menu" data-group="AI model">');
+      parts.push('<button type="button" class="menu-head" data-menu-toggle="AI model" ' +
+        'aria-expanded="false"><span>AI model</span>' +
+        '<span class="chev" aria-hidden="true">▸</span></button>');
+      parts.push('<div class="menu-body" data-menu-body="AI model" hidden>');
+      parts.push(modelSettingsSummaryHtml(s, st));
+      parts.push('</div></div>');
       return;
     }
     const groupFields = group.keys.map(k => byKey[k]).filter(Boolean);
@@ -12835,6 +12870,10 @@ def _make_handler(state: PanelState):
                         "activity_gap_seconds", "track_grace_seconds",
                         "feeding_settle_seconds", "model_sha256",
                         "labelmap_path",
+                        "model_version", "use_home_model",
+                        "use_internet_model", "internet_model_path",
+                        "internet_labelmap_path", "internet_model_sha256",
+                        "learn_backend",
                         # Learn on its own keys: saved only via
                         # the Learn section's own form, never
                         # via a Settings save that does not

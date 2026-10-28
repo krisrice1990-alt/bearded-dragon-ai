@@ -443,13 +443,16 @@ class TestDualPlumbing(unittest.TestCase):
             self.assertFalse(state2.status()["internet_model_installed"])
 
     def test_page_labels_hints_and_group(self):
+        # The compatibility controls still exist in the source, but normal
+        # Settings shows one active-model summary instead of presenting two
+        # model switches as competing choices.
         self.assertIn("Use my photos model", _PAGE_HTML)
         self.assertIn("Use internet photos model", _PAGE_HTML)
         self.assertIn("Not installed yet", _PAGE_HTML)
         group = [ln for ln in _PAGE_HTML.splitlines()
                  if '"AI model"' in ln and "keys" in ln]
-        self.assertTrue(group and "use_home_model" in group[0]
-                        and "use_internet_model" in group[0])
+        self.assertTrue(group and "keys: []" in group[0])
+        self.assertIn("modelSettingsSummaryHtml", _PAGE_HTML)
 
 
 # ---------------------------------------------------------------------------

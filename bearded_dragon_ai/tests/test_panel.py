@@ -1021,8 +1021,7 @@ class TestPanelSettingsForm(PanelStateCase):
           "audio_enabled", "audio_threshold", "show_live_overlays",
           "show_cage_object_outlines"]),
         ("Motion", ["motion_enabled"]),
-        ("AI model", ["model_version", "use_home_model", "use_internet_model",
-                      "learn_backend"]),
+        ("AI model", []),
         ("Snapshots & storage",
          ["snapshot_on_event", "max_snapshots",
           "retention_days_observations", "retention_days_summaries",
@@ -1102,9 +1101,8 @@ class TestPanelSettingsForm(PanelStateCase):
         self.assertNotIn("model_path", flat)
         self.assertEqual(
             [key for title, keys in groups for key in keys
-             if title == "AI model"],
-            ["model_version", "use_home_model", "use_internet_model",
-             "learn_backend"])
+             if title == "AI model"], [])
+        self.assertIn("modelSettingsSummaryHtml(s, st)", text)
         for fenced in ("motion_threshold", "min_blob_area",
                        "confidence_threshold",
                        "moving_motion_threshold",
@@ -1138,11 +1136,12 @@ class TestPanelSettingsForm(PanelStateCase):
         self.assertEqual(code, 200)
         text = body.decode("utf-8")
         self.assertNotIn('group.title === "Teach the AI"', text)
-        self.assertNotIn('group.title === "AI model"', text)
+        self.assertIn('group.title === "AI model"', text)
         self.assertNotIn("Advanced — file paths", text)
         settings_src = text[text.index("function renderSettings"):
                             text.index("function renderTeach")]
         self.assertNotIn("modelChooserHtml(", settings_src)
+        self.assertIn("modelSettingsSummaryHtml(s, st)", settings_src)
         teach_src = text[text.index("function renderTeach"):
                          text.index("function renderAsk")]
         self.assertIn("modelChooserHtml(s, st, byKey)", teach_src)
@@ -1194,8 +1193,8 @@ class TestPanelSettingsForm(PanelStateCase):
         # menus group 25 keys. v1.12.58 adds the Motion menu
         # (motion_enabled), so the menus group 31 keys.
         self.assertEqual(len(OPTION_KINDS), 65)
-        self.assertEqual(len(flat), 36)
-        self.assertEqual(len(set(flat)), 36, "a key is rendered twice")
+        self.assertEqual(len(flat), 32)
+        self.assertEqual(len(set(flat)), 32, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
@@ -1211,6 +1210,8 @@ class TestPanelSettingsForm(PanelStateCase):
                                  "track_grace_seconds",
                                  "feeding_settle_seconds",
                                  "model_sha256", "labelmap_path",
+                                 "model_version", "use_home_model",
+                                 "use_internet_model", "learn_backend",
                                  # Dual-model (v1.12.76): the internet
                                  # slot's file keys are add-on
                                  # configuration values like the home
@@ -1250,6 +1251,8 @@ class TestPanelSettingsForm(PanelStateCase):
                          "activity_gap_seconds", "track_grace_seconds",
                          "feeding_settle_seconds", "model_sha256",
                          "labelmap_path",
+                         "model_version", "use_home_model",
+                         "use_internet_model", "learn_backend",
                          "internet_model_path",
                          "internet_labelmap_path",
                          "internet_model_sha256",
@@ -1610,7 +1613,9 @@ class TestFencedMenusSurviveSave(TestPanelEnvOptionsRemoved):
         "basking_settle_seconds", "hide_timeout_minutes",
         "activity_enabled", "activity_gap_seconds",
         "track_grace_seconds", "feeding_settle_seconds",
-        "model_sha256", "labelmap_path",
+                         "model_sha256", "labelmap_path",
+                         "model_version", "use_home_model",
+                         "use_internet_model", "learn_backend",
     )
 
     def test_save_without_fenced_keys_keeps_them(self):
@@ -1641,8 +1646,9 @@ class TestFencedMenusSurviveSave(TestPanelEnvOptionsRemoved):
         self.assertEqual(code, 200)
         text = body.decode("utf-8")
         for title in ("Detection", "Zones &amp; behaviour",
-                      "Zones & behaviour", "AI model"):
+                      "Zones & behaviour"):
             self.assertNotIn(f">{title}<", text)
+        self.assertIn(">AI model<", text)
         for key in self.FENCED:
             self.assertNotIn(f'name="{key}"', text)
 
