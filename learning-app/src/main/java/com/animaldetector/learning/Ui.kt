@@ -486,7 +486,7 @@ object Ui {
 
     // -- Bottom tab bar (REDESIGN-DESIGN.md §B.5) -----------------------
 
-    enum class Tab { HOME, LESSONS, TEACH, SETTINGS }
+    enum class Tab { HOME, LESSONS, TEACH, SETTINGS, PROGRESS }
 
     /** [root] goes to setContentView; content goes in [column];
      *  [updateBadges] refreshes the Lessons/Teach counts in place. */
