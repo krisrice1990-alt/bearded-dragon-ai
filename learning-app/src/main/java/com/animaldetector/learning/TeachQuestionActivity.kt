@@ -14,7 +14,10 @@ import android.widget.Toast
 
 /**
  * One teach question, big: "Is this <pet>?" — Yes / Not <pet> /
- * Draw the box. Answering composes the answer on the question row,
+ * Draw the box. A REQUESTED picture (SPEC §14, teach on demand)
+ * opens here in requested mode instead: no AI verdict exists for
+ * it, so Yes/Not are hidden and Draw the box is the answer.
+ * Answering composes the answer on the question row,
  * kicks a sync run and returns to the list — the user never waits
  * on the network here (the OutlineActivity send philosophy).
  * The picture is the add-on's view copy, unsealed in memory; the
@@ -23,6 +26,7 @@ import android.widget.Toast
  */
 class TeachQuestionActivity : Activity() {
     private lateinit var settings: SettingsStore
+    private lateinit var titleText: TextView
     private lateinit var imageView: ImageView
     private lateinit var metaText: TextView
     private lateinit var statusText: TextView
@@ -30,6 +34,11 @@ class TeachQuestionActivity : Activity() {
     private lateinit var noButton: Button
     private lateinit var drawButton: Button
     private var questionId: String = ""
+
+    /** SPEC §14: a requested picture has no AI verdict to agree or
+     *  disagree with — Yes/Not are hidden; Draw the box is the way
+     *  to answer it (the same boxed teach answer on the same id). */
+    private var requestedMode: Boolean = false
 
     private val changeListener: () -> Unit = { runOnUiThread { render() } }
 
@@ -74,10 +83,15 @@ class TeachQuestionActivity : Activity() {
             return
         }
         val pet = pairing.petDisplay()
+        val db0 = TeachDb(this)
+        requestedMode = db0.get(questionId)?.requested == true
+        db0.close()
         with(Ui) {
             modernWindow()
             val (scroll, col) = rootColumn()
-            col.addView(title("Is this $pet?"))
+            titleText = title(
+                if (requestedMode) TeachLogic.requestedTitle() else "Is this $pet?")
+            col.addView(titleText)
             imageView = ImageView(this@TeachQuestionActivity).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(320))
@@ -92,6 +106,10 @@ class TeachQuestionActivity : Activity() {
             col.addView(yesButton)
             noButton = bigButton("Not $pet") { answer(TeachContract.VERDICT_NO) }
             col.addView(noButton)
+            if (requestedMode) {
+                yesButton.visibility = View.GONE
+                noButton.visibility = View.GONE
+            }
             drawButton = bigButton("Draw the box") { drawBox() }
             col.addView(drawButton)
             col.addView(bigButton("Back") { finish() })
@@ -118,9 +136,11 @@ class TeachQuestionActivity : Activity() {
             db.close()
             // Withdrawn under our feet (answered in Home Assistant,
             // or pruned): the plain line, and nothing answerable.
+            // A requested picture is never in the panel — its line
+            // says it was replaced or cleared at the detector.
             imageView.visibility = View.GONE
             metaText.text = ""
-            statusText.text = WITHDRAWN_LINE
+            statusText.text = if (requestedMode) REQUESTED_GONE_LINE else WITHDRAWN_LINE
             setButtonsEnabled(false)
             return
         }
@@ -133,8 +153,20 @@ class TeachQuestionActivity : Activity() {
                 imageView.visibility = View.VISIBLE
             }
         }
-        metaText.text = "${TeachLogic.displayTime(row.capturedAt)}\n" +
-            TeachLogic.confidenceText(row.confidence, pairing.petDisplay())
+        // Keep the mode honest even if the row was re-read: a
+        // requested row never grows Yes/Not buttons or AI wording.
+        if (row.requested && !requestedMode) {
+            requestedMode = true
+            titleText.text = TeachLogic.requestedTitle()
+            yesButton.visibility = View.GONE
+            noButton.visibility = View.GONE
+        }
+        metaText.text = if (row.requested) {
+            TeachLogic.requestedSubtitle(row.capturedAt)
+        } else {
+            "${TeachLogic.displayTime(row.capturedAt)}\n" +
+                TeachLogic.confidenceText(row.confidence, pairing.petDisplay())
+        }
         statusText.text = TeachLogic.answerStateLabel(row.state, row.lastError) ?: ""
         setButtonsEnabled(TeachLogic.isAnswerable(row.state))
     }
@@ -195,5 +227,7 @@ class TeachQuestionActivity : Activity() {
         const val EXTRA_QUESTION_ID = "question_id"
         private const val REQ_OUTLINE = 2001
         private const val WITHDRAWN_LINE = "This one was just answered in Home Assistant."
+        private const val REQUESTED_GONE_LINE =
+            "This picture is gone — a newer request replaced it, or the detector cleared it."
     }
 }
