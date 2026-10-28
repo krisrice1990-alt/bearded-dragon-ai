@@ -8,7 +8,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.File
@@ -24,6 +27,7 @@ import kotlin.concurrent.thread
  */
 class MainActivity : Activity() {
     private lateinit var settings: SettingsStore
+    private lateinit var tabs: Ui.TabRoot
     private lateinit var statusText: TextView
     private lateinit var queueChip: TextView
     private lateinit var teachChip: TextView
@@ -117,13 +121,47 @@ class MainActivity : Activity() {
         val pairing = settings.pairing()
         with(Ui) {
             modernWindow()
-            val (scroll, col) = rootColumn()
-            col.addView(title("Dragon Learner"))
-            col.addView(subtitle(
+            tabs = tabRoot(Ui.Tab.HOME)
+            val col = tabs.column
+            // Dashboard header (REDESIGN-DESIGN.md §B.1): glyph chip,
+            // app name + tagline, connection pill. The pill says
+            // "Paired", never "Connected" — the phone knows it is
+            // paired; a live connection is only claimed after the
+            // detector answers (the status card / Connect screen).
+            val header = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, dp(12))
+            }
+            val glyphChip = LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER
+                background = rounded(12, Ui.CARD, null)
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+            }
+            glyphChip.addView(appGlyph(30))
+            header.addView(glyphChip)
+            val headerTexts = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), 0, dp(8), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            headerTexts.addView(semiText("Dragon Learner", 20f))
+            headerTexts.addView(text("Teach your detector", 12.5f, Ui.DIM))
+            header.addView(headerTexts)
+            header.addView(pill(
+                if (pairing != null) Ui.MINT else Ui.ERROR,
+                if (pairing != null) "Paired" else "Not paired"))
+            col.addView(header)
+            buildHero(col)
+            val introCard = card()
+            introCard.addView(cardTitle("Help your detector learn"))
+            introCard.addView(text(
                 if (pairing != null) "Take a photo of ${pairing.petDisplay()}, outline him, send — " +
                     "the AI in Home Assistant learns from it."
                 else "Take a photo of your pet, outline him, send — " +
-                    "the AI in Home Assistant learns from it."))
+                    "the AI in Home Assistant learns from it.", 14.5f, Ui.DIM))
+            col.addView(introCard)
             introBanner = banner(
                 "Dragon Learner changed: now it just takes a photo, you outline " +
                     "your pet, and it sends the lesson to Home Assistant. Connect it " +
@@ -131,7 +169,7 @@ class MainActivity : Activity() {
                     "Learning app).", Ui.WARN)
             introBanner.visibility = View.GONE
             col.addView(introBanner)
-            updateBanner = banner("", Ui.BLUE)
+            updateBanner = banner("", Ui.AMBER)
             updateBanner.visibility = View.GONE
             updateBanner.setOnClickListener {
                 startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
@@ -140,21 +178,26 @@ class MainActivity : Activity() {
             val statusCard = card()
             statusText = text("…", 15f)
             statusCard.addView(statusText)
-            queueChip = text("", 14f, Ui.DIM)
-            statusCard.addView(queueChip)
-            teachChip = text("", 14f, Ui.DIM)
-            statusCard.addView(teachChip)
             col.addView(statusCard)
             col.addView(primaryButton(
-                "📷 Take a photo of ${pairing?.petDisplay() ?: "your pet"}") { takePhoto() })
-            col.addView(primaryButton("🖼 Use a saved picture") { pickSavedPhoto() })
-            col.addView(navItem("▤", Ui.PURPLE, "Waiting / Sent", "Photos waiting to send, and the sent ones") {
+                "Take a photo of ${pairing?.petDisplay() ?: "your pet"}",
+                iconRes("ic_camera")) { takePhoto() })
+            col.addView(secondaryButton(
+                "Use a saved picture", iconRes = iconRes("ic_images")) { pickSavedPhoto() })
+            // The old status-card chip lines live on as the nav
+            // rows' subtitles (navItem's tag is its subtitle view);
+            // refreshHome() fills them exactly as before.
+            val queueRow = navItem(iconRes("ic_queue"), Ui.AMBER, "Waiting / Sent", "") {
                 startActivity(Intent(this@MainActivity, QueueActivity::class.java))
-            })
-            col.addView(navItem("?", Ui.ORANGE, "Teach — answer the AI", "Questions the AI is unsure about") {
+            }
+            queueChip = queueRow.tag as TextView
+            col.addView(queueRow)
+            val teachRow = navItem(iconRes("ic_teach"), Ui.PRIMARY, "Teach — answer the AI", "") {
                 startActivity(Intent(this@MainActivity, TeachListActivity::class.java))
-            })
-            col.addView(navItem("⚙", Ui.DIM, "Connection & updates", "Connection status, re-connect, app updates") {
+            }
+            teachChip = teachRow.tag as TextView
+            col.addView(teachRow)
+            col.addView(navItem(iconRes("ic_settings"), Ui.DIM, "Connection & updates", "Connection status, re-connect, app updates") {
                 startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
             })
             if (pairing == null) {
@@ -165,7 +208,7 @@ class MainActivity : Activity() {
             col.addView(text(
                 "Learning only. This app never controls heating, lighting or switches.",
                 12.5f, Ui.DIM))
-            setContentView(scroll)
+            setContentView(tabs.root)
         }
         registerNetworkCallback()
         if (pairing == null) {
@@ -182,7 +225,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshHome()
-        checkForUpdateQuietly()
+        runScheduledUpdateCheck()
         // Auto-send on app open (offline queue drains itself).
         SendRunner.kick(this) { refreshHome() }
         // Same for the teach inbox: a bounded sync session per kick.
@@ -211,6 +254,63 @@ class MainActivity : Activity() {
             startActivity(Intent(this, ConnectActivity::class.java).apply {
                 putExtra(ConnectActivity.EXTRA_VERIFY_NOW, true)
             })
+        }
+    }
+
+    /** The launcher foreground art as an ImageView (loaded by name). */
+    private fun appGlyph(sizeDp: Int): ImageView = with(Ui) {
+        ImageView(this@MainActivity).apply {
+            val res = resources.getIdentifier(
+                "ic_launcher_foreground", "mipmap", packageName)
+            if (res != 0) {
+                @Suppress("DEPRECATION") setImageDrawable(getDrawable(res))
+            }
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        }
+    }
+
+    /**
+     * The Home hero (REDESIGN-DESIGN.md §B.1 hero rule): the mockup's
+     * hero is a stock photo; this app has no such asset and must not
+     * fake one. So: the user's OWN newest lesson photo whose file is
+     * still on disk (filed rows give up their files at ack time, so
+     * the hero falls back by itself once everything is filed) — else
+     * a colour-block brand hero.
+     */
+    private fun buildHero(col: LinearLayout) {
+        val db = LearningDb(this)
+        val heroRow = db.all().firstOrNull { File(it.imagePath).isFile }
+        db.close()
+        with(Ui) {
+            val bmp = heroRow?.let { PhotoPrep.decodeForDisplay(File(it.imagePath), 1024) }
+            if (bmp != null) {
+                col.addView(ImageView(this@MainActivity).apply {
+                    setImageBitmap(bmp)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    clipToOutline = true
+                    outlineProvider = roundOutline(24)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(190)
+                    ).apply { setMargins(0, dp(4), 0, dp(10)) }
+                })
+                return
+            }
+            val block = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = rounded(24, Ui.CARD)
+                setPadding(dp(16), dp(18), dp(16), dp(18))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, dp(4), 0, dp(10)) }
+            }
+            block.addView(appGlyph(72))
+            block.addView(title("Dragon Learner").apply { gravity = Gravity.CENTER })
+            block.addView(text("Teach your detector", 12.5f, Ui.DIM).apply {
+                gravity = Gravity.CENTER
+            })
+            col.addView(block)
         }
     }
 
@@ -292,6 +392,7 @@ class MainActivity : Activity() {
             teachWaiting > 1 -> "$teachWaiting questions waiting for your answer"
             else -> ""
         }
+        if (::tabs.isInitialized) tabs.updateBadges(teachWaiting, waiting)
         if (!settings.v2IntroShown && settings.pairing() == null &&
             (settings.hasLegacySettings())) {
             introBanner.visibility = View.VISIBLE
@@ -316,26 +417,122 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Launch update check (never silent installs): banner → cog screen. */
-    private fun checkForUpdateQuietly() {
+    /**
+     * Scheduled update check (v0.4.0): runs on app start, and again
+     * when the app is opened at least 6 h after the last check
+     * (AutoUpdateLogic.shouldCheck; the manual Settings check ignores
+     * the gap). With automatic updates ON, a newer version is
+     * downloaded in the background, SHA-256-verified, and the
+     * installer is brought forward ONCE per version. With it OFF
+     * this is the old quiet check exactly: banner → cog screen, and
+     * nothing downloads by itself.
+     */
+    private fun runScheduledUpdateCheck() {
+        val now = System.currentTimeMillis()
+        if (!AutoUpdateLogic.shouldCheck(settings.updateLastCheckAtMs, now)) {
+            // Inside the gap: still surface an already-known update.
+            showCachedUpdateBanner()
+            return
+        }
+        settings.updateLastCheckAtMs = now
         thread {
             val info = UpdateChecker.fetchManifest() ?: return@thread
             settings.updateLastChecked = IsoTime.nowIso()
-            if (UpdateChecker.isNewer(info, BuildInfo.VERSION_CODE)) {
-                settings.updateManifestJson =
-                    "{\"version_name\":\"${info.versionName}\",\"version_code\":${info.versionCode}," +
-                        "\"apk_url\":\"${info.apkUrl}\",\"sha256\":\"${info.sha256}\"," +
-                        "\"size_bytes\":${info.sizeBytes},\"published_at\":\"${info.publishedAt}\"," +
-                        "\"changelog\":\"${info.changelog.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"}"
-                runOnUiThread {
-                    updateBanner.text = "⬆ Update available: v${info.versionName} — tap to see what's new"
-                    updateBanner.visibility = View.VISIBLE
-                }
-            } else {
+            if (!UpdateChecker.isNewer(info, BuildInfo.VERSION_CODE)) {
                 settings.updateManifestJson = null
+                return@thread
+            }
+            settings.updateManifestJson = manifestJsonOf(info)
+            when (AutoUpdateLogic.decideOffer(
+                settings.updateAutoEnabled, info, BuildInfo.VERSION_CODE,
+                settings.updateOfferedVersionCode)) {
+                is AutoUpdateLogic.OfferDecision.Offer ->
+                    autoDownloadAndOffer(info)
+                AutoUpdateLogic.OfferDecision.None ->
+                    runOnUiThread { showUpdateBanner(info) }
             }
         }
     }
+
+    private fun showCachedUpdateBanner() {
+        val cached = settings.updateManifestJson
+            ?.let { UpdateChecker.parseManifest(it) } ?: return
+        if (UpdateChecker.isNewer(cached, BuildInfo.VERSION_CODE)) {
+            showUpdateBanner(cached)
+        }
+    }
+
+    private fun showUpdateBanner(info: UpdateInfo) {
+        updateBanner.text = "⬆ Update available: v${info.versionName} — tap to see what's new"
+        updateBanner.visibility = View.VISIBLE
+    }
+
+    /**
+     * The automatic offer, on the check's background thread. Only a
+     * SHA-verified download may fire the installer —
+     * AutoUpdateLogic.installDecision is the gate, and the offered
+     * record is persisted BEFORE the intent fires (a version never
+     * pops twice, even across restarts). Any failure writes a plain
+     * note into the Settings update area and waits for a later
+     * scheduled check; nothing nags in a loop.
+     */
+    private fun autoDownloadAndOffer(info: UpdateInfo) {
+        if (android.os.Build.VERSION.SDK_INT >= 26 &&
+            !packageManager.canRequestPackageInstalls()) {
+            // Android's one-time per-app install permission isn't
+            // granted yet: don't download, don't record the offer —
+            // leave the note and the manual path finishes the setup.
+            settings.updateAutoNote =
+                "Automatic updates found v${info.versionName}, but Android " +
+                    "needs you to allow installs from this app once before " +
+                    "it can be brought to you. Open Connection & updates → " +
+                    "Updates and tap “Download & install update” — Android " +
+                    "will show the permission. Nothing was downloaded."
+            return
+        }
+        try {
+            val file = UpdateChecker.downloadApk(info, File(cacheDir, "updates")) {}
+            val actual = UpdateChecker.sha256Hex(file)
+            if (!AutoUpdateLogic.installDecision(
+                    info, BuildInfo.VERSION_CODE,
+                    settings.updateOfferedVersionCode, actual)) {
+                file.delete()
+                settings.updateAutoNote =
+                    "An automatic update to v${info.versionName} was downloaded, " +
+                        "but it didn't match the fingerprint (SHA-256) in the " +
+                        "update feed, so it was deleted and NOT installed. " +
+                        "The next automatic check will try again."
+                return
+            }
+            settings.updateOfferedVersionCode = AutoUpdateLogic.recordOffered(
+                settings.updateOfferedVersionCode, info.versionCode)
+            settings.updateAutoNote = null
+            runOnUiThread {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(ApkProvider.uriFor(file),
+                        "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    // The banner → Settings path still offers it manually.
+                }
+            }
+        } catch (e: Exception) {
+            settings.updateAutoNote =
+                "An automatic update to v${info.versionName} couldn't be " +
+                    "downloaded (${e.message ?: "connection lost"}). Nothing " +
+                    "was installed; the next automatic check will try again."
+        }
+    }
+
+    private fun manifestJsonOf(info: UpdateInfo): String =
+        "{\"version_name\":\"${info.versionName}\",\"version_code\":${info.versionCode}," +
+            "\"apk_url\":\"${info.apkUrl}\",\"sha256\":\"${info.sha256}\"," +
+            "\"size_bytes\":${info.sizeBytes},\"published_at\":\"${info.publishedAt}\"," +
+            "\"changelog\":\"${info.changelog.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"}"
 
     companion object {
         private const val REQ_CAMERA = 1001
