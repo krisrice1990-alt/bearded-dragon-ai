@@ -954,6 +954,26 @@ def make_internet_detector(config: dict):
     return det, None
 
 
+def validate_model_candidate(config: dict, model_dir: str) -> str | None:
+    """Probe a proposed home-model configuration without activating it.
+
+    Returns ``None`` only when the exact selected model, checksum and label
+    map can load and execute one inference.  The caller uses this before
+    writing Supervisor options, so an invalid candidate cannot turn a
+    running detector into motion-only mode on restart.
+    """
+    candidate = dict(config)
+    path = resolve_model_selection(candidate, model_dir)
+    if not path:
+        return None
+    try:
+        _load_model_detector(candidate, path,
+                             candidate.get("_model_fallback_reason"))
+    except DetectorUnavailable as exc:
+        return str(exc)
+    return None
+
+
 def make_detector(config: dict):
     """Build the best available detector for this config.
 

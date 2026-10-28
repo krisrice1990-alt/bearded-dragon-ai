@@ -94,7 +94,7 @@ from camera_resolve import (  # noqa: E402
     CameraResolveError,
     resolve_camera_entity,
 )
-from config import ConfigError, load_config  # noqa: E402
+from config import ConfigError, load_config, validate_config  # noqa: E402
 from cpu_logger import CpuLogger  # noqa: E402
 from detector import (Detection, cpu_features, make_detector,
                       model_provenance)  # noqa: E402
@@ -2845,6 +2845,27 @@ def main() -> int:
             # Teach spot can download the one pinned profile-#1
             # model, fingerprint-verified (app/model_download.py).
             settings_writer = SelfConfigWriter(config)
+
+            def save_settings_guarded(submitted: dict) -> tuple[bool, str]:
+                """Reject an unloadable model before persisting options."""
+                model_keys = {"model_path", "model_sha256",
+                              "labelmap_path", "model_version"}
+                if not model_keys.intersection(submitted):
+                    return settings_writer.save(submitted)
+                proposed = dict(config)
+                proposed.update(submitted)
+                try:
+                    proposed = validate_config(proposed)
+                except ConfigError as exc:
+                    return False, f"Settings not saved: {exc}"
+                from detector import validate_model_candidate
+                reason = validate_model_candidate(
+                    proposed, "/share/animal_detector")
+                if reason:
+                    return False, ("Settings not saved: the selected model "
+                                   f"cannot be loaded ({reason}).")
+                return settings_writer.save(submitted)
+
             update_checker = UpdateChecker()
             panel = PanelState(
                 config["camera_entity"],
@@ -2854,7 +2875,7 @@ def main() -> int:
                 str(config.get("uncertain_dir", "/data/uncertain")),
                 settings=panel_settings(config),
                 settings_fields=settings_fields(),
-                on_save=settings_writer.save,
+                on_save=save_settings_guarded,
                 update_checker=update_checker.update_available,
                 # Ask spot (v1.5.4): the folder feedback.py files
                 # verdict lessons into (internal config default,

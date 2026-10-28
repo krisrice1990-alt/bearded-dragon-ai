@@ -29,6 +29,7 @@ from detector import (  # noqa: E402
     make_detector,
     model_provenance,
     resolve_model_selection,
+    validate_model_candidate,
 )
 from model_download import ModelDownloader  # noqa: E402
 from selfconfig import FIELD_CHOICES, OPTION_KINDS, settings_fields  # noqa: E402
@@ -165,6 +166,12 @@ class TestResolveModelSelection(unittest.TestCase):
         _write(own, b"bearded_dragon\\n")
         _write(bundled, b"bearded_dragon\\nheating_lamp\\n")
         self.assertEqual(_default_labelmap_path(model), own)
+
+    def test_unloadable_custom_candidate_is_reported_before_activation(self):
+        cfg = self._config(
+            model_path=os.path.join(self.model_dir, "missing.onnx"))
+        reason = validate_model_candidate(cfg, self.model_dir)
+        self.assertIn("model file not found", reason)
 
     def test_v3_missing_falls_back_to_standard_v1_file(self):
         _write(os.path.join(self.model_dir, "bearded_dragon.onnx"),
