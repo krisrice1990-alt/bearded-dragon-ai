@@ -2,11 +2,16 @@ package com.animaldetector.learning
 
 /**
  * Automatic-update decisions (v0.4.0), as pure functions so the rules
- * are JVM-unit-testable. The flow they serve (MainActivity):
+ * are JVM-unit-testable. The flow they serve (v0.4.4):
  *
- *  1. On app start, a check runs iff [shouldCheck] (6 h cadence,
- *     persisted last-check time; the manual Settings check ignores
- *     the gap entirely).
+ *  1. The gate is the switch alone ([shouldAutoCheck]) — there is
+ *     NO interval gate. Every open / foreground-return evaluation
+ *     (AutoUpdateRunner) runs a real check when the switch is on,
+ *     and a nightly background job (NightlyUpdateCheck) runs the
+ *     same pipeline while the app is closed. The persisted
+ *     last-check stamp is recorded for the Settings display only;
+ *     it gates nothing. The manual Settings check is separate and
+ *     ungated, as always.
  *  2. A check that finds a newer version is an auto-OFFER candidate
  *     only per [decideOffer]: switch on, newer than the installed
  *     app, and newer than any version already offered — one pop per
@@ -21,14 +26,53 @@ package com.animaldetector.learning
  */
 object AutoUpdateLogic {
 
-    /** Scheduled-check cadence: at most one automatic check per 6 h. */
-    const val CHECK_GAP_MS = 6L * 60 * 60 * 1000
+    /**
+     * THE automatic-check gate (v0.4.4): the switch, and only the
+     * switch. No interval, no last-check stamp — with the switch on,
+     * every evaluation checks; with it off, no automatic check ever
+     * runs (the manual Settings button is the only path).
+     */
+    fun shouldAutoCheck(autoEnabled: Boolean): Boolean = autoEnabled
 
-    /** True when a scheduled check may run: none has run yet, or the
-     *  last one is at least [CHECK_GAP_MS] old (boundary inclusive). */
-    fun shouldCheck(lastCheckAtMs: Long?, nowMs: Long): Boolean {
-        val last = lastCheckAtMs ?: return true
-        return nowMs - last >= CHECK_GAP_MS
+    /** What the nightly background job's schedule should do. */
+    enum class NightlyAction { ENSURE, CANCEL }
+
+    /** Switch on → the nightly job must exist; off → it must not. */
+    fun nightlyAction(autoEnabled: Boolean): NightlyAction =
+        if (autoEnabled) NightlyAction.ENSURE else NightlyAction.CANCEL
+
+    sealed interface StagedDecision {
+        /** A verified copy of this version was staged by the nightly
+         *  job: present it through the offer path now. */
+        data class Present(val versionCode: Int) : StagedDecision
+
+        /** Drop the staged state (already installed, or already
+         *  presented once — it will not be offered again). */
+        object Clear : StagedDecision
+
+        /** Nothing staged. */
+        object None : StagedDecision
+    }
+
+    /**
+     * What an open/resume evaluation does with the nightly job's
+     * staged download: present it iff it is still newer than the
+     * installed app AND has never been presented (the offered record
+     * is stamped only when presentation actually happens). A staged
+     * version at or below the installed app is stale — clear it; a
+     * staged version at or below the offered record was already
+     * presented once — clear it too (the manual Settings path
+     * remains, and it downloads its own copy).
+     */
+    fun decideStaged(
+        stagedVersionCode: Int?,
+        currentVersionCode: Int,
+        offeredVersionCode: Int
+    ): StagedDecision {
+        val staged = stagedVersionCode ?: return StagedDecision.None
+        if (staged <= currentVersionCode) return StagedDecision.Clear
+        if (staged <= offeredVersionCode) return StagedDecision.Clear
+        return StagedDecision.Present(staged)
     }
 
     sealed interface OfferDecision {
