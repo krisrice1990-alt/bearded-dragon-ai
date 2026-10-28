@@ -9,9 +9,11 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -19,6 +21,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.ArrayAdapter
 import android.widget.TextView
 
@@ -139,6 +142,34 @@ object Ui {
     fun Activity.modernWindow() {
         window.statusBarColor = BG
         window.navigationBarColor = BG
+    }
+
+    /**
+     * Bottom navigation-bar inset (gesture pill or 3-button bar).
+     * The app is edge-to-edge at its target SDK, so content draws
+     * behind that area unless it lifts by this much. The R+ call is
+     * scoped to navigationBars() so the IME never resizes anything.
+     */
+    fun navigationBarInsetBottom(insets: WindowInsets): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+        } else {
+            @Suppress("DEPRECATION") insets.systemWindowInsetBottom
+        }
+
+    /**
+     * Palette tints for the framework Switch (its system default is
+     * teal, off-palette): terracotta family when on, DIM when off.
+     */
+    fun Switch.tintPalette() {
+        thumbTintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(PRIMARY, DIM)
+        )
+        trackTintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(wash(PRIMARY, 130), wash(DIM, 80))
+        )
     }
 
     fun Activity.rootColumn(): Pair<ScrollView, LinearLayout> {
@@ -496,6 +527,21 @@ object Ui {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(68))
         }
         rootCol.addView(bar)
+        // Edge-to-edge: without this the bar sits IN the navigation /
+        // gesture area and its labels are half-clipped by the screen's
+        // bottom edge. Grow the bar by the nav-bar inset and pad the
+        // bar's content up by the same amount — the BG2 fill still
+        // reaches the screen edge, the 68dp content band is unchanged,
+        // and the ScrollView above (in-flow, weight 1) simply gets
+        // shorter: content can never hide behind the raised bar.
+        val barBaseHeight = dp(68)
+        rootCol.setOnApplyWindowInsetsListener { _, insets ->
+            val bottom = navigationBarInsetBottom(insets)
+            bar.setPadding(0, 0, 0, bottom)
+            bar.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, barBaseHeight + bottom)
+            insets
+        }
 
         data class TabSpec(
             val tab: Tab, val icon: String, val label: String,
