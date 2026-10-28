@@ -49,7 +49,7 @@ class OutlineActivity : Activity() {
                 setContentView(scroll)
                 return
             }
-            statusText = text("", 15f, Ui.ACCENT)
+            statusText = text("", 15f, Ui.PRIMARY)
             col.addView(statusText)
             draw = DrawingView(this@OutlineActivity).apply {
                 bitmap = bmp
@@ -60,25 +60,46 @@ class OutlineActivity : Activity() {
                     ViewGroup.LayoutParams.MATCH_PARENT, hPx)
             }
             col.addView(draw)
-            col.addView(text(
+            // Tips card (mockup screen-2 language): the existing
+            // instruction words, verbatim, in a card with the
+            // lightbulb chip.
+            val tipsCard = card()
+            val tipsHead = LinearLayout(this@OutlineActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+            val tipsChip = LinearLayout(this@OutlineActivity).apply {
+                gravity = android.view.Gravity.CENTER
+                background = rounded(12, Ui.wash(Ui.AMBER, 38), null)
+                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+            }
+            tipsChip.addView(iconView(iconRes("ic_tips"), Ui.AMBER_LIGHT, 22))
+            tipsHead.addView(tipsChip)
+            tipsHead.addView(semiText("Drawing tips", 14f).apply {
+                setPadding(dp(10), 0, 0, 0)
+            })
+            tipsCard.addView(tipsHead)
+            tipsCard.addView(text(
                 "Drag on the picture to draw the green outline tight around $pet. " +
                     "Drag inside it to move it, drag a corner to resize. " +
                     "The AI learns from what's inside the outline.",
                 13f, Ui.DIM))
-            col.addView(bigButton("Clear outline") {
+            col.addView(tipsCard)
+            col.addView(secondaryButton("Clear outline", iconRes = iconRes("ic_x")) {
                 draw.box = null
                 refreshSendState()
             })
             sendButton = primaryButton(
-                if (teachMode) "Use this outline as your answer" else "Send this to the AI"
+                if (teachMode) "Use this outline as your answer" else "Send this to the AI",
+                iconRes("ic_send")
             ) { send() }
             col.addView(sendButton)
             if (teachMode) {
                 // The picture is the question store's working copy —
                 // its lifecycle belongs to the store, never deleted here.
-                col.addView(bigButton("Back without answering") { finish() })
+                col.addView(secondaryButton("Back without answering") { finish() })
             } else {
-                col.addView(bigButton("Retake photo") {
+                col.addView(secondaryButton("Retake photo") {
                     photoFile?.delete()
                     finish()
                 })
