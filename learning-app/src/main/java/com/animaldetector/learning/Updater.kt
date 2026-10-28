@@ -6,14 +6,20 @@ import java.net.URL
 import java.security.MessageDigest
 
 /**
- * In-app updates, following Kris's standing update UX (decided
- * 2026-10-19): NO silent background updating. The app checks a small
- * JSON manifest (on launch, silently if offline/failing, and from a
- * manual button in Settings → Updates). If a newer build exists the
- * user gets a clear notice WITH the changelog and size, taps to
- * download, the APK's SHA-256 is verified against the manifest, and
- * the system installer dialog does the install (the one tap stock
- * Android always requires for sideloaded apps).
+ * In-app updates. The machinery here is unchanged since v0.1.x: fetch
+ * a small JSON manifest, download the APK, verify its SHA-256
+ * against the manifest, hand it to the system installer.
+ *
+ * The UX around it (Kris's standing rule, amended by his v0.4.0
+ * order): the system installer dialog always does the install — the
+ * one tap stock Android requires for sideloaded apps can never be
+ * skipped. What v0.4.0 automates (Settings switch "Automatic
+ * updates", default on; decisions in AutoUpdateLogic): scheduled
+ * checks on app start (6 h cadence), background download of a newer
+ * version, and bringing the installer forward once per version —
+ * only ever for a SHA-verified file. With the switch off, the
+ * original flow stands exactly: a clear notice WITH the changelog
+ * and size, and a download only when the user taps.
  *
  * Downloader fix (v0.1.5): GitHub release files are never served
  * directly — the download URL answers "302" and sends the client to a
