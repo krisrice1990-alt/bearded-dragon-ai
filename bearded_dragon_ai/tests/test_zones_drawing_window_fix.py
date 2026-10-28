@@ -242,6 +242,7 @@ let cameraShift = null;
 let zonesMode = "rect", zonesDraft = null, zonesPending = null;
 let zonesDirty = false, zonesDragging = false;
 let zonesCanvasInfo = null, zonesLivePinned = false;
+let zonesNameDraft = "";  // page state the tick guard reads
 let zoneCageObjects = [];
 let buildCount = 0;
 function buildZones(){ buildCount++; }

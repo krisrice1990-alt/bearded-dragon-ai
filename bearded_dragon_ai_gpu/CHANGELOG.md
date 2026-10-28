@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.74 — Zones editor steady picture (GPU variant, version unchanged)
+
+The main variant's 1.12.74 stops the Zones editor picture flashing in and out while drawing — every editor tap used to rebuild the section and download the picture again. The same fix is in this variant; its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.73 — Get the phone app from Settings (GPU variant, version unchanged)
 
 The 1.12.73 Settings download card for the companion phone app is in this variant too — same card, same button, between Notifications and System. This variant's version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.

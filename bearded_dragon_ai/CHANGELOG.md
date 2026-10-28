@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.74 — Zones editor: the picture stops flashing
+
+In the Zones editor, every tap — picking a zone, switching between Rectangle and Outline, cancelling, even typing a mark's name — rebuilt the whole editor and downloaded the camera picture again from scratch. Until each new copy arrived, the picture area collapsed to a thin strip, so the snapshot and your drawn zones blinked in and out for the whole session (worst exactly while drawing). Now the editor recognises the picture it is already showing: rebuilds repaint the zones and lists but keep the very same loaded picture in place, and the picture only changes when it genuinely is a new one (for example when you pin a fresh frame with Update picture). Nothing about how zones save or how detection works has changed. The GPU variant has the same fix; its version stays at 1.12.52.
+
 ## 1.12.73 — Get the phone app from Settings
 
 Settings now has a "Get the Dragon Learner app" card, between Notifications and System: one button downloads the Dragon Learner companion app for Android phones, straight from the project's releases. The button always offers the newest released version — the add-on reads the same update feed the phone app itself uses, and if that feed can't be reached it falls back to the current version pinned in the add-on — and the card says plainly which version the button will fetch. The detector works exactly the same without the phone app; the card carries no settings and changes nothing about how the detector runs. The GPU variant gains the same card in its Settings; its version stays at 1.12.52.

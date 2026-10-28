@@ -2660,7 +2660,7 @@ function fieldHtmlFor(f, st){
       '">' + esc(displayLabel) + '</label></div>' +
       (k === "motion_enabled"
         ? '<div class="hint">The backup detector that runs when ' +
-          'the AI model can\'t load \u2014 it reports movement ' +
+          'the AI model can\'t load — it reports movement ' +
           'only, never the animal itself. This switch never ' +
           'affects the AI\'s own picture checks. Off: if the ' +
           'model can\'t load, detection shows as unavailable ' +
@@ -2752,7 +2752,7 @@ function fieldHtmlFor(f, st){
 // lines. It renders inside the teach spot's own mini-form and
 // posts as model_path through the same POST /settings — no new
 // endpoint, no new write path.
-// AI state in plain words (v1.12.58): three honest states \u2014
+// AI state in plain words (v1.12.58): three honest states —
 // the model is running, motion is the detector, or (motion
 // switched off and no model running) detection is unavailable.
 // No surface may call the third state "motion only".
@@ -4540,12 +4540,43 @@ let zonesCameraMoved = false;
 // drawing picture's URL, shared by buildZones (which renders
 // the <img>) and renderZones (which retries ONLY this src
 // while the img has never loaded — see there).
+// Zones picture identity + src (steady-editor fix): the
+// picture on show is a frozen still, so its identity is
+// the source plus what names THIS still — the snapshot
+// file (snapshot pictures) or the pinned frame's time
+// (manual pictures). A live canvas keeps one identity
+// for the still first built from it: refetching
+// liveframe.jpg later would silently swap the picture
+// under the drawn zones, which this editor never does.
+// The src cache-buster is that identity, NOT Date.now():
+// every rebuild used to mint a brand-new URL (and every
+// panel response is no-store), so each rebuild — chip
+// tap, mode switch, Add, Cancel, a tick whose key moved
+// — forced the browser to download the picture again,
+// and while it downloaded the wrap collapsed to the thin
+// broken strip in the owner's 2026-10-27 recording. Same
+// picture \u2192 same URL; a genuinely new picture (an
+// Update picture pin, a newer snapshot) \u2192 a new URL.
+function zonesPictureId(zc){
+  if (!zc || !zc.source) return "";
+  if (zc.source === "snapshot")
+    return "snapshot|" + (zc.snapshot || "");
+  if (zc.source === "manual")
+    return "manual|" + (zc.frame_at || zc._picToken || "");
+  return "live|still";
+}
 function zonesPictureSrc(zc){
-  return zc.source === "manual"
-    ? "saved-zones-picture.jpg?t=" + Date.now()
-    : zc.source === "live"
-    ? "liveframe.jpg?t=" + Date.now()
-    : "snapshots/" + encodeURIComponent(zc.snapshot);
+  if (zc.source === "manual" || zc.source === "live"){
+    if (!zc.frame_at && !zc._picToken)
+      zc._picToken = String(Date.now());
+    const tok = zc.frame_at
+      ? String(new Date(zc.frame_at).getTime())
+      : zc._picToken;
+    return (zc.source === "manual"
+      ? "saved-zones-picture.jpg?t=" : "liveframe.jpg?t=")
+      + tok;
+  }
+  return "snapshots/" + encodeURIComponent(zc.snapshot);
 }
 function zonesPictureLabel(zc){
   if (!zc || !zc.source) return "No picture yet.";
@@ -5090,12 +5121,12 @@ function zoneObjectCountsHtml(zones, objs){
   const c = zoneObjectCounts(zones, objs);
   const lines = c.perZone.map(p =>
     p.names.length
-      ? esc(p.name) + " \u2014 " + p.names.length + " object" +
+      ? esc(p.name) + " — " + p.names.length + " object" +
         (p.names.length === 1 ? "" : "s") + ": " +
         p.names.map(n => esc(n)).join(", ")
-      : esc(p.name) + " \u2014 0 objects");
+      : esc(p.name) + " — 0 objects");
   if (c.unzoned.length)
-    lines.push("Not in a zone \u2014 " + c.unzoned.length + " object" +
+    lines.push("Not in a zone — " + c.unzoned.length + " object" +
       (c.unzoned.length === 1 ? "" : "s") + ": " +
       c.unzoned.map(n => esc(n)).join(", "));
   lines.push("Cage objects total: " + c.total);
@@ -5110,6 +5141,17 @@ function buildZones(){
   if (!host || !zonesCanvasInfo || !zonesCanvasInfo.source) return;
   const zc = zonesCanvasInfo;
   const src = zonesPictureSrc(zc);
+  // Steady picture (same fix): a rebuild must not tear
+  // down the picture itself. If the wrap already shows
+  // THIS picture, keep its loaded <img> element and swap
+  // it into the rebuilt wrap below — no refetch, no
+  // blank strip — and the marks repaint over the same
+  // still. A different identity keeps the fresh <img>.
+  const picId = zonesPictureId(zc);
+  const oldWrap = $("zonewrap");
+  const oldImg = oldWrap ? oldWrap.querySelector("img") : null;
+  const keepImg = (oldImg && picId && oldImg.dataset &&
+    oldImg.dataset.picid === picId) ? oldImg : null;
   const hint = (zc.source === "live" || zc.source === "manual")
     ? "Zones are drawn on a frozen frame from the live view."
     : "Zones are drawn on the newest snapshot — no live frame was available.";
@@ -5163,7 +5205,7 @@ function buildZones(){
       '"></span>' + esc(z.name) + '</button>').join("") + '</div>' +
     '<div class="hint" id="zonecounts">' +
     zoneObjectCountsHtml(zonesList, zoneCageObjects) + '</div>' +
-    '<div class="zonewrap" id="zonewrap"><img class="drawing-full" src="' + src +
+    '<div class="zonewrap" id="zonewrap"><img class="drawing-full" data-picid="' + esc(picId) + '" src="' + src +
     '" alt="Picture for drawing the cage zones">' +
     '<svg class="zonesvg" id="zonesvg" viewBox="0 0 100 100" ' +
     'preserveAspectRatio="none" aria-hidden="true"></svg>' +
@@ -5220,6 +5262,12 @@ function buildZones(){
     '</div>' +
     '<button type="button" class="savebtn" id="zonessave">' +
     'Save zones</button>';
+  if (keepImg){
+    const newWrap = $("zonewrap");
+    const newImg = newWrap ? newWrap.querySelector("img") : null;
+    if (newImg && newImg !== keepImg)
+      newWrap.replaceChild(keepImg, newImg);
+  }
   paintZones();
   if (typeof noteDrawResizeHook === "function") noteDrawResizeHook();
   const zw0 = $("zonewrap");
@@ -5391,7 +5439,7 @@ function renderZones(s){
   // only a zones / camera-shift change rebuilds, and it
   // rebuilds on the SAME pinned picture, never on zc.
   if (zonesLivePinned){
-    if (zonesDirty || zonesDraft || zonesPending){
+    if (zonesDirty || zonesDraft || zonesPending || zonesNameDraft){
       if (!zonesCanvasInfo && zc.source){
         zonesCanvasInfo = zc; zonesLivePinned = false;
         buildZones();
@@ -5417,7 +5465,7 @@ function renderZones(s){
   const key = (zc.source || "none") + "|" + (zc.snapshot || "") +
     "|" + JSON.stringify(serverZones) + "|" +
     cameraShiftKey(cameraShift);
-  if (zonesDirty || zonesDraft || zonesPending){
+  if (zonesDirty || zonesDraft || zonesPending || zonesNameDraft){
     // Local work in progress wins over the 3-second refresh.
     if (!zonesCanvasInfo && zc.source){
       zonesCanvasInfo = zc;
@@ -5606,7 +5654,7 @@ function bindCageListButtons(){
           catch (e) { return {ok: false,
             message: "Server did not return JSON (HTTP " + r.status + ")."}; } });
       } catch (e) {
-        out = {ok: false, message: "Remove failed \u2014 panel connection "
+        out = {ok: false, message: "Remove failed — panel connection "
           + "dropped. If the object is still in the list, try again."};
       }
       delete cageRemovalsInFlight[id];
@@ -6373,7 +6421,7 @@ if (checkNowBtn) checkNowBtn.addEventListener("click", async () => {
       msg.textContent = (out.message || "") + ((out.reason && !(out.message || "").includes("(reason:")) ? " (reason: " + out.reason + ")" : ""); }
   } catch (e) {
     if (msg){ msg.className = "err";
-      msg.textContent = "The panel did not answer \u2014 nothing was registered."; }
+      msg.textContent = "The panel did not answer — nothing was registered."; }
   }
   tick();
 });
@@ -6887,7 +6935,7 @@ class PanelState:
         self._live = None  # RTSP source (app/rtsp_source.py)
         # Check-now (v1.12.47): callable the worker registers
         # (Worker.check_now). The panel never runs the
-        # detector itself \u2014 it only calls this runner,
+        # detector itself — it only calls this runner,
         # which runs one real scan cycle and registers
         # its result exactly like a timed scan.
         self._check_now_runner = None
@@ -6954,7 +7002,7 @@ class PanelState:
 
         Returns the runner\u2019s result dict unchanged.
         A missing runner means the scan worker is not
-        running yet \u2014 a plain reason, never a faked
+        running yet — a plain reason, never a faked
         found/not-found answer. No teaching, no Learn,
         no model change happens here.
         """
@@ -6963,7 +7011,7 @@ class PanelState:
         if runner is None:
             return {"ok": False, "found": False,
                     "reason": "worker_not_running",
-                    "message": "Check-now is not available yet \u2014 "
+                    "message": "Check-now is not available yet — "
                                "the scan worker is not running. "
                                "Wait for the first scan, then try again.",
                     "box": None, "confidence": None,
@@ -6973,7 +7021,7 @@ class PanelState:
         except Exception as exc:
             return {"ok": False, "found": False,
                     "reason": "scan_failed",
-                    "message": "The immediate scan failed \u2014 "
+                    "message": "The immediate scan failed — "
                                "nothing was registered. Try again. "
                                "(reason: scan_failed, detail: "
                                f"{type(exc).__name__})",
@@ -6983,7 +7031,7 @@ class PanelState:
             return result
         return {"ok": False, "found": False,
                 "reason": "scan_failed",
-                "message": "The immediate scan returned no result \u2014 "
+                "message": "The immediate scan returned no result — "
                            "nothing was registered.",
                 "box": None, "confidence": None,
                 "frame_at": None, "present": False}
@@ -9605,7 +9653,7 @@ class PanelState:
             + _html.escape(version)
             + ' for Android, from the project\u2019s GitHub '
               'releases. The detector works the same without '
-              'the app \u2014 this is only for anyone who '
+              'the app — this is only for anyone who '
               'wants the phone half.</p>'
             + script
             + '</section>')
@@ -12283,7 +12331,7 @@ def _make_handler(state: PanelState):
                 # Check-now (v1.12.47): one immediate
                 # scan on the current live frame, via the
                 # worker runner. Token-guarded. Check +
-                # report only \u2014 no teaching, no Learn.
+                # report only — no teaching, no Learn.
                 form = self._read_form()
                 if form is None or not self._token_ok(form):
                     return

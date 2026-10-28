@@ -244,7 +244,8 @@ class PanelJsTests(unittest.TestCase):
         self.assertNotIn("live.mjpg", zones_fn,
                          "Zones drawer must never become a live stream")
         render_fn = _fn(src, "renderZones(s)", "function cageStatusText")
-        self.assertIn("if (zonesDirty || zonesDraft || zonesPending)",
+        self.assertIn("if (zonesDirty || zonesDraft || zonesPending"
+                      " || zonesNameDraft)",
                       render_fn,
                       "tick must still leave an in-progress Zones "
                       "drawing alone")
