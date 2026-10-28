@@ -84,8 +84,8 @@ class TestVaapiToggleConfig(unittest.TestCase):
         self.assertEqual(doc["version"], "1.12.77")
         self.assertIs(doc["options"]["use_vaapi"], False)
         self.assertEqual(doc["schema"]["use_vaapi"], "bool")
-        self.assertEqual(len(doc["options"]), 63)
-        self.assertEqual(len(doc["schema"]), 63)
+        self.assertEqual(len(doc["options"]), 65)
+        self.assertEqual(len(doc["schema"]), 65)
 
     def test_validate_accepts_real_bools_rejects_the_rest(self):
         for good in (True, False):

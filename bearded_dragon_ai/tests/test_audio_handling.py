@@ -345,7 +345,7 @@ class TestAudioConfig(unittest.TestCase):
         options = data["options"]
         schema = data["schema"]
         self.assertEqual(set(options), set(schema))
-        self.assertEqual(len(options), 63)
+        self.assertEqual(len(options), 65)
         for key in options:
             self.assertIn(key, DEFAULTS, f"{key} missing from DEFAULTS")
         self.assertEqual(options["audio_enabled"], False)

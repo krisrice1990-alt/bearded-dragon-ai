@@ -1072,7 +1072,7 @@ _PAGE_HTML = r"""
     .tabbar { gap: 8px; }
     .tabbtn { flex: 1 1 calc(50% - 8px); }
     .herochips { right: 7px; bottom: 7px; gap: 4px; max-width: 58%; }
-    .herochips .hchip { padding: 4px 8px; font-size: 10.5px; }
+    .herochips .hchip { padding: 4px 8px; font-size: 12px; }
   }
 
   /* Focus visibility (v1.12.61): a clear amber ring for
