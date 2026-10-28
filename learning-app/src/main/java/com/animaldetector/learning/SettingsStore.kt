@@ -75,6 +75,34 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("update_manifest_json", null)
         set(v) = prefs.edit().putString("update_manifest_json", v).apply()
 
+    // Automatic updates (v0.4.0): the switch (default ON), the 6 h
+    // scheduled-check cadence stamp, the once-per-version offer
+    // record, and the plain failure note shown in the Settings
+    // update area. Decisions live in AutoUpdateLogic (pure, tested).
+    var updateAutoEnabled: Boolean
+        get() = prefs.getBoolean("update_auto_enabled", true)
+        set(v) = prefs.edit().putBoolean("update_auto_enabled", v).apply()
+
+    /** Epoch millis of the last update CHECK (scheduled or manual);
+     *  null when no check has ever run. -1 is the stored "never". */
+    var updateLastCheckAtMs: Long?
+        get() = prefs.getLong("update_last_check_ms", -1L).takeIf { it >= 0 }
+        set(v) = prefs.edit().putLong("update_last_check_ms", v ?: -1L).apply()
+
+    /** The newest version_code whose installer was already brought
+     *  forward automatically (0 = none). Persisted BEFORE the intent
+     *  fires, so a version never pops twice — even across restarts. */
+    var updateOfferedVersionCode: Int
+        get() = prefs.getInt("update_offered_version_code", 0)
+        set(v) = prefs.edit().putInt("update_offered_version_code", v).apply()
+
+    /** Plain-words note about the last automatic-update failure
+     *  (failed download / fingerprint mismatch), shown where the
+     *  update status lives in Settings. Null when nothing to say. */
+    var updateAutoNote: String?
+        get() = prefs.getString("update_auto_note", null)
+        set(v) = prefs.edit().putString("update_auto_note", v).apply()
+
     /** True when this install still carries v0.1.x connection settings —
      *  used once to show the "the app changed" explainer (DESIGN.md §4). */
     fun hasLegacySettings(): Boolean =
