@@ -1,8 +1,8 @@
 {
- "version_code": 15,
- "version_name": "0.3.1",
- "apk_url": "https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/learning-v0.3.1/DragonLearning-v0.3.1.apk",
- "apk_sha256": "5fd324f69dc5eb5cf948db3dfb6700e0aa192d24c749e1044877a17bc7526a78",
- "apk_size": 2848598,
- "changelog": "NEW: Teach from the detector's camera. In Teach, tap the new button and the detector sends its current camera picture to the phone \u2014 draw the box around your pet and it files as a lesson, even when no questions are waiting. If the camera can't get a picture, the app says so plainly. And if a reply gets lost along the way, the app asks again in a way that never grabs a second picture."
+ "version_code": 16,
+ "version_name": "0.4.0",
+ "apk_url": "https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/learning-v0.4.0/DragonLearning-v0.4.0.apk",
+ "apk_sha256": "c86b63d26db1375ce55b428e37cdb029a5f2c6116e42fa3304c9ad900af3feb1",
+ "apk_size": 2981259,
+ "changelog": "A whole new look: a dashboard home, a bottom tab bar (Home, Lessons, Teach, Progress, Settings), and photo-first screens \u2014 all in the Home Assistant app's colours. Progress shows your lesson and teach counts at a glance. NEW: automatic updates. This version installs the normal way; from the next version on, updates arrive automatically \u2014 the app checks on its own, downloads and verifies the new version, and brings up the installer (Android still asks for your final tap). You can turn automatic updates off in Settings."
 }
