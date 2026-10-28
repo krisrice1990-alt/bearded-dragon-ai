@@ -374,7 +374,7 @@ class MainActivity : Activity() {
             pairing == null -> "Not connected yet — open Home Assistant, open the " +
                 "detector, and tap “Connect the Dragon Learner app”."
             else -> "Connected to ${pairing.haLabel}" +
-                (settings.lastSyncAt?.let { "\nLast lesson confirmed sent: $it" } ?: "")
+                (settings.lastSyncAt?.let { "\nLast lesson confirmed sent: ${HumanTime.format(it)}" } ?: "")
         }
         queueChip.text = when {
             waiting > 0 -> "$waiting waiting to send"
