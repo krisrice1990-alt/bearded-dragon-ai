@@ -1,11 +1,11 @@
 {
- "version_code": 16,
- "version_name": "0.4.0",
- "apk_url": "https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/learning-v0.4.0/DragonLearning-v0.4.0.apk",
- "sha256": "c86b63d26db1375ce55b428e37cdb029a5f2c6116e42fa3304c9ad900af3feb1",
- "apk_sha256": "c86b63d26db1375ce55b428e37cdb029a5f2c6116e42fa3304c9ad900af3feb1",
- "size_bytes": 2981259,
- "apk_size": 2981259,
- "published_at": "2026-10-28T01:00:00Z",
- "changelog": "A whole new look: a dashboard home, a bottom tab bar (Home, Lessons, Teach, Progress, Settings), and photo-first screens \u2014 all in the Home Assistant app's colours. Progress shows your lesson and teach counts at a glance. NEW: automatic updates. This version installs the normal way; from the next version on, updates arrive automatically \u2014 the app checks on its own, downloads and verifies the new version, and brings up the installer (Android still asks for your final tap). You can turn automatic updates off in Settings."
+ "version_code": 17,
+ "version_name": "0.4.1",
+ "apk_url": "https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/learning-v0.4.1/DragonLearning-v0.4.1.apk",
+ "sha256": "39f9b9e1b2b7227da6052db05a0dad7257e1d308a5c5568edca15d03695942f4",
+ "apk_sha256": "39f9b9e1b2b7227da6052db05a0dad7257e1d308a5c5568edca15d03695942f4",
+ "size_bytes": 2985355,
+ "apk_size": 2985355,
+ "published_at": "2026-10-28T01:23:00Z",
+ "changelog": "Fixes from a first look at the new design: the bottom tab bar now sits clear of the gesture area so its words aren't clipped; the Teach tab has a graduation-cap icon, and the Lessons icon renders again (its drawing data had a formatting fault); times now read in plain local form \u2014 \"Oct 27, 6:12 pm\" \u2014 instead of raw timestamps; and the automatic-updates switch matches the app's colours."
 }
