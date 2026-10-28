@@ -16,7 +16,7 @@ import kotlin.concurrent.thread
  * re-connect / disconnect, and the Updates section. v0.4.0 adds the
  * Automatic updates switch (default on): on = scheduled checks that
  * download + SHA-verify in the background and bring the installer
- * forward once per version (see MainActivity + AutoUpdateLogic);
+ * forward once per version (see AutoUpdateRunner + AutoUpdateLogic);
  * off = the old rule exactly (check + full notice + SHA-verified
  * download only when the user taps). The Android installer always
  * asks the final tap either way. There is no settings form anymore;
@@ -61,12 +61,15 @@ class SettingsActivity : Activity() {
             updCard.addView(cardTitle("Updates"))
             updCard.addView(text(
                 "This app is version ${BuildInfo.VERSION}. With automatic " +
-                    "updates on, the app checks for new versions by itself, " +
-                    "downloads one in the background, checks its fingerprint, " +
-                    "and opens the Android installer for you. The installer " +
-                    "always asks the final Install tap — that's Android's " +
-                    "rule for apps installed from a file. With automatic " +
-                    "updates off, nothing downloads until you tap.", 13f, Ui.DIM))
+                    "updates on, the app checks for new versions when you " +
+                    "open it or bring it back up, and once a night in the " +
+                    "background. A new version downloads in the background " +
+                    "and its fingerprint is checked; when it's ready, the " +
+                    "installer is offered for your Install tap. The installer " +
+                    "always asks that final tap — that's Android's rule for " +
+                    "apps installed from a file. With automatic updates off, " +
+                    "all of that is off: nothing checks or downloads until " +
+                    "you tap.", 13f, Ui.DIM))
             val autoSwitch = Switch(this@SettingsActivity).apply {
                 text = "Automatic updates"
                 textSize = 15f
@@ -75,6 +78,10 @@ class SettingsActivity : Activity() {
                 isChecked = settings.updateAutoEnabled
                 setOnCheckedChangeListener { _, checked ->
                     settings.updateAutoEnabled = checked
+                    // The nightly background check follows the
+                    // switch immediately: off cancels its job,
+                    // on books it (NightlyUpdateCheck).
+                    NightlyUpdateScheduler.apply(this@SettingsActivity, checked)
                 }
             }
             updCard.addView(autoSwitch)
