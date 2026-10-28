@@ -5040,6 +5040,8 @@ function commitDrawn(shape, points){
     z.shape = shape; z.points = points;
   }
   zonesDirty = true;
+  const doneMsg = $("zonesmsg");
+  if (doneMsg){ doneMsg.className = ""; doneMsg.textContent = ""; }
   buildZones();
 }
 function closeOutline(){
@@ -5335,6 +5337,13 @@ function buildZones(){
       return;
     }
     ev.preventDefault();
+    // A new draw starting retires the last message —
+    // most visibly the "too small" error, which used to
+    // outlive every later successful draw (nothing ever
+    // cleared it), sitting under a correctly drawn zone
+    // for the rest of the session.
+    const drawMsg = $("zonesmsg");
+    if (drawMsg){ drawMsg.className = ""; drawMsg.textContent = ""; }
     const p = wrapFrac(wrap, ev);
     if (zonesMode === "outline"){
       if (!zonesDraft) zonesDraft = {points: [p]};
@@ -5374,6 +5383,19 @@ function buildZones(){
       return;
     }
     commitDrawn("rect", [[r[0], r[1]], [r[2], r[3]]]);
+  });
+  wrap.addEventListener("pointercancel", () => {
+    // An interrupted drag (system gesture, a second
+    // finger, the wrap rebuilt mid-drag) used to strand
+    // the drag state: zonesDragging stayed true — which
+    // also freezes the tick's zones refresh — and the
+    // draft rectangle stayed painted as a phantom on
+    // every later repaint. Abandon it like a lift that
+    // never lands: no commit, no state change, repaint
+    // without the draft.
+    dragStart = null; zonesDragging = false;
+    zonesRectDraft = null;
+    paintZones();
   });
   $("zonessave").addEventListener("click", saveZones);
   const updatePicBtn = $("zoneupdatepic");

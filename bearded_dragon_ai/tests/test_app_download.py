@@ -150,6 +150,48 @@ class ResolverTest(CacheCase):
             now=10_000.0 + LEARNER_FEED_RETRY_SECONDS + 1, fetch=fetch)
         self.assertEqual(len(calls), 2)
 
+    def test_recadence_is_fifteen_minutes(self):
+        # Owner's call (2026-10-27): re-check the feed every
+        # 15 minutes — at the original 6 hours the card
+        # served a stale phone version for an evening. The
+        # failure retry must also never exceed the TTL: the
+        # backoff check reads the attempt stamp that a
+        # successful fetch sets too, so retry > TTL silently
+        # swallows the TTL-expired refetch (with TTL at
+        # 15 min and retry left at 30 min,
+        # test_refetch_after_the_ttl fails — the feed is
+        # not re-read at TTL+1).
+        self.assertEqual(LEARNER_FEED_TTL_SECONDS, 15 * 60)
+        self.assertLessEqual(
+            LEARNER_FEED_RETRY_SECONDS, LEARNER_FEED_TTL_SECONDS)
+
+    def test_failed_refresh_after_the_ttl_also_backs_off(self):
+        calls = []
+        state = {"fail": False}
+
+        def fetch():
+            calls.append(1)
+            if state["fail"]:
+                raise RuntimeError("feed down")
+            return SAMPLE_VERSION, SAMPLE_URL
+
+        learner_download_info(now=10_000.0, fetch=fetch)
+        state["fail"] = True
+        # At TTL+1 a real refresh is attempted (the backoff
+        # does not swallow it), it fails, and the last good
+        # pair is what the button keeps offering.
+        pair = learner_download_info(
+            now=10_000.0 + LEARNER_FEED_TTL_SECONDS + 1, fetch=fetch)
+        self.assertEqual(pair, (SAMPLE_VERSION, SAMPLE_URL))
+        self.assertEqual(len(calls), 2)
+        # That failed attempt starts its own backoff: no
+        # third attempt until the retry interval passes.
+        pair = learner_download_info(
+            now=10_000.0 + LEARNER_FEED_TTL_SECONDS + 1
+            + LEARNER_FEED_RETRY_SECONDS - 1, fetch=fetch)
+        self.assertEqual(pair, (SAMPLE_VERSION, SAMPLE_URL))
+        self.assertEqual(len(calls), 2)
+
 
 class _Resp:
     def __init__(self, body):

@@ -38,8 +38,18 @@ LEARNER_FALLBACK_URL = (
     "https://github.com/krisrice1990-alt/bearded-dragon-ai/"
     "releases/download/learning-v0.3.0/"
     "DragonLearning-v0.3.0.apk")
-LEARNER_FEED_TTL_SECONDS = 6 * 3600
-LEARNER_FEED_RETRY_SECONDS = 30 * 60
+# Recheck cadence (owner's call, 2026-10-27): the card
+# re-reads the feed every 15 minutes — at 6 hours it served
+# a stale phone version for an evening. The failure retry
+# is the SAME 15 minutes on purpose: the backoff check in
+# learner_download_info() reads the attempt stamp that a
+# successful fetch also sets, so a retry LONGER than the
+# TTL would swallow the TTL-expired refetch (the backoff
+# branch would hand back the cache at TTL+1 and the feed
+# would only really be re-read at the retry interval).
+# Retry must never exceed TTL; test_app_download pins it.
+LEARNER_FEED_TTL_SECONDS = 15 * 60
+LEARNER_FEED_RETRY_SECONDS = 15 * 60
 _LEARNER_FEED_CACHE = {"at": 0.0, "attempt_at": 0.0,
                        "version": None, "url": None}
 _LEARNER_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")

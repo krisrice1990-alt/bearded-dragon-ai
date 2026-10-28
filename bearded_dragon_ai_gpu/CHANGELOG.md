@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.75 — Zones warning + interrupted-drag fix, download card re-checks every 15 minutes (GPU variant, version unchanged)
+
+The main variant's 1.12.75 clears the Zones editor's stale "too small" warning when a new draw starts or a good rectangle lands, abandons an interrupted drag cleanly instead of stranding the editor mid-drag, and makes the Settings phone-app download card re-check the update feed every 15 minutes instead of every 6 hours. Both fixes are in this variant too; its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.74 — Zones editor steady picture (GPU variant, version unchanged)
 
 The main variant's 1.12.74 stops the Zones editor picture flashing in and out while drawing — every editor tap used to rebuild the section and download the picture again. The same fix is in this variant; its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
