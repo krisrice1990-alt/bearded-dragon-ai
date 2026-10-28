@@ -1,11 +1,11 @@
 {
- "version_code": 18,
- "version_name": "0.4.2",
- "apk_url": "https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/learning-v0.4.2/DragonLearning-v0.4.2.apk",
- "sha256": "68db44765598add85aa2125ae13c0b140db0b94da17d24a90ccfc4eb295711d7",
- "apk_sha256": "68db44765598add85aa2125ae13c0b140db0b94da17d24a90ccfc4eb295711d7",
- "size_bytes": 2989451,
- "apk_size": 2989451,
- "published_at": "2026-10-28T02:11:00Z",
- "changelog": "The bottom tab bar is centred properly now: every tab takes an equal share of the bar, each icon sits directly over its word, and the words no longer crowd the screen edges."
+ "version_code": 19,
+ "version_name": "0.4.3",
+ "apk_url": "https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/learning-v0.4.3/DragonLearning-v0.4.3.apk",
+ "sha256": "3034042420074b220c61b75ebe310c39816e7a45301a6b6a72fb6de46d29693f",
+ "apk_sha256": "3034042420074b220c61b75ebe310c39816e7a45301a6b6a72fb6de46d29693f",
+ "size_bytes": 2985355,
+ "apk_size": 2985355,
+ "published_at": "2026-10-28T04:58:00Z",
+ "changelog": "A cleaner layout: the bottom bar is now Home, Lessons, Teach and Settings. The progress numbers live on Home, and taking a photo or using a saved picture now lives in the Teach tab. Nothing about your lessons or progress has changed - only where things sit."
 }
