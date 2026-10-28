@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Lucide 'circle-question-mark' converted by tools/svg_to_vector.py. -->
+<!-- Lucide 'graduation-cap' converted by tools/svg_to_vector.py. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
@@ -11,19 +11,19 @@
         android:strokeWidth="2"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M2,12 a10,10 0 1,0 20,0 a10,10 0 1,0 -20,0" />
+        android:pathData="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z" />
     <path
         android:fillColor="@android:color/transparent"
         android:strokeColor="#FFFFFF"
         android:strokeWidth="2"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+        android:pathData="M22 10v6" />
     <path
         android:fillColor="@android:color/transparent"
         android:strokeColor="#FFFFFF"
         android:strokeWidth="2"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M12 17h.01" />
+        android:pathData="M6 12.5V16a6 3 0 0 0 12 0v-3.5" />
 </vector>
