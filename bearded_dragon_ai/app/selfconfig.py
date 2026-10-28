@@ -132,6 +132,7 @@ OPTION_KINDS = {
     "internet_model_sha256": "str",
     "use_home_model": "bool",
     "use_internet_model": "bool",
+    "learn_backend": "learn_backend",
     "learn_enabled": "bool",
     "learn_kaggle_username": "str",
     "learn_kaggle_api_key": "password",
@@ -164,6 +165,7 @@ FIELD_CHOICES = {
     "log_level": list(LOG_LEVELS),
     "source_mode": list(SOURCE_MODES),
     "model_version": ["v1", "v3"],
+    "learn_backend": ["kaggle", "local"],
 }
 
 

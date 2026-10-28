@@ -2071,6 +2071,11 @@ class Worker:
         Any failure here is logged and never breaks detection.
         """
         try:
+            if str(self.config.get("learn_backend", "kaggle")) == "local":
+                # Local mode deliberately never contacts Kaggle from the
+                # add-on. The owner stages lessons here and runs their
+                # separately configured trainer on their own machine.
+                return
             learn.daily_trigger_check(
                 self.config,
                 str(self.config.get(
@@ -2092,6 +2097,10 @@ class Worker:
         state = learn.load_state(learn.DEFAULT_STATE_PATH)
         if state.get("cycle_running"):
             return False, "A retrain cycle is already running."
+        if str(self.config.get("learn_backend", "kaggle")) == "local":
+            return False, ("Local trainer mode does not run a remote job. "
+                           "Use Prepare package, run the configured local "
+                           "trainer, then stage its model bundle for review.")
         if (not bool(self.config.get("learn_enabled"))
                 or not str(self.config.get("learn_kaggle_username") or "").strip()
                 or not str(self.config.get("learn_kaggle_api_key") or "").strip()):

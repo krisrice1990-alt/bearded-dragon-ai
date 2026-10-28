@@ -100,6 +100,7 @@ options:
   # HA admin access to this box could in principle use it.
   # Revoke it on Kaggle (Settings -> API) at any time.
   learn_enabled: false
+  learn_backend: kaggle
   learn_kaggle_username: ""
   learn_kaggle_api_key: ""
   learn_trigger_min_new: 100
@@ -168,6 +169,7 @@ schema:
   use_home_model: bool
   use_internet_model: bool
   learn_enabled: bool
+  learn_backend: list(kaggle|local)
   learn_kaggle_username: str
   learn_kaggle_api_key: password
   learn_trigger_min_new: int(10,1000)

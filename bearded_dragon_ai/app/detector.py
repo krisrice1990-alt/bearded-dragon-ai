@@ -771,9 +771,19 @@ def resolve_model_selection(config: dict, model_dir: str) -> str:
         log.warning("unknown model_version %r — using v1", version)
         version = "v1"
     config["model_version"] = version
+    # A user-installed model is an explicit choice. The legacy v1/v3
+    # picker must never silently replace it at start-up: doing that makes
+    # the saved model path disagree with the model that is actually running.
+    # Built-in filenames remain controlled by the picker; every other
+    # filename is a custom model and wins regardless of the last built-in
+    # menu value.
+    stored = (config.get("model_path") or "").strip()
+    if stored and os.path.basename(stored) not in {_V1_FILE, _V3_FILE}:
+        config.pop("_model_fallback_reason", None)
+        return stored
     if version == "v1":
         config.pop("_model_fallback_reason", None)
-        return (config.get("model_path") or "").strip()
+        return stored
     # v3: no NCNN build for 32-bit ARM — fall back at once.
     if _machine_is_armv7():
         reason = ("v3 has no 32-bit (NCNN) model — "
@@ -827,6 +837,26 @@ def _fallback_to_v1(config: dict, model_dir: str, reason: str,
 # Factory
 # --------------------------------------------------------------------------
 
+def _default_labelmap_path(model_path: str) -> str:
+    """Return the label map paired with a model, if one is present.
+
+    A custom model is normally installed as ``my_model.onnx`` together
+    with ``my_model.txt``.  Looking only for the generic bundled
+    ``bearded_dragon.txt`` makes a valid one-class custom model inherit an
+    unrelated label map.  The model-specific sidecar therefore wins, with
+    the bundled name retained as a backward-compatible fallback.
+    """
+    if not model_path:
+        return ""
+    stem, _ext = os.path.splitext(model_path)
+    for candidate in (stem + ".txt",
+                      os.path.join(os.path.dirname(model_path),
+                                   "bearded_dragon.txt")):
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
 def _load_model_detector(config: dict, model_path: str,
                          fallback_reason=None):
     """Load ONE model detector (ONNX, or NCNN on armv7) with
@@ -846,10 +876,8 @@ def _load_model_detector(config: dict, model_path: str,
         class_names = ()
         labelmap_version = None
         labelmap_path = (config.get("labelmap_path") or "").strip()
-        if not labelmap_path and model_path:
-            _cand = os.path.join(os.path.dirname(model_path), "bearded_dragon.txt")
-            if os.path.isfile(_cand):
-                labelmap_path = _cand
+        if not labelmap_path:
+            labelmap_path = _default_labelmap_path(model_path)
         if labelmap_path:
             class_names, labelmap_version = (
                 load_labelmap_versioned(labelmap_path))
@@ -865,10 +893,8 @@ def _load_model_detector(config: dict, model_path: str,
     class_names: tuple[str, ...] = ()
     labelmap_version = None
     labelmap_path = (config.get("labelmap_path") or "").strip()
-    if not labelmap_path and model_path:
-        _cand = os.path.join(os.path.dirname(model_path), "bearded_dragon.txt")
-        if os.path.isfile(_cand):
-            labelmap_path = _cand
+    if not labelmap_path:
+        labelmap_path = _default_labelmap_path(model_path)
     if labelmap_path:
         class_names, labelmap_version = (
             load_labelmap_versioned(labelmap_path))
@@ -969,11 +995,8 @@ def make_detector(config: dict):
         # owner's real ones.
         names: tuple[str, ...] = ()
         _labelmap_path = (config.get("labelmap_path") or "").strip()
-        if not _labelmap_path and model_path:
-            _cand = os.path.join(
-                os.path.dirname(model_path), "bearded_dragon.txt")
-            if os.path.isfile(_cand):
-                _labelmap_path = _cand
+        if not _labelmap_path:
+            _labelmap_path = _default_labelmap_path(model_path)
         if _labelmap_path:
             try:
                 names, _lm_version = load_labelmap_versioned(
