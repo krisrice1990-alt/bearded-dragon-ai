@@ -20,6 +20,7 @@ import android.widget.TextView
  */
 class TeachListActivity : Activity() {
     private lateinit var settings: SettingsStore
+    private lateinit var tabs: Ui.TabRoot
     private lateinit var summaryText: TextView
     private lateinit var noteBanner: TextView
     private lateinit var requestBanner: TextView
@@ -34,7 +35,8 @@ class TeachListActivity : Activity() {
         settings = SettingsStore(this)
         with(Ui) {
             modernWindow()
-            val (scroll, col) = rootColumn()
+            tabs = tabRoot(Ui.Tab.TEACH)
+            val col = tabs.column
             col.addView(title("Teach — answer the AI"))
             col.addView(text(
                 "These are the AI's uncertain pictures from the enclosure " +
@@ -44,10 +46,10 @@ class TeachListActivity : Activity() {
                 13.5f, Ui.DIM))
             summaryText = text("")
             col.addView(summaryText)
-            noteBanner = banner("", Ui.BLUE)
+            noteBanner = banner("", Ui.AMBER)
             noteBanner.visibility = View.GONE
             col.addView(noteBanner)
-            requestBanner = banner("", Ui.BLUE)
+            requestBanner = banner("", Ui.AMBER)
             requestBanner.visibility = View.GONE
             col.addView(requestBanner)
             staleBanner = banner(
@@ -57,18 +59,19 @@ class TeachListActivity : Activity() {
             col.addView(staleBanner)
             // Teach on demand (SPEC §14): ask the detector for its
             // camera's current picture — works with an empty queue.
-            requestButton = primaryButton("Teach from the detector's camera") {
+            requestButton = primaryButton(
+                "Teach from the detector's camera", iconRes("ic_camera")) {
                 onRequestTap()
             }
             col.addView(requestButton)
-            col.addView(primaryButton("Check now") {
+            col.addView(secondaryButton("Check now", iconRes = iconRes("ic_refresh")) {
                 TeachRunner.kick(this@TeachListActivity) { render() }
             })
             listCol = LinearLayout(this@TeachListActivity).apply {
                 orientation = LinearLayout.VERTICAL
             }
             col.addView(listCol)
-            setContentView(scroll)
+            setContentView(tabs.root)
         }
     }
 
@@ -177,22 +180,43 @@ class TeachListActivity : Activity() {
                 if (TeachLogic.stalePairingSuspected(openable, unopenable)) View.VISIBLE
                 else View.GONE
 
+            // Tab badges: teach = READY rows (same count as Home's
+            // chip); lessons = the send queue's waiting count.
+            val ldb = LearningDb(this@TeachListActivity)
+            val lessonWaiting = QueueLogic.waitingCount(ldb.all())
+            ldb.close()
+            if (::tabs.isInitialized) {
+                tabs.updateBadges(
+                    rows.count { it.state == TeachState.READY }, lessonWaiting)
+            }
             for (row in displayable) {
                 val cardRow = card()
+                cardRow.clipToOutline = true
+                cardRow.outlineProvider = roundOutline(20)
                 thumbFor(row, pairing)?.let { cardRow.addView(it) }
                 val stateLabel = TeachLogic.answerStateLabel(row.state, row.lastError)
                 // A requested row is not an AI question: its own
                 // honest words, never the confidence line.
-                val rowText = if (row.requested) {
-                    "${TeachLogic.requestedTitle()}\n" +
-                        TeachLogic.requestedSubtitle(row.capturedAt)
+                if (row.requested) {
+                    cardRow.addView(semiText(TeachLogic.requestedTitle(), 15f))
+                    cardRow.addView(text(
+                        TeachLogic.requestedSubtitle(row.capturedAt), 13.5f, Ui.DIM))
                 } else {
-                    "${TeachLogic.displayTime(row.capturedAt)}\n" +
-                        TeachLogic.confidenceText(row.confidence, pairing.petDisplay())
+                    cardRow.addView(semiText(TeachLogic.displayTime(row.capturedAt), 15f))
+                    cardRow.addView(text(
+                        TeachLogic.confidenceText(row.confidence, pairing.petDisplay()),
+                        13.5f, Ui.DIM))
                 }
-                cardRow.addView(text(
-                    rowText + (stateLabel?.let { "\n$it" } ?: ""),
-                    14f))
+                if (stateLabel != null) {
+                    val chipRow = LinearLayout(this@TeachListActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setPadding(0, dp(6), 0, 0)
+                    }
+                    chipRow.addView(chip(
+                        stateLabel,
+                        if (row.state == TeachState.ANSWER_FAILED) Ui.ERROR else Ui.AMBER))
+                    cardRow.addView(chipRow)
+                }
                 cardRow.isClickable = true
                 cardRow.setOnClickListener {
                     startActivity(Intent(
@@ -247,8 +271,8 @@ class TeachListActivity : Activity() {
             ImageView(this@TeachListActivity).apply {
                 setImageBitmap(bmp)
                 layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(160))
-                scaleType = ImageView.ScaleType.FIT_CENTER
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(150))
+                scaleType = ImageView.ScaleType.CENTER_CROP
             }
         }
     }
