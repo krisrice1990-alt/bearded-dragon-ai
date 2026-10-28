@@ -3,12 +3,17 @@ package com.animaldetector.learning
 import android.app.Activity
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.io.File
+import java.util.UUID
+import kotlin.concurrent.thread
 
 /**
  * Teach — answer the AI (SPEC §11): the detector's uncertain
@@ -17,6 +22,10 @@ import android.widget.TextView
  * the header says so plainly. The list is a mirror of the add-on's
  * queue — rows leave only on a tombstone or a filing ack, never
  * because a sync didn't mention them.
+ *
+ * v0.4.3: photo capture also lives here now (moved from Home) —
+ * "Take a photo" / "Use a saved picture" above the request button,
+ * feeding the same Outline lesson flow as before.
  */
 class TeachListActivity : Activity() {
     private lateinit var settings: SettingsStore
@@ -27,6 +36,9 @@ class TeachListActivity : Activity() {
     private lateinit var staleBanner: TextView
     private lateinit var requestButton: android.widget.Button
     private lateinit var listCol: LinearLayout
+
+    private var pendingPhotoFile: File? = null
+    private var pendingPhotoId: String? = null
 
     private val changeListener: () -> Unit = { runOnUiThread { render() } }
 
@@ -57,6 +69,15 @@ class TeachListActivity : Activity() {
                     "changed. Connect again from Home Assistant.", Ui.WARN)
             staleBanner.visibility = View.GONE
             col.addView(staleBanner)
+            // Photo lessons (moved from Home in v0.4.3): take a
+            // photo of the pet, or use a saved picture — both open
+            // the same Outline screen a camera photo always has.
+            val pairing = settings.pairing()
+            col.addView(primaryButton(
+                "Take a photo of ${pairing?.petDisplay() ?: "your pet"}",
+                iconRes("ic_camera")) { takePhoto() })
+            col.addView(secondaryButton(
+                "Use a saved picture", iconRes = iconRes("ic_images")) { pickSavedPhoto() })
             // Teach on demand (SPEC §14): ask the detector for its
             // camera's current picture — works with an empty queue.
             requestButton = primaryButton(
@@ -261,6 +282,138 @@ class TeachListActivity : Activity() {
         render()
     }
 
+    // -- Photo capture (moved from MainActivity in v0.4.3, verbatim
+    //    apart from the error surface: the plain lines land on this
+    //    screen's note banner instead of Home's status line) -------
+
+    // Camera and picker results come back through onActivityResult:
+    // the AndroidX Activity Result API is off-limits in this app.
+    @Deprecated("framework pattern (no AndroidX in this app)")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQ_CAMERA -> onCameraResult(resultCode)
+            REQ_PICK -> onPickResult(resultCode, data)
+        }
+    }
+
+    private fun showPhotoNote(line: String) {
+        noteBanner.text = line
+        noteBanner.visibility = View.VISIBLE
+    }
+
+    private fun onCameraResult(resultCode: Int) {
+        val file = pendingPhotoFile
+        val id = pendingPhotoId
+        pendingPhotoFile = null; pendingPhotoId = null
+        if (resultCode != RESULT_OK || file == null || id == null) {
+            file?.delete()
+            return
+        }
+        if (!file.isFile || file.length() == 0L) {
+            file.delete()
+            showPhotoNote("The camera didn't give us a photo — try again.")
+            return
+        }
+        openOutline(file, id)
+    }
+
+    /**
+     * A saved picture joins the flow here: copy its bytes into the
+     * app's own photos dir under a fresh event id (the same place +
+     * name the camera path uses), prove it decodes as an image, then
+     * open the same Outline screen. Cancel = stay quietly; an
+     * unreadable pick = one plain message, nothing queued.
+     */
+    private fun onPickResult(resultCode: Int, data: Intent?) {
+        val uri = data?.data
+        if (PickedPhoto.route(resultCode == RESULT_OK, uri != null) != PickedPhoto.Route.IMPORT) {
+            return
+        }
+        val id = UUID.randomUUID().toString()
+        val dir = File(filesDir, "photos").apply { mkdirs() }
+        val file = File(dir, "$id.jpg")
+        thread {
+            var copied = 0L
+            try {
+                val input = contentResolver.openInputStream(uri!!)
+                if (input != null) copied = PickedPhoto.copyTo(input, file)
+            } catch (e: Exception) {
+                copied = 0L
+            }
+            var decodable = false
+            if (copied > 0L) {
+                val bmp = PhotoPrep.decodeForDisplay(file)
+                decodable = bmp != null
+                bmp?.recycle()
+            }
+            val accept = PickedPhoto.accept(copied, decodable)
+            runOnUiThread {
+                if (accept == PickedPhoto.Accept.OK) {
+                    openOutline(file, id)
+                } else {
+                    file.delete()
+                    showPhotoNote(
+                        "That file couldn't be read as a picture — pick another one.")
+                }
+            }
+        }
+    }
+
+    /** The one door into Outline, shared by camera and saved pictures. */
+    private fun openOutline(file: File, id: String) {
+        startActivity(Intent(this, OutlineActivity::class.java).apply {
+            putExtra(OutlineActivity.EXTRA_PHOTO_PATH, file.absolutePath)
+            putExtra(OutlineActivity.EXTRA_EVENT_ID, id)
+        })
+    }
+
+    private fun takePhoto() {
+        val id = UUID.randomUUID().toString()
+        val dir = File(filesDir, "photos").apply { mkdirs() }
+        val file = File(dir, "$id.jpg")
+        pendingPhotoFile = file
+        pendingPhotoId = id
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, ApkProvider.photoUriFor(file))
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_CAMERA)
+        } catch (e: Exception) {
+            pendingPhotoFile = null; pendingPhotoId = null
+            showPhotoNote("No camera app answered — Android couldn't open the camera.")
+        }
+    }
+
+    /**
+     * Open the SYSTEM photo picker — the Android 13+ photo picker
+     * (MediaStore.ACTION_PICK_IMAGES, the same one the AndroidX
+     * PickVisualMedia contract launches; this app is framework-only),
+     * with the system GET_CONTENT picker as the older-device
+     * fallback. The picker grants read access to the one picked item,
+     * so no storage permission is needed or asked for.
+     */
+    private fun pickSavedPhoto() {
+        val intent = when (PickedPhoto.pickerKind(Build.VERSION.SDK_INT)) {
+            PickedPhoto.PickerKind.PHOTO_PICKER ->
+                Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }
+            PickedPhoto.PickerKind.GET_CONTENT ->
+                Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "image/*"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                }
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_PICK)
+        } catch (e: Exception) {
+            showPhotoNote("No photo picker answered — Android couldn't open one.")
+        }
+    }
+
     /** Unseal in memory and decode a thumbnail. Null when the picture
      *  can't be opened (the row then shows its words without one). */
     private fun thumbFor(row: TeachQuestion, pairing: Pairing): ImageView? {
@@ -275,5 +428,10 @@ class TeachListActivity : Activity() {
                 scaleType = ImageView.ScaleType.CENTER_CROP
             }
         }
+    }
+
+    companion object {
+        private const val REQ_CAMERA = 1001
+        private const val REQ_PICK = 1002
     }
 }
