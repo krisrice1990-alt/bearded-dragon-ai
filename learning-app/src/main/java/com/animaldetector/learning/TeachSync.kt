@@ -21,6 +21,7 @@ object TeachSync {
     private const val RUN_CAP_MS = 90_000L
     private const val IDLE_BACKSTOP_MS = 20_000L // stalled-transport backstop only
     private const val ACK_GRACE_MS = 10_000L     // wait for this run's answer acks
+    private const val REQUEST_DRAIN_MS = 5_000L  // request settled: let the set finish landing
 
     /** Thrown inside a run when the pairing changed under it: the
      *  run's data belongs to a dead pairing — insert nothing more. */
@@ -44,6 +45,13 @@ object TeachSync {
         val awaitingAck = mutableSetOf<String>()
         val resolved = mutableSetOf<String>()
         var lastPublishAt: Long = 0L
+
+        // Teach on demand (SPEC §14): this run's view of the
+        // outstanding picture request, mirrored to TeachDb on every
+        // change (the DB is the cross-run truth; this is the pump's).
+        var outstanding: TeachLogic.TeachRequest? = db.outstandingRequest()
+        var requestSettled: Boolean = false
+        var requestReplayed: Boolean = false
 
         private fun guardFingerprint() {
             if (db.fingerprint() != fingerprint) throw AbortRun()
@@ -87,9 +95,68 @@ object TeachSync {
                     if (ack.questionId != null && ack.questionId != id) return
                     applyAck(id, TeachLogic.outcomeForAck(ack))
                 }
+                TeachContract.Route.REQUEST_STATUS -> {
+                    if (id == null || !TeachContract.isValidRequestId(id)) return
+                    val status = TeachContract.parseRequestStatus(
+                        msg.payload.toString(Charsets.UTF_8))
+                    // Only OUR outstanding request's status counts —
+                    // the topic id and the payload id must both be it.
+                    // Statuses for retired ids change nothing.
+                    val current = outstanding ?: return
+                    if (id != current.requestId || status.requestId != current.requestId) return
+                    guardFingerprint()
+                    applyRequestStatus(TeachLogic.outcomeForRequestStatus(status))
+                }
                 TeachContract.Route.UNKNOWN -> Unit
             }
             TeachEvents.notifyChanged()
+        }
+
+        /** A request outcome lands (SPEC §14.6): `sent` links the
+         *  item and the wait continues for the item itself; every
+         *  other known outcome ends the wait with its plain note. */
+        private fun applyRequestStatus(outcome: TeachLogic.RequestOutcome) {
+            when (outcome) {
+                is TeachLogic.RequestOutcome.StillWaiting -> Unit
+                is TeachLogic.RequestOutcome.Sent -> {
+                    val linked = (outstanding ?: return).copy(questionId = outcome.questionId)
+                    outstanding = linked
+                    db.setOutstandingRequest(linked)
+                }
+                is TeachLogic.RequestOutcome.NoPicture -> endRequest(outcome.note)
+                is TeachLogic.RequestOutcome.RateLimited -> endRequest(outcome.note)
+                is TeachLogic.RequestOutcome.FailedPermanent -> endRequest(outcome.note)
+                is TeachLogic.RequestOutcome.TransientError -> endRequest(outcome.note)
+            }
+        }
+
+        private fun endRequest(note: String) {
+            db.requestNote = note
+            db.clearOutstandingRequest()
+            outstanding = null
+            requestSettled = true
+        }
+
+        /** The 90 s deadline passed unresolved: retire the id and
+         *  leave the plain timeout note (prep §1, lazy expiry). A
+         *  picture that still arrives later rows in as a requested
+         *  entry on its meta flag alone — never dropped. */
+        fun expireRequestIfDue(nowMs: Long) {
+            val current = outstanding ?: return
+            if (TeachLogic.requestPhase(current, nowMs) != TeachLogic.RequestPhase.EXPIRED) return
+            endRequest(TeachLogic.REQUEST_TIMEOUT_NOTE)
+        }
+
+        /** A READY requested row resolves the wait when it is the
+         *  outstanding request's item — or, when `sent` was lost and
+         *  no id is linked yet, the (only possible) requested item:
+         *  §14.7 keeps at most one requested item waiting. */
+        private fun noteItemReady(id: String) {
+            val current = outstanding ?: return
+            if (current.questionId != null && current.questionId != id) return
+            db.clearOutstandingRequest()
+            outstanding = null
+            requestSettled = true
         }
 
         private fun tryOpen(id: String) {
@@ -108,6 +175,7 @@ object TeachSync {
             }
             val opened = SealedImage.open(pairing.pairingToken, meta.nonce, meta.tag, bytes)
             db.markOpenResult(id, opened != null)
+            if (opened != null && meta.requested) noteItemReady(id)
         }
 
         private fun applyTombstone(id: String) {
@@ -138,7 +206,17 @@ object TeachSync {
         }
     }
 
-    fun runSession(pairing: Pairing, db: TeachDb): RunResult {
+    fun runSession(pairing: Pairing, db: TeachDb): RunResult =
+        run(pairing, db, waitForRequest = false)
+
+    /** A teach session kicked by the picture-request button: same
+     *  bounded session, but the pump waits on the REQUEST (its 90 s
+     *  deadline is the only clock) instead of ending on the usual
+     *  idle backstop. */
+    fun runRequestSession(pairing: Pairing, db: TeachDb): RunResult =
+        run(pairing, db, waitForRequest = true)
+
+    private fun run(pairing: Pairing, db: TeachDb, waitForRequest: Boolean): RunResult {
         val fingerprint = TeachLogic.pairingFingerprint(pairing)
         // A pairing change since the last run wipes the old pairing's
         // inbox here (SettingsStore's hook normally beats us to it).
@@ -148,7 +226,7 @@ object TeachSync {
                 client.connect()
                 val session = Session(pairing, db, fingerprint)
                 val collect: (MqttPackets.IncomingPublish) -> Unit = { session.handle(it) }
-                for (filter in TeachContract.downlinkFilters(pairing.node)) {
+                for (filter in TeachContract.sessionFilters(pairing.node)) {
                     client.subscribe(filter, collect)
                 }
                 // Publish pending answers on this same connection,
@@ -166,6 +244,28 @@ object TeachSync {
                     session.awaitingAck.add(row.questionId)
                     session.lastPublishAt = System.currentTimeMillis()
                 }
+                // Teach on demand: reconcile an outstanding picture
+                // request before pumping — retire it if its deadline
+                // passed, else REPLAY it once. The replay carries
+                // the SAME request_id and the original requested_at:
+                // add-on-side it re-publishes the recorded status
+                // and grabs no second frame (SPEC §14.2). This is
+                // how a status lost to a dead session is harvested.
+                session.expireRequestIfDue(System.currentTimeMillis())
+                val outstandingNow = session.outstanding
+                if (outstandingNow != null &&
+                    TeachLogic.shouldReplayRequest(
+                        outstandingNow, System.currentTimeMillis(), session.requestReplayed)) {
+                    if (db.fingerprint() != fingerprint) throw AbortRun()
+                    val json = TeachContract.requestJson(
+                        pairing.pairingToken, outstandingNow.requestId,
+                        IsoTime.format(outstandingNow.requestedAtMs))
+                    client.publishQos1(
+                        TeachContract.requestTopic(pairing.node, outstandingNow.requestId),
+                        json.toByteArray(Charsets.UTF_8), onPublish = collect)
+                    session.requestReplayed = true
+                    session.lastPublishAt = System.currentTimeMillis()
+                }
                 // Pump: completeness is decided by the SPEC §11 rule
                 // (distinct received pairs == latest queue `pushed`),
                 // never by the clock; the clock only backstops a
@@ -175,12 +275,26 @@ object TeachSync {
                 while (true) {
                     val now = System.currentTimeMillis()
                     if (now - start > RUN_CAP_MS) break
+                    // Lazy request-deadline expiry, observed here.
+                    session.expireRequestIfDue(now)
                     val questionsDone = session.tracker.isComplete()
                     val acksDone = session.awaitingAck.all { it in session.resolved }
-                    if (questionsDone && acksDone) break
-                    if (!questionsDone && now - lastMessageAt > IDLE_BACKSTOP_MS) break
-                    if (questionsDone && !acksDone &&
-                        now - session.lastPublishAt > ACK_GRACE_MS) break
+                    val requestDone = session.outstanding == null
+                    if (waitForRequest) {
+                        if (questionsDone && acksDone && requestDone) break
+                        // While the request is outstanding, the idle
+                        // backstop must NOT end the run — a healthy
+                        // camera grab can be silent longer than
+                        // 20 s; the request deadline (checked above)
+                        // is the only clock. Once it settles, a short
+                        // drain lets the rest of the set land.
+                        if (requestDone && now - lastMessageAt > REQUEST_DRAIN_MS) break
+                    } else {
+                        if (questionsDone && acksDone) break
+                        if (!questionsDone && now - lastMessageAt > IDLE_BACKSTOP_MS) break
+                        if (questionsDone && !acksDone &&
+                            now - session.lastPublishAt > ACK_GRACE_MS) break
+                    }
                     val msg = client.nextPublish(2_000)
                     if (msg != null) {
                         session.handle(msg)
@@ -261,15 +375,36 @@ object TeachEvents {
 /**
  * Kick a teach sync run from any screen, once at a time — cloned
  * from SendRunner's discipline. Best-effort: if not paired or a run
- * is already going, it does nothing.
+ * is already going, a plain kick does nothing.
+ *
+ * A REQUEST kick is different: it must never be silently swallowed
+ * (prep §2). It sets [wantRequest]; if a run is already in flight,
+ * that run's worker takes the request session as its next slot.
+ * Either way a request session runs, and any session reconciles
+ * the persisted outstanding request (replay/expiry) regardless.
  */
 object TeachRunner {
     private val running = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val wantRequest = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    fun kick(activity: android.app.Activity, onDone: (() -> Unit)? = null) {
+    fun kick(activity: android.app.Activity, onDone: (() -> Unit)? = null) =
+        start(activity, request = false, onDone = onDone)
+
+    fun kickRequest(activity: android.app.Activity, onDone: (() -> Unit)? = null) =
+        start(activity, request = true, onDone = onDone)
+
+    private fun start(
+        activity: android.app.Activity,
+        request: Boolean,
+        onDone: (() -> Unit)?
+    ) {
         val settings = SettingsStore(activity)
         val pairing = settings.pairing() ?: run { onDone?.invoke(); return }
+        if (request) wantRequest.set(true)
         if (!running.compareAndSet(false, true)) {
+            // A worker is already going: a queued request is picked
+            // up as its next slot (see the worker loop); a plain
+            // kick simply does nothing, as before.
             onDone?.invoke()
             return
         }
@@ -277,7 +412,14 @@ object TeachRunner {
             try {
                 val db = TeachDb(activity)
                 try {
-                    TeachSync.runSession(pairing, db)
+                    while (true) {
+                        if (wantRequest.getAndSet(false)) {
+                            TeachSync.runRequestSession(pairing, db)
+                        } else {
+                            TeachSync.runSession(pairing, db)
+                        }
+                        if (!wantRequest.get()) break
+                    }
                 } finally {
                     db.close()
                 }
