@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.73 — Get the phone app from Settings (GPU variant, version unchanged)
+
+The 1.12.73 Settings download card for the companion phone app is in this variant too — same card, same button, between Notifications and System. This variant's version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.
+
 ## 1.12.72 — Teach on demand (GPU variant, version unchanged)
 
 The main variant's 1.12.72 lets a paired phone ask the detector for the camera's current picture and outline it as a teach lesson. This variant does not have the phone teach features and is unchanged, but its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.

@@ -302,6 +302,7 @@ from __future__ import annotations
 import glob
 import hashlib
 import hmac
+import html as _html
 import json
 import logging
 import os
@@ -315,6 +316,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 import cage_objects
+import learner_download
 import camera_shift
 import object_move
 import object_suggest
@@ -1193,6 +1195,7 @@ _PAGE_HTML = r"""
   </section>
 
 
+  <div id="dl-learner-source" hidden>__LEARNER_SECTION__</div>
   <p class="foot">This page shows what the detector sees. Its controls
     do two things only: edit this app's own settings (saved through
     Home Assistant and applied when the app restarts; the Zones
@@ -2620,6 +2623,7 @@ async function confirmFeeding(id, verdict){
 // (buildSupportCard), which runs the checks fresh before it
 // copies. The /api/report and /api/learn-report endpoints
 // stay server-side for compatibility.
+const LEARNER_GROUP_TITLE = "Get the Dragon Learner app";
 const SETTINGS_GROUPS = [
   {title: "Your pet", keys: ["pet_name"]},
   {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "decode_mode", "audio_enabled", "audio_threshold"]},
@@ -2628,6 +2632,7 @@ const SETTINGS_GROUPS = [
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
   {title: "Notifications", keys: ["notify_service", "notify_events", "quiet_hours_start", "quiet_hours_end"]},
+  {title: "Get the Dragon Learner app", keys: []},
   {title: "System", keys: ["log_level"]},
 ];
 function fieldHtmlFor(f, st){
@@ -3076,6 +3081,23 @@ function renderSettings(s){
   const parts = ['<form id="settingsform">',
     '<input type="hidden" name="_form" value="settings">'];
   SETTINGS_GROUPS.forEach((group, gi) => {
+    if (group.title === LEARNER_GROUP_TITLE){
+      // The download group has no settings fields —
+      // its content (a download button resolved
+      // server-side from the phone app's update feed)
+      // is moved into this slot by the section's own
+      // script. It carries no form controls, so a
+      // settings save can never see or touch it.
+      parts.push('<div class="menu" data-group="' + esc(group.title) + '">');
+      parts.push('<button type="button" class="menu-head" data-menu-toggle="' +
+        esc(group.title) + '" aria-expanded="false"><span>' +
+        esc(group.title) + '</span>' +
+        '<span class="chev" aria-hidden="true">\u25b8</span></button>');
+      parts.push('<div class="menu-body" data-menu-body="' +
+        esc(group.title) + '" hidden><div id="dl-learner-slot"></div></div>');
+      parts.push('</div>');
+      return;
+    }
     const groupFields = group.keys.map(k => byKey[k]).filter(Boolean);
     if (!groupFields.length) return;
     const open = gi === 0;
@@ -9379,6 +9401,53 @@ class PanelState:
         with self._lock:
             return self._frame
 
+    def learner_section_html(self) -> str:
+        """The Settings "Get the Dragon Learner app" group's
+        content, rendered server-side at page render and moved
+        into the group's slot in the settings form by the
+        inline script below (the group itself is a
+        SETTINGS_GROUPS entry with no fields — the download
+        spot is not a setting and no settings save may touch
+        it). The version named is the version the button
+        downloads: both come from the same resolved pair in
+        learner_download.learner_download_info(), feed value when the phone
+        update feed answers, pinned fallback when it does
+        not, so the button never renders broken."""
+        version, url = learner_download.learner_download_info()
+        script = (
+            '<script>(function(){'
+            'var sec=document.getElementById("sec-learner");'
+            'function moveLearner(){'
+            'var slot=document.getElementById("dl-learner-slot");'
+            'if(slot&&sec&&sec.parentElement!==slot){'
+            'slot.appendChild(sec);'
+            'var src=document.getElementById("dl-learner-source");'
+            'if(src)src.remove();return true;}return false;}'
+            'if(!moveLearner()&&window.MutationObserver){'
+            'var ob=new MutationObserver(function(){'
+            'if(moveLearner())ob.disconnect();});'
+            'ob.observe(document.documentElement,'
+            '{childList:true,subtree:true});}'
+            '})();</script>')
+        return (
+            '<section id="sec-learner">'
+            + '<p class="sub">Dragon Learner is the companion '
+              'app for this detector, for Android phones. It '
+              'lets a phone send photos to the detector and '
+              'answer the detector\u2019s teaching questions '
+              'from the phone.</p>'
+            + '<p><a class="savebtn" href="'
+            + _html.escape(url, quote=True)
+            + '" download>Download Dragon Learner</a></p>'
+            + '<p class="sub">Version '
+            + _html.escape(version)
+            + ' for Android, from the project\u2019s GitHub '
+              'releases. The detector works the same without '
+              'the app \u2014 this is only for anyone who '
+              'wants the phone half.</p>'
+            + script
+            + '</section>')
+
     def status(self) -> dict:
         with self._lock:
             classes = [
@@ -10924,7 +10993,15 @@ def _make_handler(state: PanelState):
                         .replace("__PANEL_TOKEN__", state.form_token)
                         .replace("__PET_NAME_CAP__",
                                  state.pet_display(cap=True))
-                        .replace("__PET_NAME__", state.pet_display()))
+                        .replace("__PET_NAME__", state.pet_display())
+                        # Dragon Learner download: the section
+                        # is rendered server-side from the phone
+                        # update feed (cached, pinned fallback);
+                        # the feed values are strictly validated
+                        # (plain x.y.z version, this project's own
+                        # release-asset URL).
+                        .replace("__LEARNER_SECTION__",
+                                 state.learner_section_html()))
                 self._send(200, page.encode("utf-8"),
                            "text/html; charset=utf-8")
             elif path == "/api/status":

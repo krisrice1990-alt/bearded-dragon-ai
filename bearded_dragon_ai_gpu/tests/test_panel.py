@@ -1031,6 +1031,11 @@ class TestPanelSettingsForm(PanelStateCase):
         ("Notifications",
          ["notify_service", "notify_events", "quiet_hours_start",
           "quiet_hours_end"]),
+        # The Dragon Learner download spot: a SETTINGS_GROUPS
+        # entry with NO keys, between Notifications and System
+        # (owner's placement) — its content is a download
+        # button rendered server-side, not a setting.
+        ("Get the Dragon Learner app", []),
         ("System", ["log_level"]),
     ]
 
@@ -1080,7 +1085,10 @@ class TestPanelSettingsForm(PanelStateCase):
         groups, text = self._groups_from_page(body)
         titles = [title for title, _keys in groups]
         self.assertNotIn("Teach the AI", titles)
-        self.assertEqual(len(groups), 8)
+        # 9 with the field-less "Get the Dragon Learner
+        # app" download group between Notifications and
+        # System (this variant never had the pairing group).
+        self.assertEqual(len(groups), 9)
         self.assertNotIn("Detection", titles)
         self.assertNotIn("Zones & behaviour", titles)
         flat = [key for _title, keys in groups for key in keys]
