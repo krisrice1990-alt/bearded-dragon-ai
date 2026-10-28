@@ -5,9 +5,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -15,11 +13,14 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.File
-import java.util.UUID
 import kotlin.concurrent.thread
 
 /**
- * Home (DESIGN.md §4 screen 2): one job — "Take a photo of <pet>".
+ * Home: the dashboard — pairing header + status card, then the
+ * progress counts (Lessons/Teach stat tiles via ProgressLogic,
+ * moved here from the old Progress screen in v0.4.3 when the tab
+ * bar became Home / Lessons / Teach / Settings; photo capture
+ * moved to the Teach tab at the same time).
  * Also the pairing entry point: the HA panel's Connect button opens
  * this app with a dragonlearning://pair link; the payload is stored
  * here and verified on the Connect screen before anything claims to
@@ -29,90 +30,10 @@ class MainActivity : Activity() {
     private lateinit var settings: SettingsStore
     private lateinit var tabs: Ui.TabRoot
     private lateinit var statusText: TextView
-    private lateinit var queueChip: TextView
-    private lateinit var teachChip: TextView
+    private lateinit var lessonsTiles: LinearLayout
+    private lateinit var teachTiles: LinearLayout
     private lateinit var introBanner: TextView
     private lateinit var updateBanner: TextView
-
-    private var pendingPhotoFile: File? = null
-    private var pendingPhotoId: String? = null
-
-    // Camera and picker results come back through onActivityResult:
-    // the AndroidX Activity Result API is off-limits in this app.
-    @Deprecated("framework pattern (no AndroidX in this app)")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        when (requestCode) {
-            REQ_CAMERA -> onCameraResult(resultCode)
-            REQ_PICK -> onPickResult(resultCode, data)
-        }
-    }
-
-    private fun onCameraResult(resultCode: Int) {
-        val file = pendingPhotoFile
-        val id = pendingPhotoId
-        pendingPhotoFile = null; pendingPhotoId = null
-        if (resultCode != RESULT_OK || file == null || id == null) {
-            file?.delete()
-            return
-        }
-        if (!file.isFile || file.length() == 0L) {
-            file.delete()
-            statusText.text = "The camera didn't give us a photo — try again."
-            return
-        }
-        openOutline(file, id)
-    }
-
-    /**
-     * A saved picture joins the flow here: copy its bytes into the
-     * app's own photos dir under a fresh event id (the same place +
-     * name the camera path uses), prove it decodes as an image, then
-     * open the same Outline screen. Cancel = stay quietly; an
-     * unreadable pick = one plain message, nothing queued.
-     */
-    private fun onPickResult(resultCode: Int, data: Intent?) {
-        val uri = data?.data
-        if (PickedPhoto.route(resultCode == RESULT_OK, uri != null) != PickedPhoto.Route.IMPORT) {
-            return
-        }
-        val id = UUID.randomUUID().toString()
-        val dir = File(filesDir, "photos").apply { mkdirs() }
-        val file = File(dir, "$id.jpg")
-        thread {
-            var copied = 0L
-            try {
-                val input = contentResolver.openInputStream(uri!!)
-                if (input != null) copied = PickedPhoto.copyTo(input, file)
-            } catch (e: Exception) {
-                copied = 0L
-            }
-            var decodable = false
-            if (copied > 0L) {
-                val bmp = PhotoPrep.decodeForDisplay(file)
-                decodable = bmp != null
-                bmp?.recycle()
-            }
-            val accept = PickedPhoto.accept(copied, decodable)
-            runOnUiThread {
-                if (accept == PickedPhoto.Accept.OK) {
-                    openOutline(file, id)
-                } else {
-                    file.delete()
-                    statusText.text =
-                        "That file couldn't be read as a picture — pick another one."
-                }
-            }
-        }
-    }
-
-    /** The one door into Outline, shared by camera and saved pictures. */
-    private fun openOutline(file: File, id: String) {
-        startActivity(Intent(this, OutlineActivity::class.java).apply {
-            putExtra(OutlineActivity.EXTRA_PHOTO_PATH, file.absolutePath)
-            putExtra(OutlineActivity.EXTRA_EVENT_ID, id)
-        })
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -179,27 +100,30 @@ class MainActivity : Activity() {
             statusText = text("…", 15f)
             statusCard.addView(statusText)
             col.addView(statusCard)
-            col.addView(primaryButton(
-                "Take a photo of ${pairing?.petDisplay() ?: "your pet"}",
-                iconRes("ic_camera")) { takePhoto() })
-            col.addView(secondaryButton(
-                "Use a saved picture", iconRes = iconRes("ic_images")) { pickSavedPhoto() })
-            // The old status-card chip lines live on as the nav
-            // rows' subtitles (navItem's tag is its subtitle view);
-            // refreshHome() fills them exactly as before.
-            val queueRow = navItem(iconRes("ic_queue"), Ui.AMBER, "Waiting / Sent", "") {
-                startActivity(Intent(this@MainActivity, QueueActivity::class.java))
+            // Progress content (v0.4.3): the old Progress screen's
+            // Lessons + Teach stat-tile cards live on Home now,
+            // below the status card — same ProgressLogic counts over
+            // the same stored records, same honesty caption. (Its
+            // Connection card did NOT move: that information already
+            // lives in the status card above and in Settings.)
+            val lessonsCard = card()
+            lessonsCard.addView(cardTitle("Lessons"))
+            lessonsTiles = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
             }
-            queueChip = queueRow.tag as TextView
-            col.addView(queueRow)
-            val teachRow = navItem(iconRes("ic_teach"), Ui.PRIMARY, "Teach — answer the AI", "") {
-                startActivity(Intent(this@MainActivity, TeachListActivity::class.java))
+            lessonsCard.addView(lessonsTiles)
+            lessonsCard.addView(text(
+                "“Filed” counts lessons the detector confirmed. This phone " +
+                    "keeps them listed for 7 days, so it isn't a lifetime total.",
+                12.5f, Ui.DIM))
+            col.addView(lessonsCard)
+            val teachCard = card()
+            teachCard.addView(cardTitle("Teach"))
+            teachTiles = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
             }
-            teachChip = teachRow.tag as TextView
-            col.addView(teachRow)
-            col.addView(navItem(iconRes("ic_settings"), Ui.DIM, "Connection & updates", "Connection status, re-connect, app updates") {
-                startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
-            })
+            teachCard.addView(teachTiles)
+            col.addView(teachCard)
             if (pairing == null) {
                 col.addView(primaryButton("Connect to Home Assistant") {
                     startActivity(Intent(this@MainActivity, ConnectActivity::class.java))
@@ -314,52 +238,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun takePhoto() {
-        val id = UUID.randomUUID().toString()
-        val dir = File(filesDir, "photos").apply { mkdirs() }
-        val file = File(dir, "$id.jpg")
-        pendingPhotoFile = file
-        pendingPhotoId = id
-        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
-            putExtra(MediaStore.EXTRA_OUTPUT, ApkProvider.photoUriFor(file))
-            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQ_CAMERA)
-        } catch (e: Exception) {
-            pendingPhotoFile = null; pendingPhotoId = null
-            statusText.text = "No camera app answered — Android couldn't open the camera."
-        }
-    }
-
-    /**
-     * Open the SYSTEM photo picker — the Android 13+ photo picker
-     * (MediaStore.ACTION_PICK_IMAGES, the same one the AndroidX
-     * PickVisualMedia contract launches; this app is framework-only),
-     * with the system GET_CONTENT picker as the older-device
-     * fallback. The picker grants read access to the one picked item,
-     * so no storage permission is needed or asked for.
-     */
-    private fun pickSavedPhoto() {
-        val intent = when (PickedPhoto.pickerKind(Build.VERSION.SDK_INT)) {
-            PickedPhoto.PickerKind.PHOTO_PICKER ->
-                Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }
-            PickedPhoto.PickerKind.GET_CONTENT ->
-                Intent(Intent.ACTION_GET_CONTENT).apply {
-                    type = "image/*"
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                }
-        }
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQ_PICK)
-        } catch (e: Exception) {
-            statusText.text = "No photo picker answered — Android couldn't open one."
-        }
-    }
-
     private fun refreshHome() {
         val pairing = settings.pairing()
         val db = LearningDb(this)
@@ -369,6 +247,9 @@ class MainActivity : Activity() {
         // already deleted when the ack landed).
         val now = System.currentTimeMillis()
         rows.filter { QueueLogic.isAgedOutAcked(it, now) }.forEach { db.delete(it.id) }
+        // The progress tiles count the post-cleanup rows, exactly
+        // as the old Progress screen did.
+        val lessonRows = db.all()
         db.close()
         statusText.text = when {
             pairing == null -> "Not connected yet — open Home Assistant, open the " +
@@ -376,22 +257,13 @@ class MainActivity : Activity() {
             else -> "Connected to ${pairing.haLabel}" +
                 (settings.lastSyncAt?.let { "\nLast lesson confirmed sent: ${HumanTime.format(it)}" } ?: "")
         }
-        queueChip.text = when {
-            waiting > 0 -> "$waiting waiting to send"
-            pairing != null -> "Nothing waiting to send"
-            else -> ""
-        }
         val tdb = TeachDb(this)
-        val teachWaiting = tdb.all().count {
+        val teachRows = tdb.all()
+        tdb.close()
+        val teachWaiting = teachRows.count {
             !it.withdrawn && it.state == TeachState.READY
         }
-        tdb.close()
-        teachChip.text = when {
-            pairing == null -> ""
-            teachWaiting == 1 -> "1 question waiting for your answer"
-            teachWaiting > 1 -> "$teachWaiting questions waiting for your answer"
-            else -> ""
-        }
+        renderProgress(lessonRows, teachRows)
         if (::tabs.isInitialized) tabs.updateBadges(teachWaiting, waiting)
         if (!settings.v2IntroShown && settings.pairing() == null &&
             (settings.hasLegacySettings())) {
@@ -400,6 +272,44 @@ class MainActivity : Activity() {
             introBanner.visibility = View.GONE
         }
         if (settings.pairing() != null) settings.v2IntroShown = true
+    }
+
+    /**
+     * The progress stat tiles (moved from the old Progress screen,
+     * v0.4.3): live counts from this phone's own queues via the
+     * same pure ProgressLogic, over the same stored records —
+     * nothing about the data changed, only where it is shown.
+     */
+    private fun renderProgress(lessonRows: List<Example>, teachRows: List<TeachQuestion>) {
+        val lessons = ProgressLogic.lessonCounts(lessonRows)
+        val teach = ProgressLogic.teachCounts(teachRows)
+        with(Ui) {
+            lessonsTiles.removeAllViews()
+            val row1 = tileRow()
+            row1.addView(stat(lessons.waiting.toString(), "Waiting to send",
+                iconRes("ic_clock"), Ui.AMBER))
+            row1.addView(stat(lessons.sent.toString(), "Sent — awaiting confirmation",
+                iconRes("ic_send"), Ui.AMBER))
+            lessonsTiles.addView(row1)
+            val row2 = tileRow()
+            row2.addView(stat(lessons.filed.toString(), "Filed ✓",
+                iconRes("ic_check"), Ui.SUCCESS))
+            row2.addView(stat(lessons.failed.toString(), "Failed",
+                iconRes("ic_alert"), Ui.ERROR))
+            lessonsTiles.addView(row2)
+
+            teachTiles.removeAllViews()
+            teachTiles.addView(stat(teach.waiting.toString(), "Questions waiting for you",
+                iconRes("ic_teach"), Ui.PRIMARY))
+            teachTiles.addView(stat(teach.onTheirWay.toString(), "Answers on their way",
+                iconRes("ic_send"), Ui.AMBER))
+            teachTiles.addView(stat(teach.failed.toString(), "Answers failed",
+                iconRes("ic_alert"), Ui.ERROR))
+        }
+    }
+
+    private fun tileRow(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
     }
 
     /** Auto-send when the network comes back while the app is open. */
@@ -533,9 +443,4 @@ class MainActivity : Activity() {
             "\"apk_url\":\"${info.apkUrl}\",\"sha256\":\"${info.sha256}\"," +
             "\"size_bytes\":${info.sizeBytes},\"published_at\":\"${info.publishedAt}\"," +
             "\"changelog\":\"${info.changelog.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"}"
-
-    companion object {
-        private const val REQ_CAMERA = 1001
-        private const val REQ_PICK = 1002
-    }
 }
