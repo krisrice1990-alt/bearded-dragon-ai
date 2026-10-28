@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.12.77 — Progress section in the panel
+
+The Teach tab gains a Progress section, mirroring the
+phone app's Progress block — but every figure is this
+app's own record, never the phone's: lessons filed (with
+the split by answer and how many arrived from the phone
+app), questions still waiting for answers, snapshots
+waiting to teach, the current model, and the learning
+state. Figures that only the phone can know (its own
+sending queue) are not shown here, and the section says
+so. It replaces the old Learning progress readout —
+there is now exactly one progress section in the panel.
+Display only — nothing about detection changes.
+
 ## 1.12.76 — Cage objects on Live, a Live-outlines switch, and dual-model checks
 
 Two models can now watch the same picture. Alongside the home

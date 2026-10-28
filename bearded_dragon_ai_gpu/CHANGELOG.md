@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.12.77 — Progress section in the panel (GPU variant, version unchanged)
+
+The Teach tab gains the same Progress section as the CPU
+variant's 1.12.77: the phone app's Progress block mirrored
+from this app's own records — lessons filed with their
+answer split and phone-app share, questions waiting for
+answers, snapshots waiting to teach, the current model
+and the learning state, replacing the old Learning
+progress readout — exactly one progress section, as in
+the CPU variant. The GPU variant's own version
+stays 1.12.52; only its contents change.
+
 ## 1.12.76 — Cage objects on Live, a Live-outlines switch, and dual-model checks (GPU variant, version unchanged)
 
 Everything in the CPU variant's 1.12.76 entry applies here:

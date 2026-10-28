@@ -579,9 +579,11 @@ class TestPanelHaRedesign(PanelStateCase):
             # v1.12.59: phone pairing is NOT a page section —
             # it is a group inside Settings (owner's placement
             # ruling), so no heading appears here for it.
-            "Teach the AI", "Snapshots", "Learning progress",
+            "Teach the AI", "Snapshots", "Progress",
             # In-app Kaggle login section, in the Teach tab
-            # after Learning progress, before Zones.
+            # after Progress (renamed from "Learning progress"
+            # in v1.12.77, when the placeholder became the real
+            # Progress section), before Zones.
             "Sign in to Kaggle", "Zones",
             # v1.12.28: Settings AI toggles card (JS-built in
             # renderSettings, so it is last in served-text order).
@@ -3165,7 +3167,7 @@ class TestPanelTeachList(PanelStateCase):
         # collapsed placeholder (scoped to renderLessons —
         # the CSS defines .lessonrow earlier in the page).
         fn = text[text.index("function renderLessons(s)"):
-                  text.index("// Learning progress")]
+                  text.index("// Draw the box")]
         self.assertLess(fn.index("Collapsed — tap above"),
                         fn.index("lessonrow"))
         # Toggle + tick-survival: the key carries open/shut,

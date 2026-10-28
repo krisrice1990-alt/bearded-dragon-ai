@@ -1147,9 +1147,9 @@ _PAGE_HTML = r"""
   <div class="snaps" id="teachsnaps"><span class="sub">None yet.</span></div>
   <p class="sub">Motion snapshots to teach, newest first — tap Teach on any picture to teach on it right here. A picture you have taught leaves this list to make room for new ones, so everything here is still to teach. The pictures look alike because it is the same fixed camera and terrarium — check the timestamp under each picture: that is when it was taken, and it is what tells a new picture from an old one.</p>
 
-  <h2>Learning progress</h2>
+  <h2>Progress</h2>
   <div class="panelbox">
-    <p class="sub">Reports are now in one place — Settings → Help &amp; support has the learning report, with all the other reports.</p>
+    <div id="progress"><span class="sub">…</span></div>
   </div>
 
   <h2 id="sec-learn">Sign in to Kaggle</h2>
@@ -2595,7 +2595,7 @@ function render(s){
   renderTeachManual(s);
   renderTeachList(s);
   renderLessons(s);
-  renderLearning(s);
+  renderProgress(s);
   renderDiagnostics(s);
   renderSupport(s);
   renderBehaviour(s);
@@ -4183,6 +4183,86 @@ function renderTeachList(s){
 // never deleted.
 let lessonsKey = "";
 let lessonsOpen = false;
+// Progress (v1.12.77): the phone app's Progress block,
+// mirrored from THIS app's own records (status.progress,
+// computed server-side from the feedback store, the ask
+// and the learn state) \u2014 lessons filed with their
+// verdict split and the phone-app share, questions still
+// waiting for answers, the running model and the learn
+// state. The phone's own queue figures (waiting to send,
+// sent, answers on their way) have no counterpart here
+// and are omitted, never invented; the caption says why.
+let progressKey = "";
+function renderProgress(s){
+  const host = $("progress");
+  if (!host) return;
+  const p = s.progress || {};
+  const key = JSON.stringify(p) + "|" +
+    JSON.stringify(s.ai_status || {}) + "|" +
+    ((s.settings || {}).model_version || "");
+  if (key === progressKey) return;
+  progressKey = key;
+  const L = p.lessons || {};
+  const T = p.teach || {};
+  const total = L.total || 0;
+  const tile = (k, v, cls) =>
+    '<div class="tile"><div class="k">' + k +
+    '</div><div class="v ' + (cls || "") + '">' + v +
+    '</div></div>';
+  let html = '<div class="sub" style="margin-bottom:6px">Lessons</div>';
+  if (!total){
+    html += '<p class="sub">No lessons filed yet \u2014 teach in ' +
+      'this panel or from the phone app, and they will ' +
+      'count up here.</p>';
+  } else {
+    html += '<div class="tiles">' +
+      tile("Lessons filed", total, "") +
+      tile("From the phone app", L.phone || 0, "") +
+      '</div><div class="tiles" style="margin-top:8px">' +
+      tile("In the picture", L.yes || 0, "") +
+      tile("Not there", L.no || 0, "plain") +
+      tile("With an outline", L.boxed || 0, "") +
+      '</div>';
+  }
+  html += '<div class="sub" style="margin:10px 0 6px">Teach</div>' +
+    '<div class="tiles">' +
+    tile("Questions waiting for answers", T.awaiting || 0,
+         (T.awaiting || 0) ? "amber" : "") +
+    tile("Snapshots waiting to teach",
+         T.snapshots_waiting || 0, "") +
+    '</div>';
+  const ai = s.ai_status || {};
+  const mv = ai.model_version || (s.settings || {}).model_version || "";
+  html += '<p class="sub" style="margin-top:10px">Current model: ' +
+    (ai.ai_on
+      ? esc(mv ? ("version " + mv) : "running") +
+        (ai.sha_verified ? " \u00b7 fingerprint verified" : "")
+      : "not running \u2014 detection is " +
+        (ai.mode === "unavailable" ? "unavailable" : "motion only")) +
+    '</p>';
+  const ln = p.learn || {};
+  const learnWords = {
+    off: "Learning is off.",
+    signed_out: "Learning: not signed in to Kaggle yet.",
+    signed_in_ready: "Learning is on and ready.",
+    triggered: "Learning: enough new lessons \u2014 ready to send to Kaggle to teach.",
+    prepared: "Learning: a lesson package is staged, not yet sent.",
+    training: "Learning: a retrain is training on Kaggle now.",
+    awaiting_approval: "Learning: a new model is waiting for your approval, in the Learn section below.",
+    promoted: "Learning: a new model was promoted and is running.",
+    refused: "Learning: the last candidate was refused \u2014 the running model stayed.",
+    failed: "Learning: the last cycle failed.",
+    rolled_back: "Learning: rolled back to the previous model."};
+  html += '<p class="sub">' +
+    (learnWords[ln.status] || "Learning is off.") + '</p>';
+  if (ln.nightly_text)
+    html += '<p class="sub">' + esc(ln.nightly_text) + '</p>';
+  html += '<p class="sub">These counts are this detector\'s ' +
+    'own records. The phone app keeps its own sending ' +
+    'queue \u2014 lessons still waiting on the phone to be ' +
+    'sent are counted there, not here.</p>';
+  host.innerHTML = html;
+}
 function renderLessons(s){
   const lessons = Array.isArray(s.lessons) ? s.lessons : [];
   const total = s.lessons_total || 0;
@@ -4228,55 +4308,6 @@ function renderLessons(s){
     lessonsKey = "";  // force a rebuild with the new state
     renderLessons(s);
   });
-}
-// Learning progress (v1.9.7): a readout of whether the AI
-// is actually detecting, and how its learning is going —
-// lessons given, frames still waiting. Rendered from the
-// status tick (mode, ai_status, classes, ask, lessons_total);
-// the full text report is the Download link beside it, which
-// the owner hands to their AI assistant as feedback on what it is
-// getting wrong and what it still needs to learn.
-let learningKey = "";
-function renderLearning(s){
-  const ai = s.ai_status || {};
-  const ask = s.ask || {};
-  const classes = Array.isArray(s.classes) ? s.classes : [];
-  const key = [s.mode, ai.ai_on,
-    classes.map(c => c.name + ":" + c.present + ":" + c.confidence).join(","),
-    ask.yes, ask.no, ask.boxed, ask.awaiting,
-    s.lessons_total].join("|");
-  if (key === learningKey) return;
-  learningKey = key;
-  let html = "";
-  if (ai.ai_on){
-    html += '<div>AI detection is <b>on</b> — model'
-      + (ai.model_path ? ' ' + esc(ai.model_path) : '') + '.</div>';
-    const seen = classes.filter(c => c.present === true);
-    html += seen.length
-      ? '<div class="sub">Seeing now: ' + seen.map(c =>
-          esc(c.name) + (typeof c.confidence === "number"
-            ? " (" + c.confidence.toFixed(2) + ")" : "")).join(", ")
-        + '.</div>'
-      : '<div class="sub">Not seeing __PET_NAME__ right now.</div>';
-  } else {
-    html += ai.mode === "unavailable"
-      ? '<div>AI detection is <b>unavailable</b> — no model is '
-        + 'running and motion is off. Nothing here is the AI '
-        + 'recognising __PET_NAME__.</div>'
-      : '<div>AI detection is <b>off</b> — motion only, no model. '
-      + 'Nothing here is the AI recognising __PET_NAME__.</div>';
-  }
-  html += '<div class="sub">Lessons given: ' + (s.lessons_total || 0)
-    + ' (yes ' + (ask.yes || 0) + ', no ' + (ask.no || 0)
-    + ', boxed ' + (ask.boxed || 0) + ') — frames waiting for your '
-    + 'answer: ' + (ask.awaiting || 0) + '.</div>';
-if (ask.boxed_per_class && Object.keys(ask.boxed_per_class).length){
-    html += '<div class="sub">Boxed per class: ' +
-      Object.entries(ask.boxed_per_class).map(e =>
-        esc(e[0]) + ' ' + e[1]).join(", ") + '.</div>';
-  }
-  const learnEl = $("learning");
-  if (learnEl) learnEl.innerHTML = html;
 }
 // Draw the box (v1.6.0): the third answer. Drawing happens on
 // a STILL — for a live question the current live frame is
@@ -10051,6 +10082,8 @@ class PanelState:
             base["zones_canvas"] = {
                 "source": None, "snapshot": None,
                 "frame_at": None, "live_available": False}
+        base["progress"] = self.progress_status(
+            ask, base.get("snapshot_count") or 0)
         return base
 
     #: Machine camera status -> the report's plain words
@@ -11185,6 +11218,58 @@ class PanelState:
             for entry in lessons
         ]
         return slim, total
+
+    def progress_status(self, ask: dict,
+                        snapshots_waiting: int) -> dict:
+        """The Progress section's figures (v1.12.77).
+
+        The phone app's Progress block, fed from THIS app's
+        own records — never from the phone's queues, which
+        this app cannot see: lessons still waiting on the
+        phone to be sent have no figure here, by design.
+        Lessons come from one full pass over the feedback
+        store (the same records list_lessons totals):
+        the filed total, how many arrived from the phone
+        (their stored names carry the phone_ prefix the
+        phone-lesson handler files under), and the verdict
+        split. Teach waiting is the ask's awaiting count —
+        the questions this app is holding for answers.
+        Learn is the panel's own learn status, slimmed to
+        its state word plus the nightly line. Display only:
+        this reads and never writes."""
+        try:
+            entries, total = feedback.list_lessons(
+                self.feedback_root, limit=1000000)
+        except Exception:
+            entries, total = [], 0
+
+        def _verdicts(v):
+            return sum(1 for e in entries
+                       if e.get("verdict") == v)
+
+        phone = sum(
+            1 for e in entries
+            if str(e.get("stored_name") or "").startswith("phone_"))
+        try:
+            ls = self.learn_status()
+        except Exception:
+            ls = {}
+        try:
+            nightly = learn.nightly_text(ls.get("nightly"))
+        except Exception:
+            nightly = ""
+        return {
+            "lessons": {"total": total, "phone": phone,
+                        "yes": _verdicts("yes"),
+                        "no": _verdicts("no"),
+                        "boxed": _verdicts("boxed")},
+            "teach": {
+                "awaiting": int((ask or {}).get("awaiting") or 0),
+                "snapshots_waiting": int(snapshots_waiting or 0)},
+            "learn": {"status": ls.get("status") or "off",
+                      "enabled": bool(ls.get("enabled")),
+                      "nightly_text": nightly},
+        }
 
     def lesson_bytes(self, verdict: str, name: str) -> bytes | None:
         """One filed lesson picture by verdict + name; anything

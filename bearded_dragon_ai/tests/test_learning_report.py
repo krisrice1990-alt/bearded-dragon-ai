@@ -192,7 +192,12 @@ class TestLearningSectionHtml(unittest.TestCase):
         # The logging consolidation then moved the bundle
         # controls into Settings → Help & support (Copy
         # support report). The endpoint stays server-side.
-        self.assertIn("Learning progress", _PAGE_HTML)
+        # v1.12.77 (owner's amendment): the phone app's
+        # Progress design REPLACED that section — the old
+        # "Learning progress" heading and readout are gone,
+        # and exactly one Progress section stands in Teach.
+        self.assertNotIn("Learning progress", _PAGE_HTML)
+        self.assertIn("<h2>Progress</h2>", _PAGE_HTML)
         self.assertNotIn("learningreport", _PAGE_HTML)
         self.assertIn("support-copy", _PAGE_HTML)
         # Endpoint stays server-side (in webui.py, not page HTML):
