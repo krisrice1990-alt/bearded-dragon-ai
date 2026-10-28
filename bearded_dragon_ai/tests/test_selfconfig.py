@@ -233,8 +233,8 @@ class TestFieldsMatchSchema(unittest.TestCase):
         self.assertEqual(by_key["mqtt_port"]["kind"], "port")
         self.assertEqual(by_key["basking_zone"]["kind"], "zone")
         self.assertEqual(by_key["zones_json"]["kind"], "zones_json")
-        # 43 upstream options + 8 Learn on its own options.
-        self.assertEqual(len(OPTION_KINDS), 63)
+        # 43 upstream options + 9 Learn options (including backend).
+        self.assertEqual(len(OPTION_KINDS), 65)
 
 
 class TestZonesJsonSync(unittest.TestCase):

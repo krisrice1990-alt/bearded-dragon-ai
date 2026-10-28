@@ -126,6 +126,7 @@ DEFAULTS = {
     # picture. Display only — detection and publishing
     # never read this.
     "show_live_overlays": True,
+    "show_cage_object_outlines": True,
     # Live stream URL (v1.11.0, RTSP-only; v1.12.0: RTSP
     # mode only): the full RTSP URL of the camera,
     # credentials included — in direct_rtsp mode the ONLY
@@ -198,6 +199,9 @@ DEFAULTS = {
     "use_home_model": True,
     "use_internet_model": False,
     # Learn on its own (in-app Kaggle auto-retrain, opt-in):
+    # Kaggle remains the default public workflow. "local" leaves lesson
+    # packaging on the add-on and lets an owner-run trainer consume it.
+    "learn_backend": "kaggle",
     # username is not a secret; the API key is schema type
     # password in config.yaml and must never be logged or
     # exposed by the panel (see app/learn.py + selfconfig.py).
@@ -586,6 +590,8 @@ def validate_config(cfg: dict) -> dict:
     cfg["activity_enabled"] = bool(cfg["activity_enabled"])
     cfg["panel_enabled"] = bool(cfg["panel_enabled"])
     cfg["show_live_overlays"] = bool(cfg.get("show_live_overlays", True))
+    cfg["show_cage_object_outlines"] = bool(
+        cfg.get("show_cage_object_outlines", True))
     cfg["use_home_model"] = bool(cfg.get("use_home_model", True))
     cfg["use_internet_model"] = bool(cfg.get("use_internet_model", False))
     # live_stream_url (v1.11.0, RTSP-only; v1.12.0: RTSP
@@ -733,6 +739,10 @@ def validate_config(cfg: dict) -> dict:
     # credentials is a clean rejection, never a silent no-op.
     # The key value itself is never included in any error.
     cfg["learn_enabled"] = bool(cfg.get("learn_enabled"))
+    cfg["learn_backend"] = str(
+        cfg.get("learn_backend", "kaggle") or "kaggle").strip().lower()
+    if cfg["learn_backend"] not in ("kaggle", "local"):
+        raise ConfigError("learn_backend must be 'kaggle' or 'local'")
     cfg["learn_kaggle_username"] = str(cfg.get("learn_kaggle_username") or "").strip()
     cfg["learn_kaggle_api_key"] = str(cfg.get("learn_kaggle_api_key") or "")
     cfg["learn_trigger_min_new"] = int(cfg.get("learn_trigger_min_new", 100))
@@ -748,8 +758,9 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigError("learn_trigger_min_days must be between 1 and 90")
     if not 7 <= cfg["learn_time_cap_days"] <= 365:
         raise ConfigError("learn_time_cap_days must be between 7 and 365")
-    if cfg["learn_enabled"] and (not cfg["learn_kaggle_username"]
-                                 or not cfg["learn_kaggle_api_key"]):
+    if (cfg["learn_enabled"] and cfg["learn_backend"] == "kaggle"
+            and (not cfg["learn_kaggle_username"]
+                 or not cfg["learn_kaggle_api_key"])):
         raise ConfigError(
             "learn_enabled needs a Kaggle username and API key "
             "— sign in from the panel's Learn on its own section first")

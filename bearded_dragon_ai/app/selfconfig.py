@@ -110,6 +110,7 @@ OPTION_KINDS = {
     "snapshot_on_event": "bool",
     "panel_enabled": "bool",
     "show_live_overlays": "bool",
+    "show_cage_object_outlines": "bool",
     "source_mode": "source_mode",
     "snapshot_url": "str",
     "http_jpeg_scan_interval": "int",
@@ -132,6 +133,7 @@ OPTION_KINDS = {
     "internet_model_sha256": "str",
     "use_home_model": "bool",
     "use_internet_model": "bool",
+    "learn_backend": "learn_backend",
     "learn_enabled": "bool",
     "learn_kaggle_username": "str",
     "learn_kaggle_api_key": "password",
@@ -164,6 +166,7 @@ FIELD_CHOICES = {
     "log_level": list(LOG_LEVELS),
     "source_mode": list(SOURCE_MODES),
     "model_version": ["v1", "v3"],
+    "learn_backend": ["kaggle", "local"],
 }
 
 

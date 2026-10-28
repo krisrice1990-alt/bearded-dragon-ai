@@ -153,7 +153,9 @@ class TeachManualPanelTests(unittest.TestCase):
 
     def test_ask_mode_still_present_unchanged(self):
         self.assertIn("Is this __PET_NAME__?", _PAGE_HTML)
-        self.assertIn('id="askyes"', _PAGE_HTML)
+        # A positive answer now always starts from a detected or drawn box;
+        # an unboxed Yes lesson was a dead end for detector training.
+        self.assertIn('id="askaccept"', _PAGE_HTML)
         self.assertIn('id="askno"', _PAGE_HTML)
         self.assertIn('id="askdraw"', _PAGE_HTML)
 

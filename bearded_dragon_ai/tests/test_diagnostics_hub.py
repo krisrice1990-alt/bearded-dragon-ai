@@ -311,7 +311,9 @@ class TestNewBundleSections(HubCase):
         text = state.scan_timing_section()
         self.assertIn("reused the previous inference", text)
         self.assertIn("no frame yet", text)
-        self.assertIn("no /dev/dri", text)
+        # Device visibility depends on the machine running the tests; the
+        # report must state it rather than assuming this host has no GPU.
+        self.assertIn("Render nodes visible to this container:", text)
 
     def test_mqtt_section_lists_orphans_honestly(self):
         state = self.make_state(settings={"activity_enabled": False})

@@ -69,6 +69,7 @@ options:
   snapshot_on_event: true
   panel_enabled: true
   show_live_overlays: true
+  show_cage_object_outlines: true
   source_mode: direct_rtsp
   snapshot_url: ""
   http_jpeg_scan_interval: 2
@@ -100,6 +101,7 @@ options:
   # HA admin access to this box could in principle use it.
   # Revoke it on Kaggle (Settings -> API) at any time.
   learn_enabled: false
+  learn_backend: kaggle
   learn_kaggle_username: ""
   learn_kaggle_api_key: ""
   learn_trigger_min_new: 100
@@ -145,6 +147,7 @@ schema:
   snapshot_on_event: bool
   panel_enabled: bool
   show_live_overlays: bool
+  show_cage_object_outlines: bool
   source_mode: list(direct_rtsp|home_assistant_camera|http_jpeg)
   live_stream_url: password
   snapshot_url: str
@@ -168,6 +171,7 @@ schema:
   use_home_model: bool
   use_internet_model: bool
   learn_enabled: bool
+  learn_backend: list(kaggle|local)
   learn_kaggle_username: str
   learn_kaggle_api_key: password
   learn_trigger_min_new: int(10,1000)

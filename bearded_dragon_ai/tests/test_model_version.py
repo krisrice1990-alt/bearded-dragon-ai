@@ -25,9 +25,11 @@ import numpy as np  # noqa: E402
 import model_download  # noqa: E402
 from config import DEFAULTS, ConfigError, load_config, validate_config  # noqa: E402
 from detector import (  # noqa: E402
+    _default_labelmap_path,
     make_detector,
     model_provenance,
     resolve_model_selection,
+    validate_model_candidate,
 )
 from model_download import ModelDownloader  # noqa: E402
 from selfconfig import FIELD_CHOICES, OPTION_KINDS, settings_fields  # noqa: E402
@@ -148,16 +150,28 @@ class TestResolveModelSelection(unittest.TestCase):
         self.assertEqual(cfg["model_sha256"], self.v3_sha)
         self.assertNotIn("_model_fallback_reason", cfg)
 
-    def test_v3_missing_falls_back_to_stored_v1_with_reason(self):
+    def test_custom_model_is_never_replaced_by_v3_picker(self):
         cfg = self._config(
             model_version="v3",
             model_path="/share/animal_detector/custom.onnx")
         self.assertEqual(
             resolve_model_selection(cfg, self.model_dir),
             "/share/animal_detector/custom.onnx")
-        self.assertIn("not downloaded yet",
-                      cfg["_model_fallback_reason"])
-        self.assertIn("v1 instead", cfg["_model_fallback_reason"])
+        self.assertNotIn("_model_fallback_reason", cfg)
+
+    def test_custom_model_prefers_its_own_labelmap_sidecar(self):
+        model = os.path.join(self.model_dir, "spike_local.onnx")
+        own = os.path.splitext(model)[0] + ".txt"
+        bundled = os.path.join(self.model_dir, "bearded_dragon.txt")
+        _write(own, b"bearded_dragon\\n")
+        _write(bundled, b"bearded_dragon\\nheating_lamp\\n")
+        self.assertEqual(_default_labelmap_path(model), own)
+
+    def test_unloadable_custom_candidate_is_reported_before_activation(self):
+        cfg = self._config(
+            model_path=os.path.join(self.model_dir, "missing.onnx"))
+        reason = validate_model_candidate(cfg, self.model_dir)
+        self.assertIn("model file not found", reason)
 
     def test_v3_missing_falls_back_to_standard_v1_file(self):
         _write(os.path.join(self.model_dir, "bearded_dragon.onnx"),
@@ -219,7 +233,7 @@ class TestModelVersionConfig(unittest.TestCase):
         fields = settings_fields()
         by_key = {f["key"]: f for f in fields}
         self.assertEqual(by_key["model_version"]["choices"], ["v1", "v3"])
-        self.assertEqual(len(OPTION_KINDS), 63)
+        self.assertEqual(len(OPTION_KINDS), 65)
 
     def test_validate_rejects_other_versions(self):
         with self.assertRaises(ConfigError):
@@ -411,7 +425,7 @@ class TestPanelModelVersion(unittest.TestCase):
         self.assertIn("v3 (newer 640px retrain)", text)
         self.assertIn("v1 (the original model)", text)
         self.assertIn("if v3 isn", text)
-        self.assertIn('{title: "AI model", keys: ["model_version", "use_home_model", "use_internet_model"]}',
+        self.assertIn('{title: "AI model", keys: ["model_version", "use_home_model", "use_internet_model", "learn_backend"]}',
                       text)
 
     def test_save_of_v3_persists_through_settings(self):

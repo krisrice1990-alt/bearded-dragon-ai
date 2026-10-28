@@ -182,18 +182,21 @@ const base = (over) => Object.assign({
   sandbox.renderAsk(s);
   check(askspot.innerHTML.indexOf("Is this your pet?") !== -1, "live ask: sure dragon shows Is this your pet?");
   check(askspot.innerHTML.indexOf("is that right?") !== -1, "live ask: sure caption asks is that right?");
-  check(askspot.innerHTML.indexOf("askdraw") !== -1, "live ask: draw the box button present");
-  check(askspot.innerHTML.indexOf("askyes") !== -1, "live ask: yes button present");
-  // 2. Answer yes -> same live moment does NOT re-ask (suppression).
-  byId["askyes"].click();
+  check(askspot.innerHTML.indexOf("askdraw") !== -1, "live ask: adjust box button present");
+  check(askspot.innerHTML.indexOf("askaccept") !== -1, "live ask: box acceptance button present");
+  check(askspot.innerHTML.indexOf("askyes") === -1, "live ask: no unboxed yes button");
+  // 2. Accepting a detected box freezes the frame and opens the boxed
+  // confirmation flow. It must not file an unboxed positive lesson.
+  byId["askaccept"].click();
   await wait(50);
-  check(answerCalls.length === 1 && answerCalls[0].indexOf("verdict=yes") !== -1 && answerCalls[0].indexOf("source=live") !== -1, "live ask: yes files live verdict");
-  sandbox.renderAsk(s);
-  check(askspot.innerHTML.indexOf("Nothing to ask right now") !== -1, "live ask: answered live moment does not re-ask on next tick");
-  // 3. Detection leaves, then returns -> ask again (suppression cleared).
+  check(liveframeCalls >= 1, "live ask: acceptance freezes liveframe.jpg");
+  check(answerCalls.length === 0, "live ask: acceptance does not file an unboxed verdict");
+  check(askspot.innerHTML.indexOf("Use this box") !== -1, "live ask: acceptance opens boxed confirmation");
+  vm.runInContext("drawState = null; askKey = '';", sandbox);
+  // 3. Detection can be asked about again after leaving the draw flow.
   sandbox.renderAsk(base({detections: [], live_candidate: null}));
   sandbox.renderAsk(s);
-  check(askspot.innerHTML.indexOf("Is this your pet?") !== -1, "live ask: ask returns when the pet returns after leaving");
+  check(askspot.innerHTML.indexOf("Is this your pet?") !== -1, "live ask: ask returns after leaving the draw flow");
   // 4. Lamp only -> no the pet ask.
   sandbox.renderAsk(base({detections: [{label: "heating_lamp", confidence: 0.95, box: [0, 0, 1, 1]}]}));
   check(askspot.innerHTML.indexOf("Nothing to ask right now") !== -1, "live ask: lamp alone never asks Is this your pet?");
@@ -231,7 +234,8 @@ class LiveAskCase(unittest.TestCase):
         script = _page_script()
         self.assertIn("liveAskSuppressed", script)
         self.assertIn("the AI thinks this is your pet", script)
-        self.assertIn('He\\\'s there — draw the box', script)
+        self.assertIn("box is good", script)
+        self.assertNotIn('id="askyes"', script)
         # No standalone draw button: the Teach live card must not
         # gain a second draw entry point outside the ask.
         self.assertNotIn("livedrawbtn", script)

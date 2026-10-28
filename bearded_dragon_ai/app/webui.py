@@ -1066,6 +1066,13 @@ _PAGE_HTML = r"""
     .teachrow img, .lessonrow img { width: 100%; height: 140px; }
     .event { flex-wrap: wrap; }
     #settingsform .savebtn { width: 100%; }
+    .hero-meta { gap: 6px; font-size: 12px; }
+    .camerarow { padding: 10px 12px; font-size: 12.5px; }
+    .panelbox { padding: 12px 14px; }
+    .tabbar { gap: 8px; }
+    .tabbtn { flex: 1 1 calc(50% - 8px); }
+    .herochips { right: 7px; bottom: 7px; gap: 4px; max-width: 58%; }
+    .herochips .hchip { padding: 4px 8px; font-size: 12px; }
   }
 
   /* Focus visibility (v1.12.61): a clear amber ring for
@@ -2154,6 +2161,8 @@ function liveOverlaysOn(s){
 // detection state.
 function paintHeroObjects(overlay, caption, s, stream){
   if (!overlay) return;
+  if (s && s.settings && s.settings.show_cage_object_outlines === false)
+    return;
   const listed = Array.isArray(s.cage_objects) ? s.cage_objects : [];
   const objs = typeof cageVisibleObjects === "function"
     ? cageVisibleObjects(listed) : listed;
@@ -2502,6 +2511,11 @@ function render(s){
       t += " · " + s.frame_failures + " failed frame" +
         (s.frame_failures === 1 ? "" : "s") + " in a row";
     }
+    if (window.matchMedia && window.matchMedia("(max-width: 640px)").matches){
+      t = "Camera: " + _cs;
+      if (s.camera_last_frame_at)
+        t += " · " + new Date(s.camera_last_frame_at).toLocaleTimeString();
+    }
     fs.textContent = t;
     const cd = $("cameradot");
     if (cd){
@@ -2825,9 +2839,9 @@ const PAIRING_GROUP_TITLE = "Connect Dragon Learner";
 const LEARNER_GROUP_TITLE = "Get the Dragon Learner app";
 const SETTINGS_GROUPS = [
   {title: "Your pet", keys: ["pet_name"]},
-  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold", "show_live_overlays"]},
+  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold", "show_live_overlays", "show_cage_object_outlines"]},
   {title: "Motion", keys: ["motion_enabled"]},
-  {title: "AI model", keys: ["model_version", "use_home_model", "use_internet_model"]},
+  {title: "AI model", keys: ["model_version", "use_home_model", "use_internet_model", "learn_backend"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
   {title: "Connect Dragon Learner", keys: []},
@@ -2848,6 +2862,7 @@ function fieldHtmlFor(f, st){
       ? "Use VA-API hardware decode"
       : k === "motion_enabled" ? "Motion detection"
       : k === "show_live_overlays" ? "Show outlines on Live"
+      : k === "show_cage_object_outlines" ? "Show cage-object outlines"
       : k === "use_home_model" ? "Use my photos model"
       : k === "use_internet_model" ? "Use internet photos model"
       : label(k);
@@ -3827,11 +3842,13 @@ function liveTarget(s){
   if (liveAskSuppressed) return null;
   if (cand && cand.uncertain){
     return {kind: "live", filename: "live", timestamp: null,
-            confidence: cand.confidence, label: cand.label, sure: false};
+            confidence: cand.confidence, label: cand.label, box: cand.box,
+            sure: false};
   }
   if (sure){
     return {kind: "live", filename: "live", timestamp: null,
-            confidence: sure.confidence, label: sure.label, sure: true};
+            confidence: sure.confidence, label: sure.label, box: sure.box,
+            sure: true};
   }
   return null;
 }
@@ -4017,12 +4034,14 @@ function renderAsk(s){
         '<div class="sub">Your answers still save as lessons ' +
         'for the next training.</div>') +
       '<div class="askbtns">' +
-      '<button type="button" class="askbtn" id="askyes">' +
-      (target.kind === "live" ? 'That\'s __PET_NAME__' : 'Yes — that\'s __PET_NAME__') +
-      '</button>' +
+      (target.box
+        ? '<button type="button" class="askbtn" id="askaccept">' +
+          'Spike is there — box is good</button>' +
+          '<button type="button" class="askbtn draw" id="askdraw">' +
+          'Adjust box</button>'
+        : '<button type="button" class="askbtn draw" id="askdraw">' +
+          'Spike is there — draw box</button>') +
       '<button type="button" class="askbtn no" id="askno">No</button>' +
-      '<button type="button" class="askbtn draw" id="askdraw">' +
-      'He\'s there — draw the box</button>' +
       '<button type="button" class="askbtn" id="askobject">' +
       'Teach an object on this picture</button>' +
       '</div><div id="askmsg"></div>' +
@@ -4050,9 +4069,9 @@ function renderAsk(s){
   if (key !== askKey){
     askKey = key;
     $("askspot").innerHTML = html;
-    const yes = $("askyes"), no = $("askno"), draw = $("askdraw");
-    if (yes && target)
-      yes.addEventListener("click", () => answerAsk(target, "yes"));
+    const accept = $("askaccept"), no = $("askno"), draw = $("askdraw");
+    if (accept && target)
+      accept.addEventListener("click", () => startDraw(target, target.box));
     if (no && target)
       no.addEventListener("click", () => answerAsk(target, "no"));
     if (draw && target)
@@ -4354,8 +4373,10 @@ function renderLessons(s){
 // freeze id, and the save must present the same id, so the
 // lesson is the moment that was drawn on, never a later one).
 // Drag with mouse or touch; drag again to redo; then Save.
-async function startDraw(target){
-  drawState = {target: target, box: null, freezeId: null};
+async function startDraw(target, initialBox=null){
+  drawState = {target: target,
+               box: initialBox ? normRect(initialBox) : null,
+               freezeId: null};
   let src;
   if (target.kind === "live"){
     try {
@@ -4384,7 +4405,8 @@ async function startDraw(target){
   }
   askKey = "draw:" + target.kind + ":" + target.filename;
   $("askspot").innerHTML =
-    '<div class="asktitle">Draw a box around him</div>' +
+    '<div class="asktitle">' + (initialBox
+      ? 'Confirm or adjust the box' : 'Draw a box around him') + '</div>' +
     '<div class="drawwrap" id="drawwrap">' +
     '<img id="drawimg" src="' + src + '" alt="Draw on this picture">' +
     '<div class="drawrect" id="drawrect"></div>' +
@@ -4394,14 +4416,15 @@ async function startDraw(target){
     '<span class="handle" id="drawh3"></span></div>' +
     '<div class="askmeta">' +
     (target.kind === "live"
-      ? 'This is a frozen frame from the live view — nobody can ' +
-        'draw on moving video. Drag a rectangle around him; ' +
-        'drag again to redo it.'
-      : 'Drag a rectangle around him; drag again to redo it.') +
+      ? 'This is a frozen frame from the live view. The AI\'s box is ' +
+        (initialBox ? 'already filled in — adjust it only if needed.' :
+         'not filled in; drag a rectangle around him.')
+      : (initialBox ? 'The AI\'s box is already filled in — adjust it only if needed.' :
+         'Drag a rectangle around him; drag again to redo it.')) +
     '</div>' +
     '<div class="askbtns">' +
     '<button type="button" class="askbtn" id="drawsave" disabled>' +
-    'Save the box</button>' +
+    (initialBox ? 'Use this box</button>' : 'Save the box</button>') +
     '<button type="button" class="askbtn no" id="drawcancel">' +
     'Cancel</button></div><div id="askmsg"></div>';
   const wrap = $("drawwrap"), rect = $("drawrect");
@@ -4449,6 +4472,9 @@ async function startDraw(target){
     paint();
   });
   wrap.addEventListener("pointerup", () => { dragStart = null; });
+  // A detected box was accepted above: show it immediately and make the
+  // confirmation button usable without forcing the owner to redraw it.
+  if (drawState.box) paint();
   save.addEventListener("click", () => {
     if (drawState && drawState.box)
       answerAsk(drawState.target, "boxed",
