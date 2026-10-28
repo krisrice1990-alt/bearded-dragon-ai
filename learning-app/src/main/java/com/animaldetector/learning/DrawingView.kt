@@ -40,13 +40,19 @@ class DrawingView(context: Context, attrs: AttributeSet? = null) : View(context,
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
 
+    // Paint colours mirror the Ui tokens (this is a View, not an
+    // Activity, so it keeps local constants — keep in sync with Ui:
+    // box = SUCCESS #7bc47f, rubber band = AMBER_LIGHT #f0b95c,
+    // handles = TEXT #f3ecdc, letterbox = BG #131110).
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; color = Color.rgb(76, 175, 80); strokeWidth = dp(3f)
+        style = Paint.Style.STROKE; color = Color.rgb(0x7b, 0xc4, 0x7f); strokeWidth = dp(3f)
     }
     private val rubberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; color = Color.YELLOW; strokeWidth = dp(2f)
+        style = Paint.Style.STROKE; color = Color.rgb(0xf0, 0xb9, 0x5c); strokeWidth = dp(2f)
     }
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.WHITE }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL; color = Color.rgb(0xf3, 0xec, 0xdc)
+    }
 
     private enum class Mode { NONE, DRAW, MOVE, RESIZE }
     private var mode = Mode.NONE
@@ -72,7 +78,7 @@ class DrawingView(context: Context, attrs: AttributeSet? = null) : View(context,
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        canvas.drawColor(Color.BLACK)
+        canvas.drawColor(Color.rgb(0x13, 0x11, 0x10))
         val b = bitmap ?: return
         canvas.drawBitmap(b, null, android.graphics.RectF(offX(), offY(), toPxX(1f), toPxY(1f)), null)
         box?.let { drawBox(canvas, it, boxPaint) }
