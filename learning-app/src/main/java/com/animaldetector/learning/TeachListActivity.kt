@@ -162,7 +162,7 @@ class TeachListActivity : Activity() {
                 when {
                     lastError != null ->
                         append("\nCouldn't reach the detector — showing the last questions we got.")
-                    lastSync != null -> append("\nLast checked: $lastSync")
+                    lastSync != null -> append("\nLast checked: ${HumanTime.format(lastSync)}")
                 }
                 if (displayable.isEmpty() && totals == null)
                     append("\nNo questions yet — checking brings them here.")
