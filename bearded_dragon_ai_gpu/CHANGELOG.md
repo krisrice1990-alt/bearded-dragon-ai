@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.12.76 — Cage objects on Live, a Live-outlines switch, and dual-model checks (GPU variant, version unchanged)
+
+Everything in the CPU variant's 1.12.76 entry applies here:
+the cage-object outlines on the Live picture with their
+moved treatment, the "Show outlines on Live" switch, and
+the dual-model checks — an optional internet-trained,
+dragon-only second model slot (own path/labelmap/SHA,
+verified like the home model), the "Use my photos model"
+and "Use internet photos model" switches, same-still
+sequential checks with a union verdict and home-preferred
+zone credit, and per-model source-labelled boxes on Live.
+The GPU variant's own version stays 1.12.52; only its
+contents change.
 ## 1.12.75 — Zones warning + interrupted-drag fix, download card re-checks every 15 minutes (GPU variant, version unchanged)
 
 The main variant's 1.12.75 clears the Zones editor's stale "too small" warning when a new draw starts or a good rectangle lands, abandons an interrupted drag cleanly instead of stranding the editor mid-drag, and makes the Settings phone-app download card re-check the update feed every 15 minutes instead of every 6 hours. Both fixes are in this variant too; its version deliberately stays at 1.12.52, so nobody wonders why its version did not move with this entry.

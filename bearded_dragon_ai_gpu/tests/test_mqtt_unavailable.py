@@ -256,7 +256,8 @@ class TestMqttStartupWait(unittest.TestCase):
 
                 def __init__(self, config, ha, detector, publisher,
                              collector, tracker=None, panel=None,
-                             rtsp_source=None):
+                             rtsp_source=None, internet_detector=None,
+                             internet_error=None):
                     FakeWorker.publisher = publisher
 
                 def run_forever(self):

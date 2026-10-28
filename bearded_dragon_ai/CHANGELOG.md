@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.12.76 — Cage objects on Live, a Live-outlines switch, and dual-model checks
+
+Two models can now watch the same picture. Alongside the home
+model (your own photos and lessons, unchanged — Learn still
+updates it alone), an optional second model slot takes an
+internet-trained, dragon-only model file with its own path,
+labelmap and SHA fingerprint, verified exactly like the home
+model. Settings gains two switches — "Use my photos model"
+(on by default) and "Use internet photos model" (off by
+default; it cannot be turned on until an internet model file
+is installed). With both on, every scan still is checked by
+the home model first, then the internet model, on the same
+frame; a solid find from either counts as detected, zone and
+activity credit prefer the home model's box, and the Live
+picture draws each model's own box labelled with its source
+("· my photos" / "· internet"). With neither model
+running, the Live tab says "No AI model is watching" and the
+detector behaves exactly as it does with no model installed.
+The switches gate inference only — they never delete a
+model, a lesson, or any data.
+Also in this version: the cage objects the detector watches
+(the ones with baselines in Zones) now appear on the Live
+picture too \u2014 a pale-blue outline with the object's name,
+in a calmer style than the pet's box. An object whose last
+check says it moved gets a dashed red outline and a
+"\u00b7 moved" tag. The outlines show the same per-check state
+the Zones cards show. A new Settings switch, "Show outlines
+on Live" (on by default), turns the picture's outlines
+\u2014 the pet's box and the objects' outlines together
+\u2014 off or back on; detection itself is the same either way.
+
 ## 1.12.75 — Zones editor: stale warning cleared, interrupted drags abandoned; download card re-checks every 15 minutes
 
 Two fixes. (1) In the Zones editor, the red "That rectangle is too small" warning used to stay on screen for the rest of the session once it had appeared — nothing ever cleared it, so it sat underneath correctly drawn zones contradicting them. Starting a new draw, or landing a good rectangle, now clears the old message; a fresh too-small drag still warns as before. An interrupted drag (a system gesture, a second finger, the editor rebuilding mid-drag) could also strand the editor in its dragging state — freezing the zones refresh and leaving a phantom rectangle painted; an interrupted drag is now abandoned cleanly, with nothing committed and no state changed. Most of the outline movement in the report that prompted this was the editor working as designed — every drag on the picture redraws the selected zone — and that behaviour is unchanged. (2) The Settings "Get the Dragon Learner app" card used to re-read the phone app's update feed only every 6 hours, so it could offer an old phone version for hours after a new one was released. It now re-checks every 15 minutes, and a failed check retries on the same 15-minute cadence while keeping the last known good version on the button. The GPU variant has both fixes; its version stays at 1.12.52.

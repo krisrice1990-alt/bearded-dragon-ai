@@ -78,6 +78,7 @@ options:
   activity_gap_seconds: 300
   snapshot_on_event: true
   panel_enabled: true
+  show_live_overlays: true
   source_mode: direct_rtsp
   snapshot_url: ""
   http_jpeg_scan_interval: 2
@@ -95,6 +96,11 @@ options:
   model_path: ""
   model_sha256: ""
   labelmap_path: ""
+  internet_model_path: ""
+  internet_labelmap_path: ""
+  internet_model_sha256: ""
+  use_home_model: true
+  use_internet_model: false
   # Learn on its own (in-app Kaggle auto-retrain, opt-in, off by
   # default): Kaggle username + API key are Supervisor options.
   # The key is schema type password: blank on save means KEEP,
@@ -148,6 +154,7 @@ schema:
   activity_gap_seconds: int(30,3600)
   snapshot_on_event: bool
   panel_enabled: bool
+  show_live_overlays: bool
   source_mode: list(direct_rtsp|home_assistant_camera|http_jpeg)
   live_stream_url: password
   snapshot_url: str
@@ -165,6 +172,11 @@ schema:
   model_path: str
   model_sha256: str
   labelmap_path: str
+  internet_model_path: str
+  internet_labelmap_path: str
+  internet_model_sha256: str
+  use_home_model: bool
+  use_internet_model: bool
   learn_enabled: bool
   learn_kaggle_username: str
   learn_kaggle_api_key: password

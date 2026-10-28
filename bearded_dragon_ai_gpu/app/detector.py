@@ -827,6 +827,107 @@ def _fallback_to_v1(config: dict, model_dir: str, reason: str,
 # Factory
 # --------------------------------------------------------------------------
 
+def _load_model_detector(config: dict, model_path: str,
+                         fallback_reason=None):
+    """Load ONE model detector (ONNX, or NCNN on armv7) with
+    the project's full verification discipline: the SHA is
+    verified when one is configured, the labelmap resolved
+    (explicit path, else bearded_dragon.txt beside the
+    model), and provenance attached. Raises
+    DetectorUnavailable on any failure — callers decide what
+    a failure means (make_detector falls back; the internet
+    slot simply stays off). Extracted from make_detector in
+    v1.12.76 so the second (internet) model slot loads with
+    exactly the same discipline as the home slot."""
+    if _machine_is_armv7():
+        # 32-bit ARM: onnxruntime has no armv7l wheel, so this
+        # machine runs the NCNN conversion of the same model.
+        # The .onnx file itself is never touched on this path.
+        class_names = ()
+        labelmap_version = None
+        labelmap_path = (config.get("labelmap_path") or "").strip()
+        if not labelmap_path and model_path:
+            _cand = os.path.join(os.path.dirname(model_path), "bearded_dragon.txt")
+            if os.path.isfile(_cand):
+                labelmap_path = _cand
+        if labelmap_path:
+            class_names, labelmap_version = (
+                load_labelmap_versioned(labelmap_path))
+        det = _make_ncnn_detector(config, class_names)
+        det.labelmap_version = labelmap_version
+        if fallback_reason:
+            det.model_error = fallback_reason
+        det.provenance = model_provenance(det, config)
+        return det
+    _verify_model_sha256(
+        model_path, (config.get("model_sha256") or "").strip()
+    )
+    class_names: tuple[str, ...] = ()
+    labelmap_version = None
+    labelmap_path = (config.get("labelmap_path") or "").strip()
+    if not labelmap_path and model_path:
+        _cand = os.path.join(os.path.dirname(model_path), "bearded_dragon.txt")
+        if os.path.isfile(_cand):
+            labelmap_path = _cand
+    if labelmap_path:
+        class_names, labelmap_version = (
+            load_labelmap_versioned(labelmap_path))
+    det = OnnxDetector(
+        model_path,
+        confidence_threshold=min(
+            float(config.get("uncertainty_low", 0.20)),
+            float(config.get("confidence_threshold", 0.45)),
+        ),
+        class_names=class_names,
+        expected_sha256=(
+            config.get("model_sha256") or "").strip(),
+    )
+    det.labelmap_version = labelmap_version
+    if fallback_reason:
+        det.model_error = fallback_reason
+    det.provenance = model_provenance(det, config)
+    return det
+
+
+def internet_model_installed(config: dict) -> bool:
+    """The internet model slot holds a file: a path is set
+    AND the file is there. This is what the panel's "Use
+    internet photos model" switch checks before it can be
+    turned on, and what the runtime checks before loading."""
+    path = (config.get("internet_model_path") or "").strip()
+    return bool(path) and os.path.isfile(path)
+
+
+def make_internet_detector(config: dict):
+    """Build the INTERNET slot's detector (v1.12.76).
+
+    Returns ``(detector, error)``: ``(None, None)`` when the
+    slot is simply empty (no file configured/installed —
+    not an error), ``(None, reason)`` when a configured file
+    cannot be loaded with the home slot's verification
+    discipline, ``(detector, None)`` when it runs. Unlike
+    make_detector there is NEVER a motion fallback here: a
+    second slot that cannot run its model just does not
+    run, and the home pipeline is untouched."""
+    path = (config.get("internet_model_path") or "").strip()
+    if not path:
+        return None, None
+    if not os.path.isfile(path):
+        return None, "internet model file is not installed"
+    icfg = dict(config)
+    icfg["model_path"] = path
+    icfg["model_sha256"] = (
+        config.get("internet_model_sha256") or "").strip()
+    icfg["labelmap_path"] = (
+        config.get("internet_labelmap_path") or "").strip()
+    icfg.pop("_model_fallback_reason", None)
+    try:
+        det = _load_model_detector(icfg, path)
+    except DetectorUnavailable as exc:
+        return None, str(exc)
+    return det, None
+
+
 def make_detector(config: dict):
     """Build the best available detector for this config.
 
@@ -850,53 +951,8 @@ def make_detector(config: dict):
         config.get("_model_fallback_reason") or "").strip() or None
     if model_path:
         try:
-            if _machine_is_armv7():
-                # 32-bit ARM: onnxruntime has no armv7l wheel, so this
-                # machine runs the NCNN conversion of the same model.
-                # The .onnx file itself is never touched on this path.
-                class_names = ()
-                labelmap_version = None
-                labelmap_path = (config.get("labelmap_path") or "").strip()
-                if not labelmap_path and model_path:
-                    _cand = os.path.join(os.path.dirname(model_path), "bearded_dragon.txt")
-                    if os.path.isfile(_cand):
-                        labelmap_path = _cand
-                if labelmap_path:
-                    class_names, labelmap_version = (
-                        load_labelmap_versioned(labelmap_path))
-                det = _make_ncnn_detector(config, class_names)
-                det.labelmap_version = labelmap_version
-                if fallback_reason:
-                    det.model_error = fallback_reason
-                det.provenance = model_provenance(det, config)
-                return det, "model"
-            _verify_model_sha256(
-                model_path, (config.get("model_sha256") or "").strip()
-            )
-            class_names: tuple[str, ...] = ()
-            labelmap_version = None
-            labelmap_path = (config.get("labelmap_path") or "").strip()
-            if not labelmap_path and model_path:
-                _cand = os.path.join(os.path.dirname(model_path), "bearded_dragon.txt")
-                if os.path.isfile(_cand):
-                    labelmap_path = _cand
-            if labelmap_path:
-                class_names, labelmap_version = (
-                    load_labelmap_versioned(labelmap_path))
-            det = OnnxDetector(
-                model_path,
-                confidence_threshold=min(
-                    float(config.get("uncertainty_low", 0.20)),
-                    float(config.get("confidence_threshold", 0.45)),
-                ),
-                class_names=class_names,
-                expected_sha256=(
-                    config.get("model_sha256") or "").strip(),
-            )
-            det.labelmap_version = labelmap_version
-            if fallback_reason:
-                det.model_error = fallback_reason
-            det.provenance = model_provenance(det, config)
+            det = _load_model_detector(config, model_path,
+                                       fallback_reason)
             return det, "model"
         except DetectorUnavailable as exc:
             log.warning("model detector unavailable (%s)", exc)

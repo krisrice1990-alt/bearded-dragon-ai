@@ -1016,9 +1016,9 @@ class TestPanelSettingsForm(PanelStateCase):
           "snapshot_url", "http_jpeg_scan_interval",
           "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds",
           "analysis_width", "live_stream_url", "use_vaapi",
-          "audio_enabled", "audio_threshold"]),
+          "audio_enabled", "audio_threshold", "show_live_overlays"]),
         ("Motion", ["motion_enabled"]),
-        ("AI model", ["model_version"]),
+        ("AI model", ["model_version", "use_home_model", "use_internet_model"]),
         ("Snapshots & storage",
          ["snapshot_on_event", "max_snapshots",
           "retention_days_observations", "retention_days_summaries",
@@ -1098,7 +1098,8 @@ class TestPanelSettingsForm(PanelStateCase):
         self.assertNotIn("model_path", flat)
         self.assertEqual(
             [key for title, keys in groups for key in keys
-             if title == "AI model"], ["model_version"])
+             if title == "AI model"],
+            ["model_version", "use_home_model", "use_internet_model"])
         for fenced in ("motion_threshold", "min_blob_area",
                        "confidence_threshold",
                        "moving_motion_threshold",
@@ -1187,9 +1188,9 @@ class TestPanelSettingsForm(PanelStateCase):
         # toggle (use_vaapi) to Camera & scanning, so the
         # menus group 25 keys. v1.12.58 adds the Motion menu
         # (motion_enabled), so the menus group 31 keys.
-        self.assertEqual(len(OPTION_KINDS), 57)
-        self.assertEqual(len(flat), 31)
-        self.assertEqual(len(set(flat)), 31, "a key is rendered twice")
+        self.assertEqual(len(OPTION_KINDS), 63)
+        self.assertEqual(len(flat), 34)
+        self.assertEqual(len(set(flat)), 34, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
@@ -1205,6 +1206,14 @@ class TestPanelSettingsForm(PanelStateCase):
                                  "track_grace_seconds",
                                  "feeding_settle_seconds",
                                  "model_sha256", "labelmap_path",
+                                 # Dual-model (v1.12.76): the internet
+                                 # slot's file keys are add-on
+                                 # configuration values like the home
+                                 # model's \u2014 only the two model
+                                 # switches are settings-menu fields.
+                                 "internet_model_path",
+                                 "internet_labelmap_path",
+                                 "internet_model_sha256",
                                  # Learn on its own keys: own section,
                                  # not settings menus (see webui fence).
                                  "learn_enabled", "learn_kaggle_username",
@@ -1236,6 +1245,9 @@ class TestPanelSettingsForm(PanelStateCase):
                          "activity_gap_seconds", "track_grace_seconds",
                          "feeding_settle_seconds", "model_sha256",
                          "labelmap_path",
+                         "internet_model_path",
+                         "internet_labelmap_path",
+                         "internet_model_sha256",
                          "learn_enabled", "learn_kaggle_username",
                          "learn_kaggle_api_key",
                          "learn_trigger_min_new",
@@ -1545,7 +1557,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 57)
+        self.assertEqual(len(fields), 63)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -2324,7 +2336,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 57)
+        self.assertEqual(len(OPTION_KINDS), 63)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",

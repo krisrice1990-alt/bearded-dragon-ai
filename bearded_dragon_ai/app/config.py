@@ -121,6 +121,11 @@ DEFAULTS = {
     # config.yaml's ingress_port.
     "panel_enabled": True,
     "panel_port": 8099,
+    # Live picture overlays (v1.12.76): the detection box
+    # and the cage-object outlines on the panel's Live
+    # picture. Display only — detection and publishing
+    # never read this.
+    "show_live_overlays": True,
     # Live stream URL (v1.11.0, RTSP-only; v1.12.0: RTSP
     # mode only): the full RTSP URL of the camera,
     # credentials included — in direct_rtsp mode the ONLY
@@ -180,6 +185,18 @@ DEFAULTS = {
     "model_path": "",
     "model_sha256": "",
     "labelmap_path": "",
+    # Dual-model (v1.12.76): the INTERNET slot — a second
+    # model file (dragon-only, trained on internet photos)
+    # with its own path/labelmap/SHA, plus the two model
+    # switches. The switches gate inference only; they
+    # never delete a model, a lesson, or any data. The
+    # internet slot defaults OFF and its file empty (not
+    # installed); the home model defaults ON.
+    "internet_model_path": "",
+    "internet_labelmap_path": "",
+    "internet_model_sha256": "",
+    "use_home_model": True,
+    "use_internet_model": False,
     # Learn on its own (in-app Kaggle auto-retrain, opt-in):
     # username is not a secret; the API key is schema type
     # password in config.yaml and must never be logged or
@@ -568,6 +585,9 @@ def validate_config(cfg: dict) -> dict:
     cfg["motion_enabled"] = bool(cfg.get("motion_enabled", True))
     cfg["activity_enabled"] = bool(cfg["activity_enabled"])
     cfg["panel_enabled"] = bool(cfg["panel_enabled"])
+    cfg["show_live_overlays"] = bool(cfg.get("show_live_overlays", True))
+    cfg["use_home_model"] = bool(cfg.get("use_home_model", True))
+    cfg["use_internet_model"] = bool(cfg.get("use_internet_model", False))
     # live_stream_url (v1.11.0, RTSP-only; v1.12.0: RTSP
     # mode only): blank means no source (detection waits);
     # set, it must be an rtsp:// URL — an http/file path

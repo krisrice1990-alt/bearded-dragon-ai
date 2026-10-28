@@ -96,7 +96,8 @@ from camera_resolve import (  # noqa: E402
 )
 from config import ConfigError, load_config  # noqa: E402
 from cpu_logger import CpuLogger  # noqa: E402
-from detector import cpu_features, make_detector, model_provenance  # noqa: E402
+from detector import (Detection, cpu_features, make_detector,
+                      model_provenance)  # noqa: E402
 from diagnostics import AlertDedup, in_quiet_hours, run_checks  # noqa: E402
 from handling import HandlingCorrelator  # noqa: E402
 from tracker import PetTracker  # noqa: E402
@@ -266,7 +267,8 @@ class Worker:
                  cpu_logger=None,
                  ha_stream=_AUTO_HA_STREAM, correlator=None,
                  http_jpeg_source=None,
-                 rtsp_audio_source=None):
+                 rtsp_audio_source=None,
+                 internet_detector=None, internet_error=None):
         self.config = config
         # Check-now (v1.12.47): serialises scan cycles so
         # an on-demand check-now cycle can never run
@@ -286,6 +288,14 @@ class Worker:
             log.exception("learn stale-cycle clear failed")
         self.ha = ha
         self.detector = detector
+        # Dual-model (v1.12.76): the INTERNET slot's detector
+        # (None when its switch is off, its file is not
+        # installed, or it could not be loaded \u2014 main()
+        # builds it and logs why). It only ever ADDS dragon
+        # finds to the home pipeline's union; the home
+        # detector above keeps every behaviour it has today.
+        self.internet_detector = internet_detector
+        self.internet_error = internet_error
         self.publisher = publisher
         self.collector = collector
         self.tracker = tracker
@@ -437,6 +447,15 @@ class Worker:
                     "model has no class names (no labelmap file, no ONNX "
                     "metadata); publishing as class_0 — set labelmap_path"
                 )
+        if self.internet_detector is not None:
+            # The internet slot is dragon-only; make sure its
+            # class is tracked even when the home side fell
+            # back (motion/unavailable) without a labelmap.
+            for _name in _tracked_classes(
+                    getattr(self.internet_detector,
+                            "class_names", ()) or ()):
+                if _name not in self.classes:
+                    self.classes.append(_name)
         self._last_seen: dict[str, str] = {}
         self._last_hit_mono: dict[str, float] = {}
         self.presence_hold = float(config.get("presence_hold_seconds", 15))
@@ -486,6 +505,10 @@ class Worker:
         self._inference_reused: int = 0
         self._inference_runs: int = 0
         self._last_inference_ms: float | None = None
+        self._last_home_inference: list | None = None
+        self._last_net_inference: list | None = None
+        self._last_internet_ms: float | None = None
+        self._model_checks: dict | None = None
         self._last_detection_at: str | None = None
     def source_label(self) -> str:
         """The active source, in the panel's words — which feed
@@ -592,6 +615,7 @@ class Worker:
             audio_ffmpeg_alive = bool(getattr(source, "ffmpeg_alive", False))
         return {
             "camera_status": self.camera_status(),
+            "model_checks": self._model_checks,
             "last_frame_at": self._last_frame_at,
             "frame_failures": self._consec_failures,
             "last_error": self._last_camera_error,
@@ -1226,6 +1250,40 @@ class Worker:
         step = self._consec_failures // 3
         return float(min(60, base * (2 ** step)))
 
+    def _model_check(self, dets, *, active, enabled, ms, reused):
+        """One model's panel check entry (v1.12.76 dual-model).
+
+        The model's own verdict on this cycle's still: found
+        (best find at/above the working threshold), maybe
+        (best find in the unsure band), none, or off /
+        unavailable when the model did not run. Carries the
+        best box, its confidence, the model's own class
+        label, and the model's last inference time in ms
+        (None when the result was reused or the model did
+        not run) \u2014 the Live overlay draws from this, and
+        the owner can see what each model costs per check.
+        """
+        entry = {"active": bool(active), "enabled": bool(enabled),
+                 "state": "off", "box": None, "confidence": None,
+                 "label": None, "ms": ms, "reused": bool(reused)}
+        if not active:
+            entry["state"] = "unavailable" if enabled else "off"
+            return entry
+        if not dets:
+            entry["state"] = "none"
+            return entry
+        best = max(dets, key=lambda d: d.confidence)
+        entry["confidence"] = float(best.confidence)
+        entry["label"] = best.label
+        if best.confidence >= self.low:
+            entry["state"] = ("found" if best.confidence >= self.threshold
+                              else "maybe")
+            entry["box"] = [float(best.x1), float(best.y1),
+                            float(best.x2), float(best.y2)]
+        else:
+            entry["state"] = "none"
+        return entry
+
     def run_once(self) -> dict:
         """One frame -> detect -> publish cycle. Returns a summary dict."""
         summary = {
@@ -1382,7 +1440,8 @@ class Worker:
         # unknown, and the panel shows the unavailable mode with
         # no detections. The camera itself is fine — it fetched
         # the frame this gate sits behind.
-        if getattr(self.detector, "mode", "") == "unavailable":
+        if getattr(self.detector, "mode", "") == "unavailable" \
+                and self.internet_detector is None:
             summary["detector_ok"] = False
             now_dt = datetime.now().astimezone()
             # Presence is unknown (no detector at all), so audio
@@ -1430,20 +1489,72 @@ class Worker:
                 and frame_hash == self._last_inference_hash
                 and self._last_inference is not None):
             detections = list(self._last_inference)
+            home_dets = list(self._last_home_inference or [])
+            net_dets = list(self._last_net_inference or [])
             self._inference_reused += 1
             # Reused, not re-run: no new timing to report,
             # so the panel says reused instead of showing
             # a stale millisecond figure as if it were new.
             self._last_inference_ms = None
+            self._last_internet_ms = None
+            model_reused = True
         else:
             frame = _frame_array(jpeg, int(self.config.get("analysis_width", 640)))
             _t0 = time.perf_counter()
             detections = self.detector.detect(frame)
             self._last_inference_ms = (
                 time.perf_counter() - _t0) * 1000.0
+            home_dets = [d for d in detections
+                         if d.label not in IGNORED_CLASSES]
+            net_dets = []
+            self._last_internet_ms = None
+            if self.internet_detector is not None:
+                # Dual-model (v1.12.76): the SAME still, checked
+                # by the internet model right after the home
+                # model \u2014 sequentially, never overlapping, so
+                # a dual cycle is simply a longer cycle (the
+                # run_forever wait absorbs the extra time; no
+                # queue forms and there is no catch-up burst).
+                # The internet slot is dragon-only: lamp-class
+                # noise is dropped on its own labels first,
+                # then its finds are filed under the dragon
+                # class for the union below.
+                _t1 = time.perf_counter()
+                raw_net = self.internet_detector.detect(frame)
+                self._last_internet_ms = (
+                    time.perf_counter() - _t1) * 1000.0
+                net_dets = [
+                    Detection(label="bearded_dragon",
+                              confidence=d.confidence,
+                              x1=d.x1, y1=d.y1, x2=d.x2, y2=d.y2)
+                    for d in raw_net
+                    if d.label not in IGNORED_CLASSES]
+            detections = home_dets + net_dets
             self._last_inference_hash = frame_hash
             self._last_inference = list(detections)
+            self._last_home_inference = list(home_dets)
+            self._last_net_inference = list(net_dets)
             self._inference_runs += 1
+            model_reused = False
+        # Per-model checks for the panel (v1.12.76): each
+        # model's own verdict on THIS still, so the Live
+        # overlay can draw both boxes with their sources.
+        # Home counts as active only when the primary
+        # detector really is the model \u2014 a motion fallback
+        # is not the home model watching.
+        self._model_checks = {
+            "home": self._model_check(
+                home_dets,
+                active=getattr(self.detector, "mode", "") == "model",
+                enabled=bool(self.config.get("use_home_model", True)),
+                ms=self._last_inference_ms, reused=model_reused),
+            "internet": self._model_check(
+                net_dets,
+                active=self.internet_detector is not None,
+                enabled=bool(self.config.get(
+                    "use_internet_model", False)),
+                ms=self._last_internet_ms, reused=model_reused),
+        }
         # v1.12.27 dragon-only: drop lamp detections here, so the
         # panel overlay, unsure candidate, presence loop, tracker,
         # snapshots and Teach ask all see dragon (or motion) only.
@@ -1521,8 +1632,18 @@ class Worker:
                 published_any = True
             summary["present"][cls] = present
             if self.tracker is not None:
-                strong = [d for d in cls_dets
-                          if d.confidence >= self.threshold]
+                # Zone/activity attribution (v1.12.76): the
+                # HOME model's strong finds feed the tracker
+                # when it has any; the internet model's are
+                # the fallback. Presence above already
+                # consumed the union of both.
+                strong = [d for d in home_dets
+                          if d.label == cls
+                          and d.confidence >= self.threshold]
+                if not strong:
+                    strong = [d for d in net_dets
+                              if d.label == cls
+                              and d.confidence >= self.threshold]
                 # v1.10.0 cross-frame tracking (the pet only): the
                 # tracker dedups the same animal across scans, so
                 # a still dragon is one continuing track, not a
@@ -2071,7 +2192,8 @@ class Worker:
         from a below-threshold score, so they are never
         reported as the reason.
         """
-        if getattr(self.detector, "mode", "") != "model":
+        if getattr(self.detector, "mode", "") != "model" \
+                and self.internet_detector is None:
             if getattr(self.detector, "mode", "") == "unavailable":
                 _why = ("the AI model is not loaded and motion "
                         "is off, so detection is unavailable")
@@ -2346,8 +2468,39 @@ def main() -> int:
         log.warning("model selection: %s", reason)
     try:
         report_previous_crashes(config, ha)
-        detector, mode = make_detector(config)
+        # Dual-model (v1.12.76): "Use my photos model" OFF
+        # builds the home detector from a blanked copy of
+        # the config \u2014 the exact no-model-installed path
+        # (motion fallback, or unavailable when motion is
+        # off), so an off home model behaves like an absent
+        # one, never like a broken one. Learn and
+        # auto-promote keep targeting the real config's home
+        # slot only; the copy is used for nothing else.
+        home_config = config
+        if not bool(config.get("use_home_model", True)):
+            home_config = dict(config)
+            home_config["model_path"] = ""
+            home_config.pop("_model_fallback_reason", None)
+            log.info("home model switched off \u2014 behaving "
+                     "as no-model-installed")
+        detector, mode = make_detector(home_config)
         log.info("detector mode: %s", mode)
+        # The INTERNET slot (v1.12.76): built only when its
+        # switch is on. A missing or unloadable file leaves
+        # it off, with the reason logged \u2014 never a
+        # fallback, never touching the home pipeline.
+        internet_detector = None
+        internet_error = None
+        if bool(config.get("use_internet_model", False)):
+            from detector import make_internet_detector
+            internet_detector, internet_error = \
+                make_internet_detector(config)
+            if internet_detector is not None:
+                log.info("internet model running: %s",
+                         config.get("internet_model_path"))
+            else:
+                log.warning("internet model not running: %s",
+                            internet_error or "not installed")
         classes = _tracked_classes(
             getattr(detector, "class_names", ()) or ()) or (
             ["motion"] if mode.startswith("motion") else ["class_0"]
@@ -2446,7 +2599,9 @@ def main() -> int:
         # MJPEG stream. A missing source means no live view —
         # the panel says so and detection waits.
         worker = Worker(config, ha, detector, publisher, collector,
-                        tracker=tracker, panel=panel)
+                        tracker=tracker, panel=panel,
+                        internet_detector=internet_detector,
+                        internet_error=internet_error)
         # getattr, not direct access: main() is also exercised
         # with stand-in workers (mqtt-startup tests) that have
         # no source attributes — a missing source is "no live

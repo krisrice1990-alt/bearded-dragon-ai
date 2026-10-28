@@ -916,6 +916,29 @@ _PAGE_HTML = r"""
   .detoverlay { position: absolute; inset: 0; pointer-events: none; }
   .detbox.unsure { border-style: dashed; border-color: var(--amber); }
   .detbox.unsure .detlabel { background: var(--amber); }
+  .netbox { position: absolute; border: 2px solid #b794d9;
+        border-radius: 6px; pointer-events: none;
+        box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+  .netlabel { position: absolute; top: -25px; left: -2px;
+        background: #b794d9; color: #1d1030; font-size: 12px;
+        font-weight: 700; padding: 3px 10px; border-radius: 999px;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+        white-space: nowrap; }
+  .netbox.unsure { border-style: dashed; }
+  .nomodel { margin-top: 10px; padding: 10px 14px;
+        border: 1px solid var(--amber); border-radius: 12px;
+        color: var(--amber); font-size: 14px; font-weight: 600;
+        background: rgba(232,163,61,.08); }
+  .objbox { position: absolute; border: 2px solid #a9c6e8;
+        border-radius: 6px; pointer-events: none;
+        box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+  .objlabel { position: absolute; top: -25px; left: -2px;
+        background: #a9c6e8; color: #0d1a29; font-size: 12px;
+        font-weight: 700; padding: 3px 10px; border-radius: 999px;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+        white-space: nowrap; }
+  .objbox.moved { border-style: dashed; border-color: var(--error-color); }
+  .objbox.moved .objlabel { background: var(--error-color); color: #2b0f0a; }
   .detcaption { position: absolute; left: 12px; bottom: 12px;
         padding: 4px 10px; border-radius: 999px; font-size: 12px;
         font-weight: 600; background: rgba(17,14,10,.74);
@@ -1071,6 +1094,7 @@ _PAGE_HTML = r"""
     <div class="herochips" id="herochips"></div>
   </div>
   <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
+  <div class="nomodel" id="nomodel" hidden></div>
   <div class="camerarow"><span class="dot" id="cameradot"></span><span id="camerasource">Camera: RTSP stream — Connecting to RTSP stream</span></div>
 
 
@@ -1294,6 +1318,7 @@ showTab(activeTab);
 // when the page was first served.
 let FORM_TOKEN = "__PANEL_TOKEN__";
 let lastSnaps = "", lastFrameAt = "", formBuilt = false;
+let internetModelInstalled = false;
 let teachBuilt = false, askKey = "";
 function esc(s){ const d = document.createElement("div");
   d.textContent = String(s); return d.innerHTML; }
@@ -2010,7 +2035,164 @@ function paintDetections(overlay, caption, s, stream){
       : "from the last check";
   }
 }
+
+// Dual-model hero boxes (v1.12.76): when the status
+// carries the per-model checks, the hero draws EACH
+// model's own best box on the shared still \u2014 the home
+// model in the pet's mint (dashed when it is only a
+// maybe), the internet model in violet \u2014 every box
+// labelled with the pet's name and its source ("\u00b7 my
+// photos" / "\u00b7 internet"), so the owner can see which
+// model found the animal on this exact picture. The
+// honesty rules are paintDetections' own: on a stills
+// surface a box is drawn only on the frame it was
+// computed from (the checks are bound to
+// detection_frame_at, like the detections), and on a
+// stream surface the "from the <time> check" caption
+// covers them.
+function paintModelBoxes(overlay, caption, s, stream){
+  if (!overlay) return;
+  overlay.innerHTML = "";
+  if (caption){ caption.hidden = true; caption.textContent = ""; }
+  if (!stream && s.detection_frame_at && s.frame_at &&
+      s.detection_frame_at !== s.frame_at) return;
+  const mc = s.model_checks || {};
+  const entries = [
+    {check: mc.home, source: "my photos",
+     cls: "detbox", labelCls: "detlabel"},
+    {check: mc.internet, source: "internet",
+     cls: "netbox", labelCls: "netlabel"},
+  ];
+  let drawn = 0;
+  for (const e of entries){
+    const c = e.check;
+    if (!c || !c.active || !c.box) continue;
+    if (c.state !== "found" && c.state !== "maybe") continue;
+    const b = c.box;
+    const box = document.createElement("div");
+    box.className = e.cls + (c.state === "maybe" ? " unsure" : "");
+    box.style.left = (b[0] * 100) + "%";
+    box.style.top = (b[1] * 100) + "%";
+    box.style.width = Math.max(0, (b[2] - b[0]) * 100) + "%";
+    box.style.height = Math.max(0, (b[3] - b[1]) * 100) + "%";
+    const chip = document.createElement("span");
+    chip.className = e.labelCls;
+    const nm = detName({label: c.label || "bearded_dragon"}, s);
+    chip.textContent = c.state === "maybe"
+      ? nm + " \u00b7 " + e.source + " \u2014 maybe \u00b7 " +
+        Math.round(c.confidence * 100) + "%"
+      : nm + " \u00b7 " + e.source + " \u00b7 " +
+        Math.round(c.confidence * 100) + "%";
+    if (b[1] < 0.07) chip.style.top = "4px";
+    box.appendChild(chip);
+    overlay.appendChild(box);
+    drawn++;
+  }
+  if (stream && drawn && caption){
+    const at = s.detection_frame_at || s.frame_at;
+    caption.hidden = false;
+    caption.textContent = at
+      ? "from the " + new Date(at).toLocaleTimeString() + " check"
+      : "from the last check";
+  }
+}
+// No-model state (v1.12.76): when NEITHER model is
+// running \u2014 both switched off, or files missing \u2014 the
+// Live tab says so in plain words instead of leaving a
+// silent picture. What detection falls back to (motion,
+// or unavailable when motion is off too) is named from
+// the same ai_status the rest of the panel uses.
+function renderNoModel(s){
+  const el = $("nomodel");
+  if (!el) return;
+  const mc = s.model_checks;
+  const ai = s.ai_status || {};
+  const homeOn = mc ? !!(mc.home && mc.home.active) : !!ai.ai_on;
+  const netOn = mc ? !!(mc.internet && mc.internet.active) : false;
+  if (homeOn || netOn){ el.hidden = true; el.textContent = ""; return; }
+  el.hidden = false;
+  el.textContent = "No AI model is watching \u2014 " +
+    (ai.mode === "unavailable"
+      ? "detection is unavailable (motion is off too)."
+      : "detection is motion only.");
+}
+// Live overlays switch (v1.12.76): the Settings option
+// show_live_overlays, default ON — absent, or anything
+// but an explicit false, means on, so installs that
+// predate the option keep exactly today's behaviour. It
+// gates ONLY the Live hero surface (renderHeroDetections):
+// the pet's detection box and the cage-object outlines
+// below. The Teach card's own overlay is a teaching tool
+// and is not gated.
+function liveOverlaysOn(s){
+  return !(s && s.settings &&
+           s.settings.show_live_overlays === false);
+}
+// Cage-object outlines on the Live hero (v1.12.76): the
+// owner asked to SEE that the AI knows the objects it
+// watches ("Can we have the outline pop up on them too
+// so we know the AI is knowing what they are too?").
+// Each watched object's rectangle is painted pale blue
+// with its name — deliberately unlike the pet's mint
+// box and the amber dashed maybe — and an object whose
+// last check says MOVED gets a dashed red outline and a
+// "· moved" name tag. The state painted is the SAME
+// per-cycle object state the Zones cards render (the
+// status cage_objects, through the same
+// cageVisibleObjects filter), so Live and Zones can
+// never disagree; it comes from the last completed scan
+// cycle, and on a stream surface the shared "from the
+// <time> check" caption covers these outlines too when
+// the detection painter did not already show it.
+// Display only: nothing here reads or changes any
+// detection state.
+function paintHeroObjects(overlay, caption, s, stream){
+  if (!overlay) return;
+  const listed = Array.isArray(s.cage_objects) ? s.cage_objects : [];
+  const objs = typeof cageVisibleObjects === "function"
+    ? cageVisibleObjects(listed) : listed;
+  let drawn = 0;
+  for (const o of objs){
+    const b = o && o.box;
+    if (!b || b.length < 4) continue;
+    const moved = o.status === "moved";
+    const box = document.createElement("div");
+    box.className = moved ? "objbox moved" : "objbox";
+    box.style.left = (b[0] * 100) + "%";
+    box.style.top = (b[1] * 100) + "%";
+    box.style.width = Math.max(0, (b[2] - b[0]) * 100) + "%";
+    box.style.height = Math.max(0, (b[3] - b[1]) * 100) + "%";
+    const chip = document.createElement("span");
+    chip.className = "objlabel";
+    chip.textContent = String(o.name || "object") +
+      (moved ? " · moved" : "");
+    // Same top-edge flip as the detection chip: a box
+    // near the frame top keeps its name inside the
+    // picture instead of clipped above it.
+    if (b[1] < 0.07) chip.style.top = "4px";
+    box.appendChild(chip);
+    overlay.appendChild(box);
+    drawn++;
+  }
+  if (stream && drawn && caption && caption.hidden){
+    const at = s.detection_frame_at || s.frame_at;
+    caption.hidden = false;
+    caption.textContent = at
+      ? "from the " + new Date(at).toLocaleTimeString() + " check"
+      : "from the last check";
+  }
+}
 function renderHeroDetections(s){
+  // Live overlays switch (v1.12.76): off clears the hero
+  // overlay and its caption and paints nothing — BOTH
+  // the pet's box and the object outlines are gated, on
+  // this surface only.
+  if (!liveOverlaysOn(s)){
+    const ov = $("herooverlay"), cap = $("herocaption");
+    if (ov) ov.innerHTML = "";
+    if (cap){ cap.hidden = true; cap.textContent = ""; }
+    return;
+  }
   // Stream flag (v1.12.57): stream treatment follows the
   // picture actually on show, not only s.live. During a
   // transient stream stall setHero keeps the live <img>
@@ -2032,7 +2214,16 @@ function renderHeroDetections(s){
       }
     }
   }
-  paintDetections($("herooverlay"), $("herocaption"), s, stream);
+  // Dual-model (v1.12.76): with per-model checks in
+  // the status, each model's own box is drawn (source-
+  // labelled); without them, the combined painter runs
+  // exactly as before.
+  if (s.model_checks &&
+      (s.model_checks.home || s.model_checks.internet))
+    paintModelBoxes($("herooverlay"), $("herocaption"), s, stream);
+  else
+    paintDetections($("herooverlay"), $("herocaption"), s, stream);
+  paintHeroObjects($("herooverlay"), $("herocaption"), s, stream);
 }
 // Hero chips (v1.9.6, Figma): built ONLY from the live
 // status — the top detection's label and confidence, and
@@ -2318,6 +2509,7 @@ function render(s){
   }
   setHero(s);
   renderHeroDetections(s);
+  renderNoModel(s);
   renderHeroChips(s);
   renderToday(s);
   renderAudio(s);
@@ -2626,9 +2818,9 @@ async function confirmFeeding(id, verdict){
 const LEARNER_GROUP_TITLE = "Get the Dragon Learner app";
 const SETTINGS_GROUPS = [
   {title: "Your pet", keys: ["pet_name"]},
-  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "decode_mode", "audio_enabled", "audio_threshold"]},
+  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "decode_mode", "audio_enabled", "audio_threshold", "show_live_overlays"]},
   {title: "Motion", keys: ["motion_enabled"]},
-  {title: "AI model", keys: ["model_version"]},
+  {title: "AI model", keys: ["model_version", "use_home_model", "use_internet_model"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
   {title: "Notifications", keys: ["notify_service", "notify_events", "quiet_hours_start", "quiet_hours_end"]},
@@ -2646,9 +2838,13 @@ function fieldHtmlFor(f, st){
     // may turn this on.
     const displayLabel = k === "decode_mode"
       ? "Video decode"
-      : k === "motion_enabled" ? "Motion detection" : label(k);
+      : k === "motion_enabled" ? "Motion detection"
+      : k === "show_live_overlays" ? "Show outlines on Live"
+      : k === "use_home_model" ? "Use my photos model"
+      : k === "use_internet_model" ? "Use internet photos model"
+      : label(k);
     return '<div class="field check"><input type="checkbox" id="f_' + k +
-      '" name="' + k + '"' + (v ? " checked" : "") + '><label for="f_' + k +
+      '" name="' + k + '"' + (v && !(k === "use_internet_model" && !internetModelInstalled) ? " checked" : "") + (k === "use_internet_model" && !internetModelInstalled ? " disabled" : "") + '><label for="f_' + k +
       '">' + esc(displayLabel) + '</label></div>' +
       (k === "motion_enabled"
         ? '<div class="hint">The backup detector that runs when ' +
@@ -2663,6 +2859,14 @@ function fieldHtmlFor(f, st){
           'recorded or stored. In HTTP-JPEG mode the AI hears a separate audio-only RTSP listener while video stays on HTTP-JPEG.</div>'
         : k === "use_vaapi"
         ? '<div class="hint">Only turn this on if your Home Assistant host has a supported GPU (/dev/dri available). On older hardware without one, turning it on will break the camera feed (no picture) until you turn it off again.</div>'
+        : k === "show_live_overlays"
+        ? '<div class="hint">On: the Live picture draws a box around your pet when a check finds it, and a named outline around each cage object it is watching \u2014 a dashed red outline means that object has moved. Off: the Live picture is plain, with no outlines. Detection itself is the same either way.</div>'
+        : k === "use_home_model"
+        ? '<div class="hint">The model trained on your own photos and lessons (Teach and Learn). On by default. Off: this model never runs \u2014 the detector behaves exactly as if it were not installed. This switch never deletes your model, your lessons, or any training data.</div>'
+        : k === "use_internet_model"
+        ? (internetModelInstalled
+          ? '<div class="hint">A second model, trained on internet photos of this exact species \u2014 the bearded dragon (Pogona vitticeps). It checks the same picture right after your photos model and only ever adds dragon finds; the cage objects stay with their watched-spot checks. Off by default.</div>'
+          : '<div class="hint">Not installed yet \u2014 no internet model file is set for this add-on, so this switch stays off. Once the internet model file is in place (its file path set in the add-on configuration), this switch can be turned on.</div>')
         : "");
   } else if (f.kind === "password"){
     return '<div class="field"><label for="f_' + k + '">' + esc(label(k)) +
@@ -3007,6 +3211,7 @@ function renderSettings(s){
       : '<span class="sub">No settings to show.</span>';
     return;
   }
+  internetModelInstalled = s.internet_model_installed === true;
   if (formBuilt) return;  // never rebuild under the user's edits
   formBuilt = true;
   const fieldHtml = f => fieldHtmlFor(f, st);
@@ -6905,6 +7110,7 @@ class PanelState:
         # frame: a box is drawn on a stills surface only when
         # it matches the frame on show.
         self._detections: list = []
+        self._model_checks: dict | None = None
         self._detection_frame_at: str | None = None
         # The last frame frozen via freeze_live_frame(), with
         # its freeze id: a draw-the-box save for the live moment
@@ -9121,6 +9327,7 @@ class PanelState:
                camera_error=_CAMERA_ERROR_UNSET,
                candidate=_CANDIDATE_UNSET,
                detections=_DETECTIONS_UNSET,
+               model_checks=_CAMERA_UNSET,
                frame_source=_FRAME_SOURCE_UNSET,
                frame_entity=_FRAME_ENTITY_UNSET,
                camera_status=_CAMERA_UNSET,
@@ -9303,6 +9510,8 @@ class PanelState:
             if decode_message is not PanelState._CAMERA_UNSET:
                 self._decode_message = (
                     str(decode_message) if decode_message else None)
+            if model_checks is not PanelState._CAMERA_UNSET:
+                self._model_checks = model_checks
             det_passed = detections is not PanelState._DETECTIONS_UNSET
             cand_passed = candidate is not PanelState._CANDIDATE_UNSET
             if det_passed:
@@ -9329,6 +9538,7 @@ class PanelState:
                 # to this frame.
                 self._detections = []
                 self._candidate = None
+                self._model_checks = None
                 self._detection_frame_at = self._frame_at
 
             # Cage objects: check baselined objects against this
@@ -9783,6 +9993,17 @@ class PanelState:
         # captions stream-surface boxes with that time.
         base["detections"] = detections
         base["detection_frame_at"] = detection_frame_at
+        # Dual-model (v1.12.76): each model's own check of
+        # the same still (bound to detection_frame_at with
+        # the detections above), and whether the internet
+        # slot holds a file at all \u2014 the Settings switch
+        # for it reads this to show "not installed" and to
+        # stay off until a file is in place.
+        base["model_checks"] = self._model_checks
+        _net_path = str(
+            self._settings.get("internet_model_path") or "").strip()
+        base["internet_model_installed"] = bool(
+            _net_path and os.path.isfile(_net_path))
         base["zones"] = self._resolved_zones()
         base["cage_objects"] = [
             cage_objects.public_view(o) for o in list(self._cage_objects)]
