@@ -1647,8 +1647,21 @@ class Worker:
         self._publish_diagnostics(heartbeat_due)
         if changed and self.snapshot_on_event:
             summary["snapshot_saved"] = self._save_snapshot(jpeg, changed)
+        # The unsure-band candidate's box rides along with the saved
+        # frame (a sidecar file — the frame itself is never drawn
+        # on), so the phone's Teach picture can show what the model
+        # was unsure about. `candidate` is that same best unsure
+        # detection whenever a save can happen (nothing passed the
+        # threshold), and None otherwise — a save without a candidate
+        # simply gets no box; one is never invented.
+        teach_box = None
+        if candidate is not None:
+            bx1, by1, bx2, by2 = candidate["box"]
+            teach_box = {
+                "x": bx1, "y": by1, "w": bx2 - bx1, "h": by2 - by1}
         saved = self.collector.consider(
-            jpeg, best_overall, low=self.low, high=self.threshold
+            jpeg, best_overall, low=self.low, high=self.threshold,
+            box=teach_box
         )
         summary["uncertain_saved"] = saved
         if self.panel is not None:
