@@ -1416,6 +1416,21 @@ class TestListCameraEntities(unittest.TestCase):
         with self.assertRaises(CameraError):
             api.list_camera_entities()
 
+    def test_detector_mqtt_inventory_returns_ids_only_in_our_namespaces(self):
+        api, seen = self.make_api(200, [
+            {"entity_id": "binary_sensor.animal_detector_camera_old_bearded_dragon_present"},
+            {"entity_id": "binary_sensor.bearded_dragon_detector_direct_rtsp_bearded_dragon_present"},
+            {"entity_id": "sensor.bearded_dragon_detector_direct_rtsp_last_seen"},
+            {"entity_id": "binary_sensor.someone_elses_sensor_present"},
+            {"entity_id": "binary_sensor.animal_detector_camera_old_bearded_dragon_present"},
+        ])
+        self.assertEqual(api.list_detector_mqtt_entities(), [
+            "binary_sensor.animal_detector_camera_old_bearded_dragon_present",
+            "binary_sensor.bearded_dragon_detector_direct_rtsp_bearded_dragon_present",
+        ])
+        self.assertEqual(seen["method"], "GET")
+        self.assertEqual(seen["path"], "/core/api/states")
+
 
 class TestHaChainRestored(unittest.TestCase):
     """fetch_snapshot + open_camera_stream are BACK (v1.12.0).

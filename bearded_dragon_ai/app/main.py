@@ -2757,6 +2757,18 @@ def main() -> int:
         except MqttError as exc:
             log.error("MQTT unavailable: %s", exc)
             return 2
+        # MQTT discovery configs are retained by the broker.  Clear only
+        # detector-owned records from earlier camera sources and retired model
+        # classes; failure is non-fatal because detection/presence is already
+        # connected and operating normally.
+        inventory = getattr(ha, "list_detector_mqtt_entities", None)
+        if callable(inventory):
+            try:
+                publisher.clear_stale_discovery(inventory())
+            except HAError as exc:
+                log.warning("could not inventory stale MQTT discovery: %s", exc)
+            except MqttError as exc:
+                log.warning("could not clear stale MQTT discovery: %s", exc)
         # Phone lessons (v1.12.59): the Dragon Learning phone app
         # publishes photo+outline lessons on the broker this
         # publisher already uses; the handler files them into the
