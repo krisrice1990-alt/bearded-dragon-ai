@@ -4034,13 +4034,14 @@ function renderAsk(s){
         '<div class="sub">Your answers still save as lessons ' +
         'for the next training.</div>') +
       '<div class="askbtns">' +
-      '<button type="button" class="askbtn" id="askyes">' +
-      (target.box ? 'Yes — use this box' :
-       (target.kind === "live" ? 'That\'s __PET_NAME__' : 'Yes — that\'s __PET_NAME__')) +
-      '</button>' +
+      (target.box
+        ? '<button type="button" class="askbtn" id="askaccept">' +
+          'Spike is there — box is good</button>' +
+          '<button type="button" class="askbtn draw" id="askdraw">' +
+          'Adjust box</button>'
+        : '<button type="button" class="askbtn draw" id="askdraw">' +
+          'Spike is there — draw box</button>') +
       '<button type="button" class="askbtn no" id="askno">No</button>' +
-      '<button type="button" class="askbtn draw" id="askdraw">' +
-      'He\'s there — draw the box</button>' +
       '<button type="button" class="askbtn" id="askobject">' +
       'Teach an object on this picture</button>' +
       '</div><div id="askmsg"></div>' +
@@ -4068,10 +4069,9 @@ function renderAsk(s){
   if (key !== askKey){
     askKey = key;
     $("askspot").innerHTML = html;
-    const yes = $("askyes"), no = $("askno"), draw = $("askdraw");
-    if (yes && target)
-      yes.addEventListener("click", () => target.box
-        ? startDraw(target, target.box) : answerAsk(target, "yes"));
+    const accept = $("askaccept"), no = $("askno"), draw = $("askdraw");
+    if (accept && target)
+      accept.addEventListener("click", () => startDraw(target, target.box));
     if (no && target)
       no.addEventListener("click", () => answerAsk(target, "no"));
     if (draw && target)
