@@ -1,6 +1,7 @@
 package com.animaldetector.learning
 
 import java.util.Base64
+import java.util.UUID
 
 /**
  * MQTT contract teach/v1 (SPEC.md §4) — the panel Teach queue,
@@ -27,16 +28,34 @@ object TeachContract {
     fun ackTopic(node: String, questionId: String) =
         "animal_detector/$node/teach/v1/ack/$questionId"
 
+    // -- Teach on demand (SPEC §14): the phone asks the add-on for
+    // the camera's current picture; the add-on answers with exactly
+    // one request status per request_id.
+
+    fun requestTopic(node: String, requestId: String) =
+        "animal_detector/$node/teach/v1/request/$requestId"
+
+    fun requestStatusTopic(node: String, requestId: String) =
+        "animal_detector/$node/teach/v1/request_status/$requestId"
+
     fun questionFilter(node: String) = "animal_detector/$node/teach/v1/question/+"
     fun metaFilter(node: String) = "animal_detector/$node/teach/v1/meta/+"
     fun ackFilter(node: String) = "animal_detector/$node/teach/v1/ack/+"
+    fun requestStatusFilter(node: String) = "animal_detector/$node/teach/v1/request_status/+"
 
     /** The downlink subscriptions of SPEC §4.1, in subscribe order. */
     fun downlinkFilters(node: String): List<String> =
         listOf(questionFilter(node), metaFilter(node), queueTopic(node), ackFilter(node))
 
-    /** Which downlink family a topic belongs to, + the question id it carries. */
-    enum class Route { QUESTION, META, QUEUE, ACK, UNKNOWN }
+    /** What a teach session subscribes to: the §4.1 downlink set
+     *  PLUS the §14 request-status family, so any session can hear
+     *  the recorded outcome of an outstanding picture request. */
+    fun sessionFilters(node: String): List<String> =
+        downlinkFilters(node) + requestStatusFilter(node)
+
+    /** Which downlink family a topic belongs to, + the id it carries
+     *  (a question id, or a request id for REQUEST_STATUS). */
+    enum class Route { QUESTION, META, QUEUE, ACK, REQUEST_STATUS, UNKNOWN }
 
     fun route(node: String, topic: String): Pair<Route, String?> {
         val prefix = "animal_detector/$node/teach/v1/"
@@ -47,6 +66,8 @@ object TeachContract {
             rest.startsWith("question/") -> Route.QUESTION to rest.substring("question/".length)
             rest.startsWith("meta/") -> Route.META to rest.substring("meta/".length)
             rest.startsWith("ack/") -> Route.ACK to rest.substring("ack/".length)
+            rest.startsWith("request_status/") ->
+                Route.REQUEST_STATUS to rest.substring("request_status/".length)
             else -> Route.UNKNOWN to null
         }
     }
@@ -56,6 +77,67 @@ object TeachContract {
     /** SPEC §5: letters, digits, `_`, `-`, `.` only — also filename-safe. */
     fun isValidQuestionId(id: String): Boolean =
         id.length in 1..200 && id != "." && id != ".." && QUESTION_ID_RE.matches(id)
+
+    // -- Picture requests (uplink, SPEC §14.2) --------------------------
+
+    private val REQUEST_ID_RE = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$")
+
+    /** SPEC §14.2: the request_id has the v2 event-id shape — the
+     *  same shape the ids this app mints for lessons already have. */
+    fun isValidRequestId(id: String): Boolean = REQUEST_ID_RE.matches(id)
+
+    /** A fresh request id (a UUID string matches the pinned shape). */
+    fun newRequestId(): String = UUID.randomUUID().toString()
+
+    /**
+     * The one request message. Field set exactly per SPEC §14.2 —
+     * closed, like the answer's: the add-on rejects unknown fields.
+     * The request_id in the payload MUST equal the id in the topic;
+     * requested_at is informational (the phone's clock).
+     */
+    fun requestJson(pairingToken: String, requestId: String, requestedAt: String): String {
+        require(isValidRequestId(requestId)) { "bad request id" }
+        return buildString {
+            append("{")
+            append("\"type\":\"teach_request\",")
+            append("\"version\":1,")
+            append("\"request_id\":${jsonStr(requestId)},")
+            append("\"pairing_token\":${jsonStr(pairingToken)},")
+            append("\"requested_at\":${jsonStr(requestedAt)}")
+            append("}")
+        }
+    }
+
+    // -- Request status (downlink, SPEC §14.6) --------------------------
+
+    const val STATUS_SENT = "sent"
+    const val STATUS_NO_PICTURE = "no_picture"
+    const val STATUS_RATE_LIMITED = "rate_limited"
+    const val STATUS_ERROR = "error"
+    val REQUEST_STATUSES =
+        listOf(STATUS_SENT, STATUS_NO_PICTURE, STATUS_RATE_LIMITED, STATUS_ERROR)
+
+    data class TeachRequestStatus(
+        val requestId: String?,
+        val status: String?,       // sent | no_picture | rate_limited | error (closed set)
+        val questionId: String?,   // present on "sent": the item that follows
+        val reason: String?        // present on the other three, plain words
+    )
+
+    /**
+     * Parse a request status. The status set is CLOSED (SPEC §14.6);
+     * an unknown status word is preserved here and IGNORED by the
+     * outcome mapping (TeachLogic.outcomeForRequestStatus) — a
+     * future status this app doesn't understand must not resolve or
+     * kill a wait it doesn't describe; the 90 s request deadline
+     * remains the backstop.
+     */
+    fun parseRequestStatus(json: String): TeachRequestStatus = TeachRequestStatus(
+        requestId = JsonRead.strField(json, "request_id"),
+        status = JsonRead.strField(json, "status"),
+        questionId = JsonRead.strField(json, "question_id"),
+        reason = JsonRead.strField(json, "reason")
+    )
 
     /**
      * Base64 decode tolerant of alphabet + padding variation. The
@@ -88,7 +170,10 @@ object TeachContract {
         val viewHeight: Int?,
         val viewBytes: Long?,
         val frameWidth: Int?,
-        val frameHeight: Int?
+        val frameHeight: Int?,
+        // SPEC §14.4: true only on items the owner asked for via
+        // teach on demand; ordinary questions omit the field.
+        val requested: Boolean = false
     )
 
     private fun numField(json: String, key: String): Double? =
@@ -133,6 +218,14 @@ object TeachContract {
         val nonce = JsonRead.strField(enc, "nonce")?.let { decodeBase64Tolerant(it) } ?: return null
         val tag = JsonRead.strField(enc, "tag")?.let { decodeBase64Tolerant(it) } ?: return null
         if (nonce.size != SealedImage.NONCE_BYTES || tag.size != SealedImage.TAG_BYTES) return null
+        // SPEC §14.4's one optional field: "requested" is present
+        // ONLY on requested items and is a JSON boolean there.
+        // Absent ⇒ ordinary question (false). Present but not a
+        // boolean ⇒ the meta is malformed — same strictness as the
+        // other known fields: the question is not displayable.
+        val requested = if (Regex("\"requested\"\\s*:").containsMatchIn(json)) {
+            JsonRead.boolField(json, "requested") ?: return null
+        } else false
         val view = objectField(json, "view")
         val frame = objectField(json, "frame")
         return TeachMeta(
@@ -145,7 +238,8 @@ object TeachContract {
             viewHeight = view?.let { JsonRead.intField(it, "height")?.toInt() },
             viewBytes = view?.let { JsonRead.intField(it, "bytes") },
             frameWidth = frame?.let { JsonRead.intField(it, "width")?.toInt() },
-            frameHeight = frame?.let { JsonRead.intField(it, "height")?.toInt() }
+            frameHeight = frame?.let { JsonRead.intField(it, "height")?.toInt() },
+            requested = requested
         )
     }
 
