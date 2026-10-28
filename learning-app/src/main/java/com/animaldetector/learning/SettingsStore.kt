@@ -75,19 +75,38 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("update_manifest_json", null)
         set(v) = prefs.edit().putString("update_manifest_json", v).apply()
 
-    // Automatic updates (v0.4.0): the switch (default ON), the 6 h
-    // scheduled-check cadence stamp, the once-per-version offer
-    // record, and the plain failure note shown in the Settings
-    // update area. Decisions live in AutoUpdateLogic (pure, tested).
+    // Automatic updates (v0.4.0): the switch (default ON), the
+    // last-check stamp, the once-per-version offer record, and the
+    // plain failure note shown in the Settings update area.
+    // Decisions live in AutoUpdateLogic (pure, tested).
     var updateAutoEnabled: Boolean
         get() = prefs.getBoolean("update_auto_enabled", true)
         set(v) = prefs.edit().putBoolean("update_auto_enabled", v).apply()
 
-    /** Epoch millis of the last update CHECK (scheduled or manual);
-     *  null when no check has ever run. -1 is the stored "never". */
+    /** Epoch millis of the last update CHECK (automatic or manual);
+     *  null when no check has ever run. -1 is the stored "never".
+     *  Since v0.4.4 this is recorded for the Settings "last checked"
+     *  display only — it gates nothing (there is no interval gate). */
     var updateLastCheckAtMs: Long?
         get() = prefs.getLong("update_last_check_ms", -1L).takeIf { it >= 0 }
         set(v) = prefs.edit().putLong("update_last_check_ms", v ?: -1L).apply()
+
+    // Nightly staged update (v0.4.4): the background job downloads a
+    // newer version, SHA-256-verifies it, and stages the file under
+    // files/update-staged/ for the next open/resume to present.
+    // These two keys are the staged record (0 / null = nothing
+    // staged); they are the updater's own bookkeeping.
+    /** version_code of the staged, verified download (0 = none). */
+    var updateStagedVersionCode: Int
+        get() = prefs.getInt("update_staged_version_code", 0)
+        set(v) = prefs.edit().putInt("update_staged_version_code", v).apply()
+
+    /** The feed manifest (JSON) the staged download was verified
+     *  against — presentation re-verifies the staged file against
+     *  its sha256 before anything is offered. */
+    var updateStagedManifestJson: String?
+        get() = prefs.getString("update_staged_manifest_json", null)
+        set(v) = prefs.edit().putString("update_staged_manifest_json", v).apply()
 
     /** The newest version_code whose installer was already brought
      *  forward automatically (0 = none). Persisted BEFORE the intent
