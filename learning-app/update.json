@@ -1,11 +1,11 @@
 {
- "version_code": 17,
- "version_name": "0.4.1",
- "apk_url": "https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/learning-v0.4.1/DragonLearning-v0.4.1.apk",
- "sha256": "39f9b9e1b2b7227da6052db05a0dad7257e1d308a5c5568edca15d03695942f4",
- "apk_sha256": "39f9b9e1b2b7227da6052db05a0dad7257e1d308a5c5568edca15d03695942f4",
- "size_bytes": 2985355,
- "apk_size": 2985355,
- "published_at": "2026-10-28T01:23:00Z",
- "changelog": "Fixes from a first look at the new design: the bottom tab bar now sits clear of the gesture area so its words aren't clipped; the Teach tab has a graduation-cap icon, and the Lessons icon renders again (its drawing data had a formatting fault); times now read in plain local form \u2014 \"Oct 27, 6:12 pm\" \u2014 instead of raw timestamps; and the automatic-updates switch matches the app's colours."
+ "version_code": 18,
+ "version_name": "0.4.2",
+ "apk_url": "https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/learning-v0.4.2/DragonLearning-v0.4.2.apk",
+ "sha256": "68db44765598add85aa2125ae13c0b140db0b94da17d24a90ccfc4eb295711d7",
+ "apk_sha256": "68db44765598add85aa2125ae13c0b140db0b94da17d24a90ccfc4eb295711d7",
+ "size_bytes": 2989451,
+ "apk_size": 2989451,
+ "published_at": "2026-10-28T02:11:00Z",
+ "changelog": "The bottom tab bar is centred properly now: every tab takes an equal share of the bar, each icon sits directly over its word, and the words no longer crowd the screen edges."
 }
