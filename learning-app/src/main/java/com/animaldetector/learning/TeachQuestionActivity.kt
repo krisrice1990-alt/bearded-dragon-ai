@@ -95,8 +95,17 @@ class TeachQuestionActivity : Activity() {
             val photoCard = card()
             imageView = ImageView(this@TeachQuestionActivity).apply {
                 layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(300))
-                scaleType = ImageView.ScaleType.CENTER_CROP
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT)
+                // The WHOLE frame, always: FIT_CENTER with
+                // adjustViewBounds sizes the view to the picture's
+                // own shape instead of filling (and cropping) a
+                // fixed-height card — the owner must see all of
+                // the picture to judge what the AI was unsure
+                // about (v0.4.5: CENTER_CROP cut the edges off,
+                // which is exactly where the animal often is).
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                adjustViewBounds = true
             }
             photoCard.addView(imageView)
             col.addView(photoCard)
