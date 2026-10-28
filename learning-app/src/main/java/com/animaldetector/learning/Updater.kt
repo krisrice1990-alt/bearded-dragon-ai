@@ -14,9 +14,12 @@ import java.security.MessageDigest
  * order): the system installer dialog always does the install — the
  * one tap stock Android requires for sideloaded apps can never be
  * skipped. What v0.4.0 automates (Settings switch "Automatic
- * updates", default on; decisions in AutoUpdateLogic): scheduled
- * checks on app start (6 h cadence), background download of a newer
- * version, and bringing the installer forward once per version —
+ * updates", default on; decisions in AutoUpdateLogic): a check on
+ * every app open or foreground return with NO interval gate
+ * (AutoUpdateRunner), a nightly background check that stages a
+ * verified download for the next open (NightlyUpdateCheck),
+ * background download of a newer version, and bringing the
+ * installer forward once per version —
  * only ever for a SHA-verified file. With the switch off, the
  * original flow stands exactly: a clear notice WITH the changelog
  * and size, and a download only when the user taps.
@@ -75,6 +78,14 @@ object UpdateChecker {
 
     fun isNewer(info: UpdateInfo, currentVersionCode: Int): Boolean =
         info.versionCode > currentVersionCode
+
+    /** Serialise back to the manifest shape [parseManifest] reads —
+     *  used to persist a known/staged update (SettingsStore). */
+    fun manifestJsonOf(info: UpdateInfo): String =
+        "{\"version_name\":\"${info.versionName}\",\"version_code\":${info.versionCode}," +
+            "\"apk_url\":\"${info.apkUrl}\",\"sha256\":\"${info.sha256}\"," +
+            "\"size_bytes\":${info.sizeBytes},\"published_at\":\"${info.publishedAt}\"," +
+            "\"changelog\":\"${info.changelog.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"}"
 
     // -- HTTP with manual redirect following ----------------------------
 
