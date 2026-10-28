@@ -1,6 +1,6 @@
 package com.animaldetector.learning
 
 object BuildInfo {
-    const val VERSION = "0.3.0"
-    const val VERSION_CODE = 14
+    const val VERSION = "0.3.1"
+    const val VERSION_CODE = 15
 }
