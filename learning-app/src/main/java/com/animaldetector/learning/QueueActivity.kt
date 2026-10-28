@@ -115,7 +115,7 @@ class QueueActivity : Activity() {
                     layoutParams = LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
-                texts.addView(semiText(rec.capturedAt, 14f))
+                texts.addView(semiText(HumanTime.format(rec.capturedAt), 14f))
                 val chipRow = LinearLayout(this@QueueActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     setPadding(0, dp(6), 0, 0)
