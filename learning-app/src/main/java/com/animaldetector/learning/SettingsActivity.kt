@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -12,15 +13,22 @@ import kotlin.concurrent.thread
 
 /**
  * The cog screen (DESIGN.md §4): status only — connection status,
- * re-connect / disconnect, and the Updates section (unchanged rule:
- * check + full notice + SHA-verified download, never silent). There
- * is no settings form anymore; the connection IS the pairing.
+ * re-connect / disconnect, and the Updates section. v0.4.0 adds the
+ * Automatic updates switch (default on): on = scheduled checks that
+ * download + SHA-verify in the background and bring the installer
+ * forward once per version (see MainActivity + AutoUpdateLogic);
+ * off = the old rule exactly (check + full notice + SHA-verified
+ * download only when the user taps). The Android installer always
+ * asks the final tap either way. There is no settings form anymore;
+ * the connection IS the pairing.
  */
 class SettingsActivity : Activity() {
     private lateinit var settings: SettingsStore
+    private lateinit var tabs: Ui.TabRoot
     private lateinit var connText: TextView
     private lateinit var checkResult: TextView
     private lateinit var updateStatus: TextView
+    private lateinit var autoNoteText: TextView
     private lateinit var downloadButton: Button
     private var availableUpdate: UpdateInfo? = null
 
@@ -29,41 +37,85 @@ class SettingsActivity : Activity() {
         settings = SettingsStore(this)
         with(Ui) {
             modernWindow()
-            val (scroll, col) = rootColumn()
+            tabs = tabRoot(Ui.Tab.SETTINGS)
+            val col = tabs.column
             col.addView(title("Connection & updates"))
 
-            col.addView(sectionTitle("Connection"))
+            // Two cards (REDESIGN-DESIGN.md §B.8); all copy and
+            // behaviour carried over from the flat section flow.
+            val connCard = card()
+            connCard.addView(cardTitle("Connection"))
             connText = text("")
-            col.addView(connText)
-            col.addView(bigButton("Check the connection") { checkConnection() })
+            connCard.addView(connText)
+            connCard.addView(secondaryButton(
+                "Check the connection", iconRes = iconRes("ic_refresh")) { checkConnection() })
             checkResult = text("", 15f)
-            col.addView(checkResult)
-            col.addView(bigButton("Connect again") {
+            connCard.addView(checkResult)
+            connCard.addView(secondaryButton("Connect again") {
                 startActivity(Intent(this@SettingsActivity, ConnectActivity::class.java))
             })
-            col.addView(bigButton("Disconnect") { disconnect() })
+            connCard.addView(secondaryButton("Disconnect", danger = true) { disconnect() })
+            col.addView(connCard)
 
-            col.addView(sectionTitle("Updates"))
-            col.addView(text(
-                "This app is version ${BuildInfo.VERSION}. Updates are never silent: " +
-                    "the app checks, shows you what's new, and only downloads when " +
-                    "you tap. The Android installer asks the final tap — that's " +
-                    "Android's rule for apps installed from a file.", 13f, Ui.DIM))
+            val updCard = card()
+            updCard.addView(cardTitle("Updates"))
+            updCard.addView(text(
+                "This app is version ${BuildInfo.VERSION}. With automatic " +
+                    "updates on, the app checks for new versions by itself, " +
+                    "downloads one in the background, checks its fingerprint, " +
+                    "and opens the Android installer for you. The installer " +
+                    "always asks the final Install tap — that's Android's " +
+                    "rule for apps installed from a file. With automatic " +
+                    "updates off, nothing downloads until you tap.", 13f, Ui.DIM))
+            val autoSwitch = Switch(this@SettingsActivity).apply {
+                text = "Automatic updates"
+                textSize = 15f
+                setTextColor(Ui.TEXT)
+                isChecked = settings.updateAutoEnabled
+                setOnCheckedChangeListener { _, checked ->
+                    settings.updateAutoEnabled = checked
+                }
+            }
+            updCard.addView(autoSwitch)
+            autoNoteText = text("", 14.5f, Ui.AMBER_LIGHT)
+            autoNoteText.visibility = View.GONE
+            updCard.addView(autoNoteText)
             updateStatus = text("", 15f)
-            col.addView(updateStatus)
-            col.addView(bigButton("Check for updates") { checkForUpdates(manual = true) })
-            downloadButton = bigButton("Download & install update") { downloadAndInstall() }
+            updCard.addView(updateStatus)
+            updCard.addView(secondaryButton(
+                "Check for updates", iconRes = iconRes("ic_refresh")) { checkForUpdates(manual = true) })
+            downloadButton = primaryButton(
+                "Download & install update", iconRes("ic_download")) { downloadAndInstall() }
             downloadButton.visibility = View.GONE
-            col.addView(downloadButton)
+            updCard.addView(downloadButton)
+            col.addView(updCard)
             refreshConnection()
             refreshUpdateSection()
-            setContentView(scroll)
+            setContentView(tabs.root)
         }
     }
 
     override fun onResume() {
         super.onResume()
         refreshConnection()
+        refreshAutoNote()
+        if (::tabs.isInitialized) {
+            val ldb = LearningDb(this)
+            val lessons = QueueLogic.waitingCount(ldb.all())
+            ldb.close()
+            val tdb = TeachDb(this)
+            val teach = ProgressLogic.teachCounts(tdb.all()).waiting
+            tdb.close()
+            tabs.updateBadges(teach, lessons)
+        }
+    }
+
+    /** The persisted automatic-update failure note, shown where the
+     *  update status lives. Written by MainActivity's auto flow. */
+    private fun refreshAutoNote() {
+        val note = settings.updateAutoNote
+        autoNoteText.text = note ?: ""
+        autoNoteText.visibility = if (note != null) View.VISIBLE else View.GONE
     }
 
     private fun refreshConnection() {
@@ -104,6 +156,7 @@ class SettingsActivity : Activity() {
     // -- Updates (unchanged from v0.1.x: notice first, SHA-verified) ----
 
     private fun refreshUpdateSection() {
+        refreshAutoNote()
         val cached = settings.updateManifestJson?.let { UpdateChecker.parseManifest(it) }
         if (cached != null && UpdateChecker.isNewer(cached, BuildInfo.VERSION_CODE)) {
             availableUpdate = cached
@@ -129,6 +182,7 @@ class SettingsActivity : Activity() {
             val result = UpdateChecker.fetchManifestDetailed()
             runOnUiThread {
                 settings.updateLastChecked = IsoTime.nowIso()
+                settings.updateLastCheckAtMs = System.currentTimeMillis()
                 when (result) {
                     is UpdateChecker.FetchResult.Err -> {
                         if (manual) updateStatus.text = result.reason +
