@@ -520,9 +520,15 @@ object Ui {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
         })
+        // Balanced horizontal padding: the five weight-1 cells divide
+        // the PADDED width, so the tab group sits inside the screen
+        // edges instead of running to them. The BG2 background still
+        // fills the full width behind the padding.
+        val barSidePad = dp(12)
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(BG2)
+            setPadding(barSidePad, 0, barSidePad, 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(68))
         }
@@ -537,7 +543,10 @@ object Ui {
         val barBaseHeight = dp(68)
         rootCol.setOnApplyWindowInsetsListener { _, insets ->
             val bottom = navigationBarInsetBottom(insets)
-            bar.setPadding(0, 0, 0, bottom)
+            // Preserve the horizontal padding set at construction —
+            // a bare setPadding(0,0,0,bottom) here would silently
+            // widen the tab group back to the screen edges.
+            bar.setPadding(barSidePad, 0, barSidePad, bottom)
             bar.layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, barBaseHeight + bottom)
             insets
@@ -572,8 +581,14 @@ object Ui {
                 }
             }
             val wrap = FrameLayout(this).apply {
+                // Explicitly centred in the cell (not just via the
+                // cell's inherited gravity): the pill + icon share
+                // this wrap's centre, and the label below is centred
+                // on the same slice centre.
                 layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { gravity = Gravity.CENTER_HORIZONTAL }
             }
             val iconHolder = LinearLayout(this).apply {
                 gravity = Gravity.CENTER
@@ -604,6 +619,20 @@ object Ui {
                 textSize = 11f
                 typeface = if (active) Fonts.semiBold(context) else Fonts.regular(context)
                 setTextColor(if (active) TEXT else DIM)
+                // Centred BY CONSTRUCTION: the label spans the full
+                // slice width and centres its text inside it, so the
+                // word sits on the slice centre (directly under the
+                // icon) whatever its length. The old bare TextView
+                // (wrap-content, no gravity of its own) relied on the
+                // cell's inherited gravity + the TextView's internal
+                // layout, and on Kris's phone the label row landed on
+                // a wider, left-shifted geometry than the icon row —
+                // worst at the edges ("Home" clipped at the left).
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT)
             })
             bar.addView(cell)
         }
