@@ -1190,7 +1190,7 @@ class TestPanelSettingsForm(PanelStateCase):
         # toggle (use_vaapi) to Camera & scanning, so the
         # menus group 25 keys. v1.12.58 adds the Motion menu
         # (motion_enabled), so the menus group 31 keys.
-        self.assertEqual(len(OPTION_KINDS), 63)
+        self.assertEqual(len(OPTION_KINDS), 65)
         self.assertEqual(len(flat), 34)
         self.assertEqual(len(set(flat)), 34, "a key is rendered twice")
         self.assertEqual(
@@ -2338,7 +2338,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 63)
+        self.assertEqual(len(OPTION_KINDS), 65)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",

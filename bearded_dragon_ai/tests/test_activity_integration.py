@@ -99,7 +99,7 @@ class TestActivityConfig(unittest.TestCase):
             self.assertNotIn(key, data["schema"])
             self.assertNotIn(key, OPTION_KINDS)
         self.assertEqual(len(data["options"]), 63)
-        self.assertEqual(len(OPTION_KINDS), 63)
+        self.assertEqual(len(OPTION_KINDS), 65)
 
     def test_old_options_file_with_env_keys_still_loads(self):
         # An options.json saved by 1.5.2 still contains the two

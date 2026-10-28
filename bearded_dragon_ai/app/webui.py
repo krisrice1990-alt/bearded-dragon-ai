@@ -1066,6 +1066,13 @@ _PAGE_HTML = r"""
     .teachrow img, .lessonrow img { width: 100%; height: 140px; }
     .event { flex-wrap: wrap; }
     #settingsform .savebtn { width: 100%; }
+    .hero-meta { gap: 6px; font-size: 12px; }
+    .camerarow { padding: 10px 12px; font-size: 12.5px; }
+    .panelbox { padding: 12px 14px; }
+    .tabbar { gap: 8px; }
+    .tabbtn { flex: 1 1 calc(50% - 8px); }
+    .herochips { right: 7px; bottom: 7px; gap: 4px; max-width: 58%; }
+    .herochips .hchip { padding: 4px 8px; font-size: 10.5px; }
   }
 
   /* Focus visibility (v1.12.61): a clear amber ring for
@@ -2154,6 +2161,8 @@ function liveOverlaysOn(s){
 // detection state.
 function paintHeroObjects(overlay, caption, s, stream){
   if (!overlay) return;
+  if (s && s.settings && s.settings.show_cage_object_outlines === false)
+    return;
   const listed = Array.isArray(s.cage_objects) ? s.cage_objects : [];
   const objs = typeof cageVisibleObjects === "function"
     ? cageVisibleObjects(listed) : listed;
@@ -2502,6 +2511,11 @@ function render(s){
       t += " · " + s.frame_failures + " failed frame" +
         (s.frame_failures === 1 ? "" : "s") + " in a row";
     }
+    if (window.matchMedia && window.matchMedia("(max-width: 640px)").matches){
+      t = "Camera: " + _cs;
+      if (s.camera_last_frame_at)
+        t += " · " + new Date(s.camera_last_frame_at).toLocaleTimeString();
+    }
     fs.textContent = t;
     const cd = $("cameradot");
     if (cd){
@@ -2825,7 +2839,7 @@ const PAIRING_GROUP_TITLE = "Connect Dragon Learner";
 const LEARNER_GROUP_TITLE = "Get the Dragon Learner app";
 const SETTINGS_GROUPS = [
   {title: "Your pet", keys: ["pet_name"]},
-  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold", "show_live_overlays"]},
+  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold", "show_live_overlays", "show_cage_object_outlines"]},
   {title: "Motion", keys: ["motion_enabled"]},
   {title: "AI model", keys: ["model_version", "use_home_model", "use_internet_model", "learn_backend"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
@@ -2848,6 +2862,7 @@ function fieldHtmlFor(f, st){
       ? "Use VA-API hardware decode"
       : k === "motion_enabled" ? "Motion detection"
       : k === "show_live_overlays" ? "Show outlines on Live"
+      : k === "show_cage_object_outlines" ? "Show cage-object outlines"
       : k === "use_home_model" ? "Use my photos model"
       : k === "use_internet_model" ? "Use internet photos model"
       : label(k);

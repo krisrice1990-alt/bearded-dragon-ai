@@ -110,6 +110,7 @@ OPTION_KINDS = {
     "snapshot_on_event": "bool",
     "panel_enabled": "bool",
     "show_live_overlays": "bool",
+    "show_cage_object_outlines": "bool",
     "source_mode": "source_mode",
     "snapshot_url": "str",
     "http_jpeg_scan_interval": "int",

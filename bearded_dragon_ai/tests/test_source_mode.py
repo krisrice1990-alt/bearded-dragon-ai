@@ -343,7 +343,7 @@ class TestSourceModeConfig(unittest.TestCase):
     def test_source_mode_in_defaults_and_options(self):
         self.assertIn("source_mode", DEFAULTS)
         self.assertIn("source_mode", OPTION_KINDS)
-        self.assertEqual(len(OPTION_KINDS), 63)
+        self.assertEqual(len(OPTION_KINDS), 65)
         fields = settings_fields()
         self.assertEqual(len(fields), 63)
         by_key = {f["key"]: f for f in fields}

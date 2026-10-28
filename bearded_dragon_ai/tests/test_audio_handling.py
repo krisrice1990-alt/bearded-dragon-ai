@@ -363,7 +363,7 @@ class TestAudioConfig(unittest.TestCase):
         schema = text.split("schema:", 1)[1]
         keys = re.findall(r"(?m)^  ([a-z_0-9]+):", schema)
         self.assertEqual(set(keys), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 63)
+        self.assertEqual(len(OPTION_KINDS), 65)
         fields = {f["key"]: f for f in settings_fields()}
         self.assertEqual(fields["audio_enabled"]["kind"], "bool")
         self.assertEqual(fields["audio_threshold"]["kind"], "float")

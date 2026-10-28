@@ -126,6 +126,7 @@ DEFAULTS = {
     # picture. Display only — detection and publishing
     # never read this.
     "show_live_overlays": True,
+    "show_cage_object_outlines": True,
     # Live stream URL (v1.11.0, RTSP-only; v1.12.0: RTSP
     # mode only): the full RTSP URL of the camera,
     # credentials included — in direct_rtsp mode the ONLY
@@ -589,6 +590,8 @@ def validate_config(cfg: dict) -> dict:
     cfg["activity_enabled"] = bool(cfg["activity_enabled"])
     cfg["panel_enabled"] = bool(cfg["panel_enabled"])
     cfg["show_live_overlays"] = bool(cfg.get("show_live_overlays", True))
+    cfg["show_cage_object_outlines"] = bool(
+        cfg.get("show_cage_object_outlines", True))
     cfg["use_home_model"] = bool(cfg.get("use_home_model", True))
     cfg["use_internet_model"] = bool(cfg.get("use_internet_model", False))
     # live_stream_url (v1.11.0, RTSP-only; v1.12.0: RTSP

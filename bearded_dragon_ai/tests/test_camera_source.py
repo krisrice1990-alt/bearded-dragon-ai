@@ -249,7 +249,7 @@ class TestCameraConfig(unittest.TestCase):
         for key in ("camera_source", "frigate_url", "frigate_camera"):
             self.assertNotIn(key, DEFAULTS)
             self.assertNotIn(key, OPTION_KINDS)
-        self.assertEqual(len(OPTION_KINDS), 63)
+        self.assertEqual(len(OPTION_KINDS), 65)
         fields = {f["key"]: f for f in settings_fields()}
         self.assertEqual(len(fields), 63)
         self.assertNotIn("camera_source", fields)

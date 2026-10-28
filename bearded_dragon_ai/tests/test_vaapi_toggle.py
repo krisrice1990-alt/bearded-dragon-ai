@@ -74,7 +74,7 @@ class TestVaapiToggleConfig(unittest.TestCase):
         fields = settings_fields()
         by_key = {f["key"]: f for f in fields}
         self.assertEqual(by_key["use_vaapi"]["kind"], "bool")
-        self.assertEqual(len(OPTION_KINDS), 63)
+        self.assertEqual(len(OPTION_KINDS), 65)
 
     def test_schema_and_defaults(self):
         with open(os.path.join(
