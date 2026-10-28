@@ -199,6 +199,127 @@ class TeachContractTest {
         assertEquals("error", err.status); assertEquals("pairing token not recognised", err.reason)
     }
 
+    // -- Teach on demand (SPEC §14) --------------------------------------
+
+    private val requestId = "3f6b2a90-1234-4abc-8def-0123456789ab"
+    private val requestedItemId = "requested_20261027-210500"
+
+    @Test fun requestTopicsAndFilters() {
+        assertEquals("animal_detector/$node/teach/v1/request/$requestId",
+            TeachContract.requestTopic(node, requestId))
+        assertEquals("animal_detector/$node/teach/v1/request_status/$requestId",
+            TeachContract.requestStatusTopic(node, requestId))
+        assertEquals("animal_detector/$node/teach/v1/request_status/+",
+            TeachContract.requestStatusFilter(node))
+        // A session subscribes to the §4.1 set PLUS the status family.
+        assertEquals(
+            TeachContract.downlinkFilters(node) + TeachContract.requestStatusFilter(node),
+            TeachContract.sessionFilters(node))
+        assertEquals(5, TeachContract.sessionFilters(node).size)
+    }
+
+    @Test fun routeParsesRequestStatus() {
+        assertEquals(TeachContract.Route.REQUEST_STATUS to requestId,
+            TeachContract.route(node, TeachContract.requestStatusTopic(node, requestId)))
+        // The uplink request topic itself is not a downlink route.
+        assertEquals(TeachContract.Route.UNKNOWN to null,
+            TeachContract.route(node, TeachContract.requestTopic(node, requestId)))
+    }
+
+    @Test fun requestIdValidation() {
+        assertTrue(TeachContract.isValidRequestId(requestId))
+        assertTrue(TeachContract.isValidRequestId(TeachContract.newRequestId()))
+        assertTrue(TeachContract.isValidRequestId("a1234567"))   // 8 chars: the minimum
+        assertTrue(TeachContract.isValidRequestId("a".repeat(64)))
+        assertFalse(TeachContract.isValidRequestId("a123456"))    // 7: too short
+        assertFalse(TeachContract.isValidRequestId("a".repeat(65)))
+        assertFalse(TeachContract.isValidRequestId("_1234567"))   // must start alnum
+        assertFalse(TeachContract.isValidRequestId("-1234567"))
+        assertFalse(TeachContract.isValidRequestId("abc def12"))
+        assertFalse(TeachContract.isValidRequestId("abc/def12"))
+        assertFalse(TeachContract.isValidRequestId("abc.def12"))  // no dots in this shape
+        assertFalse(TeachContract.isValidRequestId(""))
+    }
+
+    @Test fun requestJsonIsTheClosedSet() {
+        val json = TeachContract.requestJson("tok", requestId, "2026-10-27T21:05:00Z")
+        assertEquals(
+            "{\"type\":\"teach_request\",\"version\":1," +
+                "\"request_id\":\"$requestId\",\"pairing_token\":\"tok\"," +
+                "\"requested_at\":\"2026-10-27T21:05:00Z\"}",
+            json)
+        // The payload id is the topic id by construction (one value).
+        assertThrows { TeachContract.requestJson("tok", "bad/id", "t") }
+        assertThrows { TeachContract.requestJson("tok", "short", "t") }
+    }
+
+    @Test fun requestStatusParsing() {
+        val sent = TeachContract.parseRequestStatus(
+            "{\"request_id\":\"$requestId\",\"status\":\"sent\",\"question_id\":\"$requestedItemId\"}")
+        assertEquals(requestId, sent.requestId)
+        assertEquals("sent", sent.status)
+        assertEquals(requestedItemId, sent.questionId)
+        assertNull(sent.reason)
+        val noPic = TeachContract.parseRequestStatus(
+            "{\"request_id\":\"$requestId\",\"status\":\"no_picture\"," +
+                "\"reason\":\"No picture right now — the camera has not sent a new frame.\"}")
+        assertEquals("no_picture", noPic.status)
+        assertEquals("No picture right now — the camera has not sent a new frame.", noPic.reason)
+        assertNull(noPic.questionId)
+        val limited = TeachContract.parseRequestStatus(
+            "{\"request_id\":\"$requestId\",\"status\":\"rate_limited\"," +
+                "\"reason\":\"One picture at a time — give it a few seconds.\"}")
+        assertEquals("rate_limited", limited.status)
+        val err = TeachContract.parseRequestStatus(
+            "{\"request_id\":\"$requestId\",\"status\":\"error\"," +
+                "\"reason\":\"pairing token not recognised — connect again from Home Assistant\"}")
+        assertEquals("error", err.status)
+        assertTrue(err.reason!!.startsWith("pairing"))
+        // An unknown status word is preserved by the parser; the
+        // outcome mapping (TeachLogic) is what ignores it.
+        val unknown = TeachContract.parseRequestStatus(
+            "{\"request_id\":\"$requestId\",\"status\":\"mystery\"}")
+        assertEquals("mystery", unknown.status)
+        val empty = TeachContract.parseRequestStatus("{}")
+        assertNull(empty.status); assertNull(empty.requestId)
+    }
+
+    @Test fun metaRequestedFlag() {
+        // Present and true — only requested items carry it (§14.4).
+        val req = TeachContract.parseMeta(metaJson(extra = ",\"requested\":true"), id)
+        assertTrue(req != null)
+        assertTrue(req!!.requested)
+        // Explicit false parses as an ordinary question.
+        val notReq = TeachContract.parseMeta(metaJson(extra = ",\"requested\":false"), id)
+        assertTrue(notReq != null)
+        assertFalse(notReq!!.requested)
+        // Absent (every ordinary question) ⇒ false.
+        val absent = TeachContract.parseMeta(metaJson(), id)
+        assertTrue(absent != null)
+        assertFalse(absent!!.requested)
+    }
+
+    @Test fun metaRequestedFlagMalformedIsRejected() {
+        // Present but not a JSON boolean ⇒ malformed meta, the same
+        // strictness as the other known fields: not displayable.
+        assertNull(TeachContract.parseMeta(metaJson(extra = ",\"requested\":\"yes\""), id))
+        assertNull(TeachContract.parseMeta(metaJson(extra = ",\"requested\":1"), id))
+        assertNull(TeachContract.parseMeta(metaJson(extra = ",\"requested\":null"), id))
+    }
+
+    @Test fun boxedAnswerOnRequestedIdMatchesQuestionShape() {
+        // Regression: a requested item is answered with the SAME
+        // answer message as a question — identical field set and
+        // shape, only the id differs (SPEC §14.1 step 4).
+        val box = YoloBox(0.61f, 0.30f, 0.23f, 0.47f)
+        val forQuestion = TeachContract.answerJson("tok", id, "boxed", box, "2026-10-27T21:06:00Z")
+        val forRequested = TeachContract.answerJson(
+            "tok", requestedItemId, "boxed", box, "2026-10-27T21:06:00Z")
+        assertEquals(forQuestion.replace(id, "<ID>"), forRequested.replace(requestedItemId, "<ID>"))
+        assertTrue(forRequested.contains("\"question_id\":\"$requestedItemId\""))
+        assertFalse(forRequested.contains("boxes"))
+    }
+
     @Test fun base64TolerantDecode() {
         val bytes = ByteArray(16) { (it * 11 + 5).toByte() }
         val pinned = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
