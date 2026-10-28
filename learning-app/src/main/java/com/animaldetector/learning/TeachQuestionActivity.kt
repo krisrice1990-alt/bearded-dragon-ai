@@ -89,30 +89,38 @@ class TeachQuestionActivity : Activity() {
         with(Ui) {
             modernWindow()
             val (scroll, col) = rootColumn()
-            titleText = title(
-                if (requestedMode) TeachLogic.requestedTitle() else "Is this $pet?")
-            col.addView(titleText)
+            // Mockup screen-3 LAYOUT (its invented label flow is NOT
+            // built): photo header card first, then the big question,
+            // then full-width choice rows. Answers still send on tap.
+            val photoCard = card()
             imageView = ImageView(this@TeachQuestionActivity).apply {
                 layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(320))
-                scaleType = ImageView.ScaleType.FIT_CENTER
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(300))
+                scaleType = ImageView.ScaleType.CENTER_CROP
             }
-            col.addView(imageView)
+            photoCard.addView(imageView)
+            col.addView(photoCard)
+            titleText = semiText(
+                if (requestedMode) TeachLogic.requestedTitle() else "Is this $pet?", 20f)
+            col.addView(titleText)
             metaText = text("", 14f, Ui.DIM)
             col.addView(metaText)
-            statusText = text("", 15f, Ui.ACCENT)
+            statusText = text("", 15f, Ui.PRIMARY)
             col.addView(statusText)
-            yesButton = primaryButton("Yes — that's $pet") { answer(TeachContract.VERDICT_YES) }
+            yesButton = primaryButton(
+                "Yes — that's $pet", iconRes("ic_check")) { answer(TeachContract.VERDICT_YES) }
             col.addView(yesButton)
-            noButton = bigButton("Not $pet") { answer(TeachContract.VERDICT_NO) }
+            noButton = secondaryButton(
+                "Not $pet", iconRes = iconRes("ic_x")) { answer(TeachContract.VERDICT_NO) }
             col.addView(noButton)
             if (requestedMode) {
                 yesButton.visibility = View.GONE
                 noButton.visibility = View.GONE
             }
-            drawButton = bigButton("Draw the box") { drawBox() }
+            drawButton = secondaryButton(
+                "Draw the box", iconRes = iconRes("ic_draw")) { drawBox() }
             col.addView(drawButton)
-            col.addView(bigButton("Back") { finish() })
+            col.addView(secondaryButton("Back") { finish() })
             setContentView(scroll)
         }
     }
