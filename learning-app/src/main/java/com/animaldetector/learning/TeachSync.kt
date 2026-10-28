@@ -420,11 +420,29 @@ object TeachRunner {
                         }
                         if (!wantRequest.get()) break
                     }
+                    val waitingCount = db.all().count { it.state == TeachState.READY }
+                    val failedCount = db.all().count {
+                        it.state == TeachState.ANSWER_FAILED }
+                    val syncError = db.lastSyncError
+                    if (syncError != null) {
+                        AppLog.log("teach", "check failed: $syncError")
+                    } else {
+                        AppLog.log("teach",
+                            "check finished: $waitingCount question(s) waiting" +
+                                if (failedCount > 0) {
+                                    ", $failedCount answer(s) failed to send"
+                                } else {
+                                    ""
+                                })
+                    }
                 } finally {
                     db.close()
                 }
             } catch (e: Exception) {
-                // Store states on disk already tell the honest story.
+                // Store states on disk already tell the honest story;
+                // the app log now keeps the exception itself too.
+                AppLog.log("teach",
+                    "check crashed: ${e.javaClass.simpleName}: ${e.message ?: ""}")
             } finally {
                 running.set(false)
                 TeachEvents.notifyChanged()

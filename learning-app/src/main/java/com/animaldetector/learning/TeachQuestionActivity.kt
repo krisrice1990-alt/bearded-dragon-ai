@@ -206,6 +206,7 @@ class TeachQuestionActivity : Activity() {
         }
         db.composeAnswer(questionId, verdict, null, IsoTime.nowIso())
         db.close()
+        AppLog.log("teach", "answer given: $verdict")
         TeachRunner.kick(this)
         finish()
     }

@@ -97,6 +97,20 @@ class SettingsActivity : Activity() {
             downloadButton.visibility = View.GONE
             updCard.addView(downloadButton)
             col.addView(updCard)
+
+            // App log (v0.4.5): the app's own record of checks,
+            // answers and errors, shareable from here — the way to
+            // get logs out of the app when something goes wrong.
+            val logCard = card()
+            logCard.addView(cardTitle("App log"))
+            logCard.addView(text(
+                "The app keeps a short log of its checks, answers " +
+                    "and errors — no pictures, no passwords. If " +
+                    "something goes wrong, share it so the problem " +
+                    "can be seen properly.",
+                12.5f, Ui.DIM))
+            logCard.addView(secondaryButton("Share app log") { shareLog() })
+            col.addView(logCard)
             refreshConnection()
             refreshUpdateSection()
             setContentView(tabs.root)
@@ -115,6 +129,21 @@ class SettingsActivity : Activity() {
             val teach = ProgressLogic.teachCounts(tdb.all()).waiting
             tdb.close()
             tabs.updateBadges(teach, lessons)
+        }
+    }
+
+    /** Send the app log's newest part through the system share
+     *  sheet — text only, no file and no storage permission. */
+    private fun shareLog() {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Dragon Learner app log")
+            putExtra(Intent.EXTRA_TEXT, AppLog.readForShare())
+        }
+        try {
+            startActivity(Intent.createChooser(intent, "Share app log"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "No app answered the share.", Toast.LENGTH_LONG).show()
         }
     }
 

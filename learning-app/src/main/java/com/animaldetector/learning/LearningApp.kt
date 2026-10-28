@@ -28,6 +28,11 @@ class LearningApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // v0.4.5: the app's own log (AppLog) — starts here so every
+        // later line, crash included, has somewhere to land.
+        AppLog.init(this)
+        AppLog.installCrashHandler()
+        AppLog.log("app", "Dragon Learner ${BuildInfo.VERSION} started")
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
                 if (startedActivities == 0) {

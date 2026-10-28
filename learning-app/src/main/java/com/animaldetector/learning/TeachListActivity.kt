@@ -2,9 +2,12 @@ package com.animaldetector.learning
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
@@ -13,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 /**
@@ -40,7 +44,26 @@ class TeachListActivity : Activity() {
     private var pendingPhotoFile: File? = null
     private var pendingPhotoId: String? = null
 
-    private val changeListener: () -> Unit = { runOnUiThread { render() } }
+    // v0.4.5 freeze fix: a sync run pings TeachEvents once per
+    // message it handles, and each ping used to rebuild this whole
+    // list ON THE SPOT — with a long queue that kept the screen's
+    // thread busy re-decoding pictures until Android called the
+    // app unresponsive. Pings now coalesce: they (re)arm one
+    // delayed render, so a burst of messages costs one rebuild.
+    private val renderHandler = Handler(Looper.getMainLooper())
+    private val pendingRender = Runnable { render() }
+    private val changeListener: () -> Unit = {
+        renderHandler.removeCallbacks(pendingRender)
+        renderHandler.postDelayed(pendingRender, RENDER_COALESCE_MS)
+    }
+
+    // Thumbnails, decoded OFF the screen's thread and kept: a row's
+    // picture is unsealed + decoded once per question, not once per
+    // render. renderGen stamps each rebuild so a decode finishing
+    // after a newer rebuild never writes into a stale row.
+    private val thumbCache = ConcurrentHashMap<String, Bitmap>()
+    private val thumbInFlight = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var renderGen = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -108,10 +131,12 @@ class TeachListActivity : Activity() {
 
     override fun onPause() {
         TeachEvents.remove(changeListener)
+        renderHandler.removeCallbacks(pendingRender)
         super.onPause()
     }
 
     private fun render() {
+        renderGen++
         val pairing = settings.pairing()
         with(Ui) {
             listCol.removeAllViews()
@@ -274,6 +299,7 @@ class TeachListActivity : Activity() {
                     null
                 }
                 db.setOutstandingRequest(action.request)
+                AppLog.log("teach", "picture requested from the detector")
             }
             is TeachLogic.TapAction.Replay -> Unit // already persisted
         }
@@ -414,24 +440,68 @@ class TeachListActivity : Activity() {
         }
     }
 
-    /** Unseal in memory and decode a thumbnail. Null when the picture
-     *  can't be opened (the row then shows its words without one). */
+    /** A row's thumbnail (v0.4.5: decoded off the screen's thread
+     *  and cached — see the fields at the top of this class). The
+     *  view starts GONE and appears when its picture is ready; a
+     *  picture that can't be opened leaves it GONE, so the row
+     *  shows its words alone, exactly as a failed decode did when
+     *  this ran inline. */
     private fun thumbFor(row: TeachQuestion, pairing: Pairing): ImageView? {
-        val bytes = TeachPictures.unseal(pairing, row)
-        if (bytes == null) return null
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-        return with(Ui) {
+        val key = row.questionId
+        val view = with(Ui) {
             ImageView(this@TeachListActivity).apply {
-                setImageBitmap(bmp)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(150))
                 scaleType = ImageView.ScaleType.CENTER_CROP
+                visibility = View.GONE
             }
         }
+        val cached = thumbCache[key]
+        if (cached != null) {
+            view.setImageBitmap(cached)
+            view.visibility = View.VISIBLE
+            return view
+        }
+        if (thumbInFlight.add(key)) {
+            val gen = renderGen
+            thread {
+                val bmp = decodeThumb(pairing, row)
+                thumbInFlight.remove(key)
+                if (bmp != null) {
+                    if (thumbCache.size > THUMB_CACHE_MAX) thumbCache.clear()
+                    thumbCache[key] = bmp
+                    runOnUiThread {
+                        if (gen == renderGen) {
+                            view.setImageBitmap(bmp)
+                            view.visibility = View.VISIBLE
+                        }
+                    }
+                }
+            }
+        }
+        return view
+    }
+
+    /** Unseal in memory and decode a thumbnail, sampled down to
+     *  card size — the sealed view copy is up to 960 px wide, and
+     *  the card shows it at 150 dp tall. Null when the picture
+     *  can't be opened. Runs on a background thread only. */
+    private fun decodeThumb(pairing: Pairing, row: TeachQuestion): Bitmap? {
+        val bytes = TeachPictures.unseal(pairing, row) ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= THUMB_TARGET_WIDTH) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 
     companion object {
         private const val REQ_CAMERA = 1001
         private const val REQ_PICK = 1002
+        private const val RENDER_COALESCE_MS = 300L
+        private const val THUMB_CACHE_MAX = 30
+        private const val THUMB_TARGET_WIDTH = 720
     }
 }
