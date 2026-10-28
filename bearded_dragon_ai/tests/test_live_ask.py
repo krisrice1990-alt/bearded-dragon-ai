@@ -185,13 +185,16 @@ const base = (over) => Object.assign({
   check(askspot.innerHTML.indexOf("askdraw") !== -1, "live ask: adjust box button present");
   check(askspot.innerHTML.indexOf("askaccept") !== -1, "live ask: box acceptance button present");
   check(askspot.innerHTML.indexOf("askyes") === -1, "live ask: no unboxed yes button");
-  // 2. Accepting a detected box freezes the frame and opens the boxed
-  // confirmation flow. It must not file an unboxed positive lesson.
+  // 2. "Box is good" accepts the detected box immediately. It must
+  // file a boxed lesson without reopening the box editor or freezing
+  // another live frame.
   byId["askaccept"].click();
   await wait(50);
-  check(liveframeCalls >= 1, "live ask: acceptance freezes liveframe.jpg");
-  check(answerCalls.length === 0, "live ask: acceptance does not file an unboxed verdict");
-  check(askspot.innerHTML.indexOf("Use this box") !== -1, "live ask: acceptance opens boxed confirmation");
+  check(liveframeCalls === 0, "live ask: box-good does not refreeze liveframe.jpg");
+  check(answerCalls.length === 1 && answerCalls[0].indexOf("verdict=boxed") !== -1,
+        "live ask: box-good files the detected box as boxed");
+  check(askspot.innerHTML.indexOf("Use this box") === -1,
+        "live ask: box-good does not reopen the editor");
   vm.runInContext("drawState = null; askKey = '';", sandbox);
   // 3. Detection can be asked about again after leaving the draw flow.
   sandbox.renderAsk(base({detections: [], live_candidate: null}));
@@ -224,6 +227,15 @@ const base = (over) => Object.assign({
   byId["drawsave"].click();
   await wait(50);
   check(answerCalls.length === 1 && answerCalls[0].indexOf("verdict=boxed") !== -1 && answerCalls[0].indexOf("freeze_id=freeze-1") !== -1, "live ask: boxed draw files freeze id");
+  // 8. Resizing a detected rectangle starts from its existing corners;
+  // it does not clear it and start a brand-new draw.
+  await vm.runInContext('startDraw({kind: "uncertain", filename: "uncertain_1.jpg"}, [0.1, 0.1, 0.5, 0.5])', sandbox);
+  byId["drawh0"].fire("pointerdown", {pointerId: 2, preventDefault: () => {}, stopPropagation: () => {}});
+  byId["drawwrap"].fire("pointermove", {clientX: 128, clientY: 96, pointerId: 2});
+  byId["drawwrap"].fire("pointerup", {});
+  const resized = JSON.parse(vm.runInContext("JSON.stringify(normRect(drawState.box))", sandbox));
+  check(JSON.stringify(resized) === JSON.stringify([0.2, 0.2, 0.5, 0.5]),
+        "live ask: dragging a corner keeps the existing box and opposite corner");
   console.log("LIVEASK-OK");
 })().catch(e => { console.error("DRIVER-ERROR", e && e.stack || e); process.exit(1); });
 """

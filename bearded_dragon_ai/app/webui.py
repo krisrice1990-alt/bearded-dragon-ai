@@ -985,7 +985,8 @@ _PAGE_HTML = r"""
   .handle { position: absolute; width: 15px; height: 15px;
         border-radius: 50%; background: var(--mint);
         border: 2px solid #08130c; transform: translate(-50%, -50%);
-        display: none; pointer-events: none; }
+        display: none; pointer-events: auto; z-index: 1;
+        cursor: nwse-resize; }
   .zonewrap { position: relative; border-radius: 16px; overflow: hidden;
         background: #000; border: 1px solid var(--divider-color);
         box-shadow: var(--shadow-hero);
@@ -4071,7 +4072,8 @@ function renderAsk(s){
     $("askspot").innerHTML = html;
     const accept = $("askaccept"), no = $("askno"), draw = $("askdraw");
     if (accept && target)
-      accept.addEventListener("click", () => startDraw(target, target.box));
+      accept.addEventListener("click", () =>
+        answerAsk(target, "boxed", normRect(target.box)));
     if (no && target)
       no.addEventListener("click", () => answerAsk(target, "no"));
     if (draw && target)
@@ -4372,7 +4374,7 @@ function renderLessons(s){
 // frozen first (the server hands out that one frame plus its
 // freeze id, and the save must present the same id, so the
 // lesson is the moment that was drawn on, never a later one).
-// Drag with mouse or touch; drag again to redo; then Save.
+// Drag in empty space to draw; drag a visible corner to resize; then Save.
 async function startDraw(target, initialBox=null){
   drawState = {target: target,
                box: initialBox ? normRect(initialBox) : null,
@@ -4457,21 +4459,46 @@ async function startDraw(target, initialBox=null){
       }
     }
   };
-  let dragStart = null;
+  let drag = null;
+  const startResize = (corner, ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const b = normRect(drawState.box);
+    // Keep the diagonal corner fixed. Moving a handle changes only
+    // its own corner, so the already drawn box never disappears.
+    const opposite = [[b[2], b[3]], [b[0], b[3]],
+                      [b[2], b[1]], [b[0], b[1]]][corner];
+    drag = {kind: "resize", fixed: opposite};
+    try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
+  };
+  [0, 1, 2, 3].forEach(corner => {
+    $("drawh" + corner).addEventListener("pointerdown", ev =>
+      startResize(corner, ev));
+  });
   wrap.addEventListener("pointerdown", ev => {
+    // A handle press is stopped above and resizes the existing box.
+    if (ev.target && ev.target.classList &&
+        ev.target.classList.contains("handle")) return;
     ev.preventDefault();
     try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
-    dragStart = wrapFrac(wrap, ev);
-    drawState.box = [dragStart[0], dragStart[1], dragStart[0], dragStart[1]];
+    const start = wrapFrac(wrap, ev);
+    drag = {kind: "new", start: start};
+    drawState.box = [start[0], start[1], start[0], start[1]];
     paint();
   });
   wrap.addEventListener("pointermove", ev => {
-    if (!dragStart) return;
+    if (!drag) return;
     const p = wrapFrac(wrap, ev);
-    drawState.box = [dragStart[0], dragStart[1], p[0], p[1]];
+    if (drag.kind === "resize") {
+      drawState.box = [drag.fixed[0], drag.fixed[1], p[0], p[1]];
+    } else {
+      drawState.box = [drag.start[0], drag.start[1], p[0], p[1]];
+    }
     paint();
   });
-  wrap.addEventListener("pointerup", () => { dragStart = null; });
+  const finishDrag = () => { drag = null; };
+  wrap.addEventListener("pointerup", finishDrag);
+  wrap.addEventListener("pointercancel", finishDrag);
   // A detected box was accepted above: show it immediately and make the
   // confirmation button usable without forcing the owner to redraw it.
   if (drawState.box) paint();
