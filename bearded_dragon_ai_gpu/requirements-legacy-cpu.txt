@@ -27,7 +27,7 @@
 #                  Learn cycles. Pure-Python wheel, no AVX2
 #                  dependency, so the legacy-CPU path keeps it.
 paho-mqtt==2.1.0
-Pillow==11.1.0
+Pillow==13.0.0
 numpy==1.26.4
 onnxruntime==1.17.3
 kaggle==2.2.5
