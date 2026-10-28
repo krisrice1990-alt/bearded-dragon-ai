@@ -22,7 +22,9 @@ class TeachListActivity : Activity() {
     private lateinit var settings: SettingsStore
     private lateinit var summaryText: TextView
     private lateinit var noteBanner: TextView
+    private lateinit var requestBanner: TextView
     private lateinit var staleBanner: TextView
+    private lateinit var requestButton: android.widget.Button
     private lateinit var listCol: LinearLayout
 
     private val changeListener: () -> Unit = { runOnUiThread { render() } }
@@ -45,11 +47,20 @@ class TeachListActivity : Activity() {
             noteBanner = banner("", Ui.BLUE)
             noteBanner.visibility = View.GONE
             col.addView(noteBanner)
+            requestBanner = banner("", Ui.BLUE)
+            requestBanner.visibility = View.GONE
+            col.addView(requestBanner)
             staleBanner = banner(
                 "These questions won't open — the connection may have " +
                     "changed. Connect again from Home Assistant.", Ui.WARN)
             staleBanner.visibility = View.GONE
             col.addView(staleBanner)
+            // Teach on demand (SPEC §14): ask the detector for its
+            // camera's current picture — works with an empty queue.
+            requestButton = primaryButton("Teach from the detector's camera") {
+                onRequestTap()
+            }
+            col.addView(requestButton)
             col.addView(primaryButton("Check now") {
                 TeachRunner.kick(this@TeachListActivity) { render() }
             })
@@ -85,13 +96,28 @@ class TeachListActivity : Activity() {
                     "detector, and tap “Connect the Dragon Learner app”. Then the " +
                     "AI's questions will arrive here."
                 noteBanner.visibility = View.GONE
+                requestBanner.visibility = View.GONE
                 staleBanner.visibility = View.GONE
+                requestButton.visibility = View.GONE
                 listCol.addView(bigButton("Connect to Home Assistant") {
                     startActivity(Intent(this@TeachListActivity, ConnectActivity::class.java))
                 })
                 return
             }
             val db = TeachDb(this@TeachListActivity)
+            // Lazy request-deadline expiry, observed by the render:
+            // an unresolved request past 90 s retires here with its
+            // plain timeout note, exactly as a session would do it.
+            val outstandingNow = db.outstandingRequest()
+            if (outstandingNow != null &&
+                TeachLogic.requestPhase(outstandingNow, System.currentTimeMillis()) ==
+                TeachLogic.RequestPhase.EXPIRED) {
+                db.clearOutstandingRequest()
+                db.requestNote = TeachLogic.REQUEST_TIMEOUT_NOTE
+            }
+            val waiting = TeachLogic.isRequestWaiting(
+                db.outstandingRequest(), System.currentTimeMillis())
+            val requestNote = db.requestNote
             val rows = db.all().filter { !it.withdrawn }
             val totals = db.queueTotals()
             val lastError = db.lastSyncError
@@ -99,9 +125,26 @@ class TeachListActivity : Activity() {
             val note = db.note
             db.close()
 
-            val displayable = TeachLogic.sortNewestFirst(
+            // The request button: locked in its waiting state while
+            // a request is outstanding (one at a time, no spamming).
+            requestButton.visibility = View.VISIBLE
+            requestButton.isEnabled = !waiting
+            requestButton.alpha = if (waiting) 0.45f else 1f
+            requestButton.text = if (waiting) {
+                "Waiting for the detector's picture…"
+            } else {
+                "Teach from the detector's camera"
+            }
+            if (requestNote != null) {
+                requestBanner.text = requestNote
+                requestBanner.visibility = View.VISIBLE
+            } else {
+                requestBanner.visibility = View.GONE
+            }
+
+            val displayable = TeachLogic.sortInboxRows(
                 rows.filter { TeachLogic.isDisplayable(it.state) },
-                { it.capturedAt }, { it.questionId })
+                { it.requested }, { it.state }, { it.capturedAt }, { it.questionId })
             val openable = rows.count {
                 it.state == TeachState.READY || TeachLogic.answerStateOf(it.state) != null
             }
@@ -138,10 +181,17 @@ class TeachListActivity : Activity() {
                 val cardRow = card()
                 thumbFor(row, pairing)?.let { cardRow.addView(it) }
                 val stateLabel = TeachLogic.answerStateLabel(row.state, row.lastError)
-                cardRow.addView(text(
+                // A requested row is not an AI question: its own
+                // honest words, never the confidence line.
+                val rowText = if (row.requested) {
+                    "${TeachLogic.requestedTitle()}\n" +
+                        TeachLogic.requestedSubtitle(row.capturedAt)
+                } else {
                     "${TeachLogic.displayTime(row.capturedAt)}\n" +
-                        TeachLogic.confidenceText(row.confidence, pairing.petDisplay()) +
-                        (stateLabel?.let { "\n$it" } ?: ""),
+                        TeachLogic.confidenceText(row.confidence, pairing.petDisplay())
+                }
+                cardRow.addView(text(
+                    rowText + (stateLabel?.let { "\n$it" } ?: ""),
                     14f))
                 cardRow.isClickable = true
                 cardRow.setOnClickListener {
@@ -153,6 +203,38 @@ class TeachListActivity : Activity() {
                 listCol.addView(cardRow)
             }
         }
+    }
+
+    /**
+     * The picture-request tap. The outstanding request is persisted
+     * BEFORE any session runs ( TeachLogic.requestTap decides mint
+     * vs replay): a fresh tap mints the id and stamps the wait; a
+     * tap while one is outstanding can only re-kick the session that
+     * replays it — never a second request. The request session then
+     * publishes (or replays) it on the paired connection.
+     */
+    private fun onRequestTap() {
+        if (settings.pairing() == null) return
+        val db = TeachDb(this)
+        val now = System.currentTimeMillis()
+        val prior = db.outstandingRequest()
+        when (val action = TeachLogic.requestTap(prior, now, TeachContract.newRequestId())) {
+            is TeachLogic.TapAction.Mint -> {
+                // A mint over an expired predecessor leaves that
+                // request's timeout note standing; a mint from idle
+                // clears the last outcome's words for the fresh wait.
+                db.requestNote = if (prior != null) {
+                    TeachLogic.REQUEST_TIMEOUT_NOTE
+                } else {
+                    null
+                }
+                db.setOutstandingRequest(action.request)
+            }
+            is TeachLogic.TapAction.Replay -> Unit // already persisted
+        }
+        db.close()
+        TeachRunner.kickRequest(this) { render() }
+        render()
     }
 
     /** Unseal in memory and decode a thumbnail. Null when the picture
