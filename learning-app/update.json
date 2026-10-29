@@ -1,11 +1,1 @@
-{
- "version_code": 20,
- "version_name": "0.4.4",
- "apk_url": "https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/learning-v0.4.4/DragonLearning-v0.4.4.apk",
- "sha256": "40416d1a521775d6b04aff903e15490a1a148c64137d98f63fd730ec4978af68",
- "apk_sha256": "40416d1a521775d6b04aff903e15490a1a148c64137d98f63fd730ec4978af68",
- "size_bytes": 2997643,
- "apk_size": 2997643,
- "published_at": "2026-10-28T05:40:00Z",
- "changelog": "Updates are found faster now: the app checks every time you open it or bring it back up - no more waiting hours between checks - and once a night in the background it downloads and verifies any new version, ready to offer you the next time you open the app. Nothing else changes."
-}
+{"apk_sha256":"b2c2e62af1b3c42d2c31627c176f50d77bb6643a5a85a229f736f03d4fffb824","apk_size":3014027,"apk_url":"https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/learning-v0.4.6/DragonLearning-v0.4.6.apk","changelog":"Question pictures now show the whole frame, the Teach list freeze is fixed, screens sit clear of the clock at the top, and the app keeps its own log - if anything goes wrong, share it from Settings - App log so the problem can be seen properly.","published_at":"2026-10-29T00:11:00Z","sha256":"b2c2e62af1b3c42d2c31627c176f50d77bb6643a5a85a229f736f03d4fffb824","size_bytes":3014027,"version_code":22,"version_name":"0.4.6"}
