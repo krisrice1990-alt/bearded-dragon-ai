@@ -37,6 +37,19 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = SettingsStore(this)
+        // v0.4.7: the pile-up notification needs the notification
+        // permission on Android 13+. Asked once, here on Home; a
+        // refusal is remembered and never re-asked (the system
+        // settings can always grant it later).
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            !settings.notifyPermissionAsked &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            settings.notifyPermissionAsked = true
+            requestPermissions(
+                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                REQ_NOTIFY_PERMISSION)
+        }
         handlePairIntent(intent)
         val pairing = settings.pairing()
         with(Ui) {
@@ -347,4 +360,8 @@ class MainActivity : Activity() {
         updateBanner.visibility = View.VISIBLE
     }
 
+    companion object {
+        /** v0.4.7: the one notification-permission request code. */
+        private const val REQ_NOTIFY_PERMISSION = 3101
+    }
 }

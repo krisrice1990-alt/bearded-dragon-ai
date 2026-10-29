@@ -40,6 +40,41 @@ object ProgressLogic {
         failed = rows.count { it.syncState == Example.SYNC_FAILED }
     )
 
+    // -- "What the AI is looking for" (v0.4.7) -------------------------
+    //
+    // HONESTY FENCE, same discipline as the counts above: the phone
+    // can only say what the detector told it. Teach questions are
+    // always about the dragon — that much the contract guarantees.
+    // The running model's full class list + identity arrive only if
+    // a queue message carries the optional model/classes fields
+    // (TeachContract.parseQueue); no add-on sends them yet, so the
+    // usual text is the "isn't told" one, and the day an add-on
+    // starts sending them this text names every class — that is
+    // how the owner sees a new model (rock, stick) really landed.
+
+    /** A model class name in the words the panel uses, with the
+     *  dragon personalised to the pet's name. */
+    fun classDisplayName(className: String, petDisplay: String): String = when (className) {
+        "bearded_dragon" -> "$petDisplay (bearded dragon)"
+        "heating_lamp" -> "the heating lamp"
+        else -> className.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
+
+    fun lookingForText(queue: TeachContract.TeachQueue?, petDisplay: String): String {
+        val classes = queue?.classes ?: emptyList()
+        if (classes.isEmpty()) {
+            return "Teach questions on this phone are always about $petDisplay.\n" +
+                "The detector doesn't tell the phone which model it's " +
+                "running or everything it can recognise — the detector's " +
+                "own panel shows that under AI status."
+        }
+        return buildString {
+            queue?.modelName?.let { append("Running model: $it\n") }
+            append("It can recognise:")
+            for (c in classes) append("\n• ${classDisplayName(c, petDisplay)}")
+        }
+    }
+
     /** Withdrawn questions (answered in Home Assistant, replaced or
      *  pruned by the add-on) never count — the list screen hides them
      *  for the same reason. */

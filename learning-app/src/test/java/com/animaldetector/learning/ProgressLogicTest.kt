@@ -1,6 +1,7 @@
 package com.animaldetector.learning
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProgressLogicTest {
@@ -69,5 +70,36 @@ class ProgressLogicTest {
         assertEquals(0, counts.waiting)
         assertEquals(0, counts.onTheirWay)
         assertEquals(0, counts.failed)
+    }
+
+    // -- "What the AI is looking for" (v0.4.7) --------------------------
+
+    @Test fun lookingForWithoutModelNewsSaysNotTold() {
+        val text = ProgressLogic.lookingForText(null, "Spike")
+        assertTrue(text.contains("always about Spike"))
+        assertTrue(text.contains("doesn't tell the phone"))
+        val bare = ProgressLogic.lookingForText(
+            TeachContract.TeachQueue(4, 4), "Spike")
+        assertEquals(text, bare)
+    }
+
+    @Test fun lookingForWithModelNewsNamesEveryClass() {
+        val queue = TeachContract.TeachQueue(
+            4, 4, modelName = "spike-local-v2",
+            classes = listOf("bearded_dragon", "heating_lamp", "rock", "cinder_block"))
+        val text = ProgressLogic.lookingForText(queue, "Spike")
+        assertTrue(text.contains("Running model: spike-local-v2"))
+        assertTrue(text.contains("Spike (bearded dragon)"))
+        assertTrue(text.contains("the heating lamp"))
+        assertTrue(text.contains("Rock"))
+        assertTrue(text.contains("Cinder block"))
+    }
+
+    @Test fun classDisplayNames() {
+        assertEquals("Spike (bearded dragon)",
+            ProgressLogic.classDisplayName("bearded_dragon", "Spike"))
+        assertEquals("the heating lamp",
+            ProgressLogic.classDisplayName("heating_lamp", "Spike"))
+        assertEquals("Stick", ProgressLogic.classDisplayName("stick", "Spike"))
     }
 }

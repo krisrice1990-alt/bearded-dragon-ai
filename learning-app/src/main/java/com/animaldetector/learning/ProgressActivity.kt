@@ -20,6 +20,7 @@ class ProgressActivity : Activity() {
     private lateinit var tabs: Ui.TabRoot
     private lateinit var lessonsTiles: LinearLayout
     private lateinit var teachTiles: LinearLayout
+    private lateinit var lookingText: TextView
     private lateinit var connText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,6 +52,11 @@ class ProgressActivity : Activity() {
             }
             teachCard.addView(teachTiles)
             col.addView(teachCard)
+            val lookingCard = card()
+            lookingCard.addView(cardTitle("What the AI is looking for"))
+            lookingText = text("")
+            lookingCard.addView(lookingText)
+            col.addView(lookingCard)
             val connCard = card()
             connCard.addView(cardTitle("Connection"))
             connText = text("")
@@ -75,6 +81,7 @@ class ProgressActivity : Activity() {
         db.close()
         val tdb = TeachDb(this)
         val teachRows = tdb.all()
+        val queue = tdb.queueTotals()
         tdb.close()
         val lessons = ProgressLogic.lessonCounts(lessonRows)
         val teach = ProgressLogic.teachCounts(teachRows)
@@ -105,6 +112,12 @@ class ProgressActivity : Activity() {
                 iconRes("ic_alert"), Ui.ERROR))
         }
         val pairing = settings.pairing()
+        lookingText.text = if (pairing == null) {
+            "Not connected yet — once this phone is paired, this says " +
+                "what the detector's AI can recognise."
+        } else {
+            ProgressLogic.lookingForText(queue, pairing.petDisplay())
+        }
         connText.text = buildString {
             when {
                 pairing == null -> append(

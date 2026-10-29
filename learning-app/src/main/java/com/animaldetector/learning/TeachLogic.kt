@@ -117,6 +117,18 @@ object TeachLogic {
         else -> null
     }
 
+    /** What the user answered, in plain words (v0.4.7) — shown
+     *  beside the AI's confidence line on an answered row, so the
+     *  pair reads "the AI was 45% sure / you said not Spike".
+     *  Null when there is no composed answer to describe (no
+     *  verdict yet, or a verdict word this app doesn't know). */
+    fun answerSummary(verdict: String?, petDisplay: String): String? = when (verdict) {
+        TeachContract.VERDICT_YES -> "You said: yes — that's $petDisplay"
+        TeachContract.VERDICT_NO -> "You said: not $petDisplay"
+        TeachContract.VERDICT_BOXED -> "You drew the box"
+        else -> null
+    }
+
     // -- Requested rows (SPEC §14.4) ---------------------------------------
     //
     // A requested picture is NOT an AI question: the AI never flagged

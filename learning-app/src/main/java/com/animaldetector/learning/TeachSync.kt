@@ -435,6 +435,22 @@ object TeachRunner {
                                     ""
                                 })
                     }
+                    // v0.4.7: the pile-up notification. The decision
+                    // is TeachNotify's pure rule over the persisted
+                    // last-posted count; the DB's READY rows are the
+                    // truth either way (a failed check changes
+                    // nothing about what's already waiting here).
+                    val lastPosted = db.notifyLastCount
+                    when {
+                        TeachNotify.shouldPost(waitingCount, lastPosted) -> {
+                            TeachNotifier.post(activity.applicationContext, waitingCount)
+                            db.notifyLastCount = waitingCount
+                        }
+                        TeachNotify.shouldClear(waitingCount, lastPosted) -> {
+                            TeachNotifier.clear(activity.applicationContext)
+                            db.notifyLastCount = -1
+                        }
+                    }
                 } finally {
                     db.close()
                 }

@@ -273,13 +273,33 @@ class TeachDb(context: Context) :
     fun queueTotals(): TeachContract.TeachQueue? {
         val a = stateGet("queue_awaiting")?.toIntOrNull() ?: return null
         val p = stateGet("queue_pushed")?.toIntOrNull() ?: return null
-        return TeachContract.TeachQueue(a, p)
+        return TeachContract.TeachQueue(
+            a, p,
+            modelName = stateGet("queue_model"),
+            classes = stateGet("queue_classes")
+                ?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
+        )
     }
 
     fun setQueueTotals(q: TeachContract.TeachQueue) {
         statePut("queue_awaiting", q.awaiting.toString())
         statePut("queue_pushed", q.pushed.toString())
+        // The optional model news rides the same state keys (the
+        // pairing wipe clears every 'queue_%' key, these included).
+        // Written exactly as the latest queue message stated it:
+        // a message without the fields clears them — the detector
+        // isn't saying, so the phone doesn't keep claiming.
+        statePut("queue_model", q.modelName)
+        statePut("queue_classes",
+            q.classes.takeIf { it.isNotEmpty() }?.joinToString(","))
     }
+
+    /** The waiting count the pile-up notification last posted, or
+     *  -1 when none is posted (v0.4.7, TeachNotify's dedupe state —
+     *  persisted so a re-post decision survives the app dying). */
+    var notifyLastCount: Int
+        get() = stateGet("notify_last_count")?.toIntOrNull() ?: -1
+        set(v) = statePut("notify_last_count", if (v < 0) null else v.toString())
 
     var lastSyncAt: String?
         get() = stateGet("last_sync_at")

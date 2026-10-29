@@ -10,8 +10,7 @@ import kotlin.concurrent.thread
  * due with network available. Declared in the manifest with
  * android:permission="android.permission.BIND_JOB_SERVICE" — that
  * is the system's bind guard on the service, NOT an app
- * uses-permission; the app still requests exactly three
- * permissions.
+ * uses-permission.
  */
 class NightlyUpdateJobService : JobService() {
 

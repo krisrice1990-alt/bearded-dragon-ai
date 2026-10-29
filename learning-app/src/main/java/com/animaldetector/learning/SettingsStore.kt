@@ -83,6 +83,13 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean("update_auto_enabled", true)
         set(v) = prefs.edit().putBoolean("update_auto_enabled", v).apply()
 
+    /** v0.4.7: the notification permission has been asked once
+     *  (MainActivity) — a refusal is final in-app; system settings
+     *  can still grant it later. */
+    var notifyPermissionAsked: Boolean
+        get() = prefs.getBoolean("notify_permission_asked", false)
+        set(v) = prefs.edit().putBoolean("notify_permission_asked", v).apply()
+
     /** Epoch millis of the last update CHECK (automatic or manual);
      *  null when no check has ever run. -1 is the stored "never".
      *  Since v0.4.4 this is recorded for the Settings "last checked"

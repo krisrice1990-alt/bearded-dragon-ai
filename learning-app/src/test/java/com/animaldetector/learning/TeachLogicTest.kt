@@ -157,6 +157,17 @@ class TeachLogicTest {
         assertNull(TeachLogic.answerStateLabel(TeachState.READY, null))
     }
 
+    @Test fun answerSummaryWords() {
+        assertEquals("You said: yes — that's Biscuit",
+            TeachLogic.answerSummary(TeachContract.VERDICT_YES, "Biscuit"))
+        assertEquals("You said: not Biscuit",
+            TeachLogic.answerSummary(TeachContract.VERDICT_NO, "Biscuit"))
+        assertEquals("You drew the box",
+            TeachLogic.answerSummary(TeachContract.VERDICT_BOXED, "Biscuit"))
+        assertNull(TeachLogic.answerSummary(null, "Biscuit"))
+        assertNull(TeachLogic.answerSummary("shrug", "Biscuit"))
+    }
+
     // -- stale pairing ---------------------------------------------------------
 
     @Test fun stalePairingSignal() {

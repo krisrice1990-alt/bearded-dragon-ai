@@ -245,7 +245,51 @@ object TeachContract {
 
     // -- Queue state (downlink, SPEC §4.3) -------------------------------
 
-    data class TeachQueue(val awaiting: Int, val pushed: Int)
+    data class TeachQueue(
+        val awaiting: Int,
+        val pushed: Int,
+        // v0.4.7: OPTIONAL model news, read tolerantly (the same
+        // phone-side reading choice as question meta: unknown or
+        // absent fields never blank the totals). No add-on sends
+        // these yet — when one does, the phone can finally say
+        // which model is running and everything it can recognise
+        // (ProgressLogic.lookingForText). Absent ⇒ null/empty, and
+        // the screen says the detector didn't tell the phone.
+        val modelName: String? = null,
+        val classes: List<String> = emptyList()
+    )
+
+    /** The string elements of a JSON array field, tolerantly: the
+     *  array's `[...]` span is bracket-matched, then every quoted
+     *  string inside it is taken in order. Absent or unparseable
+     *  ⇒ empty (never an error — see the reading choice above). */
+    private fun strArrayField(json: String, key: String): List<String> {
+        val keyIdx = json.indexOf("\"$key\"")
+        if (keyIdx < 0) return emptyList()
+        val colon = json.indexOf(':', keyIdx)
+        if (colon < 0) return emptyList()
+        // The value itself must be the array — a `[` belonging to
+        // some LATER field is not this field's value.
+        val open = colon + 1 + json.substring(colon + 1).indexOfFirst { !it.isWhitespace() }
+        if (open >= json.length || json[open] != '[') return emptyList()
+        var depth = 0
+        var close = -1
+        for (i in open until json.length) {
+            when (json[i]) {
+                '[' -> depth++
+                ']' -> {
+                    depth--
+                    if (depth == 0) { close = i; break }
+                }
+            }
+        }
+        if (close < 0) return emptyList()
+        val inner = json.substring(open + 1, close)
+        return Regex("\"((?:[^\"\\\\]|\\\\.)*)\"").findAll(inner)
+            .map { it.groupValues[1] }
+            .filter { it.isNotBlank() }
+            .toList()
+    }
 
     fun parseQueue(json: String): TeachQueue? {
         if (JsonRead.strField(json, "type") != "teach_queue") return null
@@ -253,7 +297,11 @@ object TeachContract {
         val awaiting = JsonRead.intField(json, "awaiting") ?: return null
         val pushed = JsonRead.intField(json, "pushed") ?: return null
         if (awaiting < 0 || pushed < 0) return null
-        return TeachQueue(awaiting.toInt(), pushed.toInt())
+        return TeachQueue(
+            awaiting.toInt(), pushed.toInt(),
+            modelName = JsonRead.strField(json, "model")?.takeIf { it.isNotBlank() },
+            classes = strArrayField(json, "classes").distinct()
+        )
     }
 
     // -- Answer (uplink, SPEC §4.4) ---------------------------------------

@@ -122,6 +122,10 @@ class TeachListActivity : Activity() {
     override fun onResume() {
         super.onResume()
         TeachEvents.add(changeListener)
+        // v0.4.7: opening the list answers the pile-up notification —
+        // it has done its job. If the pile is still there when the
+        // next check finishes, the count-change rule decides anew.
+        TeachNotifier.clear(this)
         val db = TeachDb(this)
         db.orphanSweep()
         db.close()
@@ -252,6 +256,15 @@ class TeachListActivity : Activity() {
                     cardRow.addView(text(
                         TeachLogic.confidenceText(row.confidence, pairing.petDisplay()),
                         13.5f, Ui.DIM))
+                }
+                // v0.4.7: on an answered row, the user's own answer
+                // sits beside the AI's confidence — what the AI
+                // thought vs what the owner said, at a glance.
+                val answerSummary = if (!row.requested) {
+                    TeachLogic.answerSummary(row.verdict, pairing.petDisplay())
+                } else null
+                if (answerSummary != null) {
+                    cardRow.addView(text(answerSummary, 13.5f, Ui.PRIMARY))
                 }
                 if (stateLabel != null) {
                     val chipRow = LinearLayout(this@TeachListActivity).apply {

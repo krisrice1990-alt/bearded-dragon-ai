@@ -10,6 +10,11 @@
          downloaded update (user-confirmed in the installer dialog; Android
          also gates this behind its per-app "install unknown apps" toggle). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Notifications (v0.4.7): ONLY the teach pile-up nudge — one
+         notification when unanswered teach questions pile up, with
+         the count. Asked once at runtime on Android 13+; nothing
+         else is ever notified, and system settings can revoke it. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".LearningApp"
@@ -47,8 +52,7 @@
         <activity android:name=".SettingsActivity" android:exported="false" />
         <!-- Nightly background update check (v0.4.4, JobScheduler).
              BIND_JOB_SERVICE is the system's bind guard on the
-             service, not an app permission: the app still requests
-             exactly the three uses-permissions above. -->
+             service, not an app permission. -->
         <service
             android:name=".NightlyUpdateJobService"
             android:exported="false"

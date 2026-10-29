@@ -146,6 +146,29 @@ class TeachContractTest {
         assertNull(TeachContract.parseQueue("{\"awaiting\":1}"))
     }
 
+    @Test fun queueParseModelNews() {
+        // The optional v0.4.7 fields, when an add-on sends them.
+        val q = TeachContract.parseQueue(
+            "{\"type\":\"teach_queue\",\"version\":1,\"awaiting\":3,\"pushed\":3," +
+                "\"model\":\"spike-local-v2\"," +
+                "\"classes\":[\"bearded_dragon\",\"heating_lamp\",\"rock\",\"stick\"]}")
+        assertEquals("spike-local-v2", q?.modelName)
+        assertEquals(
+            listOf("bearded_dragon", "heating_lamp", "rock", "stick"), q?.classes)
+        // Duplicates collapse; blanks drop; order is the sender's.
+        val dup = TeachContract.parseQueue(
+            "{\"type\":\"teach_queue\",\"version\":1,\"awaiting\":1,\"pushed\":1," +
+                "\"classes\":[\"rock\",\"rock\",\"\",\"stick\"]}")
+        assertEquals(listOf("rock", "stick"), dup?.classes)
+        // Malformed model news never blanks the totals.
+        val bad = TeachContract.parseQueue(
+            "{\"type\":\"teach_queue\",\"version\":1,\"awaiting\":2,\"pushed\":2," +
+                "\"model\":42,\"classes\":\"rock\"}")
+        assertEquals(2, bad?.awaiting)
+        assertNull(bad?.modelName)
+        assertEquals(emptyList<String>(), bad?.classes)
+    }
+
     @Test fun answerJsonYesAndNoHaveNoBox() {
         val yes = TeachContract.answerJson("tok", id, "yes", null, "2026-10-27T12:00:00Z")
         assertTrue(yes.contains("\"type\":\"teach_answer\""))
