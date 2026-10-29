@@ -437,4 +437,57 @@ class TeachLogicTest {
         assertEquals("The detector didn't send a picture — try again",
             TeachLogic.REQUEST_TIMEOUT_NOTE)
     }
+
+    // -- post-check sweep (v0.4.8) ------------------------------------------
+
+    private fun sweepRow(
+        id: String,
+        state: String = TeachState.READY,
+        requested: Boolean = false,
+        withdrawn: Boolean = false,
+    ) = TeachLogic.SweepRow(id, state, requested, withdrawn)
+
+    @Test fun sweepDropsWaitingRowsThatNeverArrived() {
+        val rows = listOf(
+            sweepRow("gone1"),
+            sweepRow("gone2", TeachState.AWAITING_META),
+            sweepRow("gone3", TeachState.AWAITING_FRAME),
+            sweepRow("gone4", TeachState.UNOPENABLE),
+            sweepRow("live1"),
+        )
+        assertEquals(
+            listOf("gone1", "gone2", "gone3", "gone4"),
+            TeachLogic.sweepCandidates(rows, setOf("live1")))
+    }
+
+    @Test fun sweepNeverTouchesAnswersRequestedOrWithdrawn() {
+        val rows = listOf(
+            sweepRow("a1", TeachState.ANSWERED_PENDING),
+            sweepRow("a2", TeachState.ANSWER_SENT),
+            sweepRow("a3", TeachState.ANSWER_FAILED),
+            sweepRow("r1", TeachState.READY, requested = true),
+            sweepRow("w1", TeachState.READY, withdrawn = true),
+        )
+        assertTrue(TeachLogic.sweepCandidates(rows, emptySet()).isEmpty())
+    }
+
+    @Test fun sweepWithEverythingLiveDropsNothing() {
+        val rows = listOf(sweepRow("q1"), sweepRow("q2"))
+        assertTrue(
+            TeachLogic.sweepCandidates(rows, setOf("q1", "q2")).isEmpty())
+    }
+
+    @Test fun trackerLiveIdsAndQueueFlag() {
+        val t = SyncTracker()
+        assertFalse(t.hasQueue())
+        assertTrue(t.liveIds().isEmpty())
+        t.onQuestion("q1", tombstone = false)
+        t.onMeta("q1", tombstone = false)
+        t.onMeta("q2", tombstone = false)
+        assertEquals(setOf("q1", "q2"), t.liveIds())
+        t.onQuestion("q1", tombstone = true)
+        assertEquals(setOf("q2"), t.liveIds())
+        t.onQueue(7)
+        assertTrue(t.hasQueue())
+    }
 }

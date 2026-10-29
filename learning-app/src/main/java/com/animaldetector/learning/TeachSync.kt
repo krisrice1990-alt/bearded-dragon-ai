@@ -301,6 +301,30 @@ object TeachSync {
                         lastMessageAt = System.currentTimeMillis()
                     }
                 }
+                // Post-check reconciliation (v0.4.8): if this run
+                // heard the queue message, its live set is what the
+                // add-on still publishes. Any waiting question of
+                // ours that never arrived is gone on the HA side —
+                // drop it, so a retraction lost across an add-on
+                // restart cannot leave a zombie question behind.
+                // (TeachLogic.sweepCandidates holds the safety
+                // rules: answers, requested pictures and withdrawn
+                // shells are never swept.)
+                if (session.tracker.hasQueue()) {
+                    val stale = TeachLogic.sweepCandidates(
+                        db.all().map {
+                            TeachLogic.SweepRow(
+                                it.questionId, it.state, it.requested,
+                                it.withdrawn)
+                        },
+                        session.tracker.liveIds())
+                    if (stale.isNotEmpty()) {
+                        stale.forEach { db.delete(it) }
+                        AppLog.log("teach",
+                            "check swept ${stale.size} question(s) " +
+                                "the detector no longer has")
+                    }
+                }
             }
             db.lastSyncAt = IsoTime.nowIso()
             db.lastSyncError = null

@@ -59,6 +59,33 @@ object TeachLogic {
         else -> TombstoneAction.DROP_ALL
     }
 
+    /** One local teach row, reduced to what the sweep decides on. */
+    data class SweepRow(
+        val id: String,
+        val state: String,
+        val requested: Boolean,
+        val withdrawn: Boolean,
+    )
+
+    /** Post-check reconciliation (v0.4.8): after a run that heard the
+     *  queue message, a local question still in a waiting state whose
+     *  id never arrived this run is one the add-on no longer
+     *  publishes — answered or deleted on the HA side, its retraction
+     *  missed (the add-on's sync forgets its published set across
+     *  restarts, so a tombstone can be lost for good). Dropping it
+     *  here is safe: anything still live is retained and arrives
+     *  again next check, and rows carrying the owner's work — an
+     *  answer in any state, a picture the owner requested, a
+     *  withdrawn answer shell — are never swept. */
+    fun sweepCandidates(rows: List<SweepRow>, liveIds: Set<String>): List<String> =
+        rows.filter { row ->
+            row.id !in liveIds && !row.requested && !row.withdrawn &&
+                (row.state == TeachState.AWAITING_META ||
+                    row.state == TeachState.AWAITING_FRAME ||
+                    row.state == TeachState.READY ||
+                    row.state == TeachState.UNOPENABLE)
+        }.map { it.id }
+
     /** The answer state a question row is in, for tombstone decisions:
      *  the row's state when it is an answer state, else null. */
     fun answerStateOf(rowState: String): String? = when (rowState) {
@@ -373,6 +400,15 @@ class SyncTracker {
 
     /** Distinct live pairs received this run (both halves, not withdrawn). */
     fun livePairs(): Int = questionPayloads.intersect(metaPayloads).size
+
+    /** Ids that arrived this run on either half and were not
+     *  tombstoned — the live set exactly as this run saw it. */
+    fun liveIds(): Set<String> = questionPayloads union metaPayloads
+
+    /** Whether any queue message arrived this run. A run that heard
+     *  one holds the add-on's current totals, so its live set is a
+     *  meaningful picture of what the add-on still publishes. */
+    fun hasQueue(): Boolean = latestPushed != null
 
     fun isComplete(): Boolean {
         val pushed = latestPushed ?: return false

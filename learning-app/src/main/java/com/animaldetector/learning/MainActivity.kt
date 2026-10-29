@@ -287,12 +287,17 @@ class MainActivity : Activity() {
         }
         val tdb = TeachDb(this)
         val teachRows = tdb.all()
+        // The detector's own waiting total rides every check; when
+        // it is known, IT is the number shown (badge + Home tile), so
+        // the phone tells the same story as the panel. The phone's
+        // own row count is only the pre-first-check fallback.
+        val teachTotal = tdb.queueTotals()?.awaiting
         tdb.close()
         val teachWaiting = teachRows.count {
             !it.withdrawn && it.state == TeachState.READY
         }
-        renderProgress(lessonRows, teachRows)
-        if (::tabs.isInitialized) tabs.updateBadges(teachWaiting, waiting)
+        renderProgress(lessonRows, teachRows, teachTotal)
+        if (::tabs.isInitialized) tabs.updateBadges(teachTotal ?: teachWaiting, waiting)
         if (!settings.v2IntroShown && settings.pairing() == null &&
             (settings.hasLegacySettings())) {
             introBanner.visibility = View.VISIBLE
@@ -308,7 +313,8 @@ class MainActivity : Activity() {
      * same pure ProgressLogic, over the same stored records —
      * nothing about the data changed, only where it is shown.
      */
-    private fun renderProgress(lessonRows: List<Example>, teachRows: List<TeachQuestion>) {
+    private fun renderProgress(lessonRows: List<Example>, teachRows: List<TeachQuestion>,
+                               teachTotal: Int? = null) {
         val lessons = ProgressLogic.lessonCounts(lessonRows)
         val teach = ProgressLogic.teachCounts(teachRows)
         with(Ui) {
@@ -327,7 +333,7 @@ class MainActivity : Activity() {
             lessonsTiles.addView(row2)
 
             teachTiles.removeAllViews()
-            teachTiles.addView(stat(teach.waiting.toString(), "Questions waiting for you",
+            teachTiles.addView(stat((teachTotal ?: teach.waiting).toString(), "Questions waiting for you",
                 iconRes("ic_teach"), Ui.PRIMARY))
             teachTiles.addView(stat(teach.onTheirWay.toString(), "Answers on their way",
                 iconRes("ic_send"), Ui.AMBER))
