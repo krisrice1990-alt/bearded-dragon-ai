@@ -2,6 +2,7 @@ package com.animaldetector.learning
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
@@ -12,6 +13,7 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import java.io.File
 
 /**
@@ -36,6 +38,14 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // PackageInstaller result for an in-app update (v0.4.9): this
+        // instance only exists to handle the result, so deal with it
+        // and close.
+        if (intent?.action == UpdateInstaller.ACTION_UPDATE_STATUS) {
+            handleUpdateStatus(intent)
+            finish()
+            return
+        }
         settings = SettingsStore(this)
         // v0.4.7: the pile-up notification needs the notification
         // permission on Android 13+. Asked once, here on Home; a
@@ -185,6 +195,41 @@ class MainActivity : Activity() {
     }
 
     /** Store a pairing delivered by the panel button/link, then verify it. */
+    @Suppress("DEPRECATION")
+    private fun handleUpdateStatus(intent: Intent) {
+        val statusCode = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -999)
+        when (statusCode) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                if (confirm != null) {
+                    // Launch Android's confirmation from THIS activity —
+                    // launching it from the application context is the
+                    // pattern behind the prompt silently never appearing.
+                    try {
+                        startActivity(confirm)
+                    } catch (e: Exception) {
+                        Toast.makeText(this, "Update is ready — open Connection & updates → Updates to install it.", Toast.LENGTH_LONG).show()
+                    }
+                } else {
+                    Toast.makeText(this, "Update is ready — open Connection & updates → Updates to install it.", Toast.LENGTH_LONG).show()
+                }
+            }
+            PackageInstaller.STATUS_SUCCESS -> {
+                UpdateInstaller.recordResult(this, statusCode, null)
+                Toast.makeText(this, "Update installed.", Toast.LENGTH_LONG).show()
+            }
+            else -> {
+                val why = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                UpdateInstaller.recordResult(this, statusCode, why)
+                Toast.makeText(
+                    this,
+                    "Update did not install" + (if (why.isNullOrBlank()) "." else ": $why"),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     private fun handlePairIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri: Uri = intent.data ?: return

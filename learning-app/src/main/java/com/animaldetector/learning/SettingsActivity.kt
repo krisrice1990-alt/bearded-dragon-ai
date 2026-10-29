@@ -292,13 +292,17 @@ class SettingsActivity : Activity() {
                 }
                 runOnUiThread {
                     updateStatus.text = "Download verified ✓ Opening the installer…"
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(ApkProvider.uriFor(file),
-                            "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (!UpdateInstaller.install(this@SettingsActivity, file)) {
+                        // Session route could not start (v0.4.9): fall
+                        // back to the old intent hand-off, as before.
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(ApkProvider.uriFor(file),
+                                "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
                     }
-                    startActivity(intent)
                     downloadButton.isEnabled = true
                 }
             } catch (e: Exception) {

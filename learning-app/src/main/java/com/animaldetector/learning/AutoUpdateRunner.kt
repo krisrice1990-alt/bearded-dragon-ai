@@ -261,6 +261,10 @@ object AutoUpdateRunner {
     }
 
     private fun fireInstaller(context: Context, file: File) {
+        // v0.4.9: the session route reports its outcome back (see
+        // UpdateInstaller). The ACTION_VIEW hand-off below is kept
+        // only as a fallback for when a session cannot even start.
+        if (UpdateInstaller.install(context, file)) return
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(ApkProvider.uriFor(file),
                 "application/vnd.android.package-archive")
