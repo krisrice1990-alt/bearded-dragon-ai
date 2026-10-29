@@ -157,6 +157,16 @@ object Ui {
             @Suppress("DEPRECATION") insets.systemWindowInsetBottom
         }
 
+    /** Top status-bar inset — the mirror of [navigationBarInsetBottom]:
+     *  edge-to-edge content also draws behind the clock unless it
+     *  lifts by this much. */
+    fun statusBarInsetTop(insets: WindowInsets): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            insets.getInsets(WindowInsets.Type.statusBars()).top
+        } else {
+            @Suppress("DEPRECATION") insets.systemWindowInsetTop
+        }
+
     /**
      * Palette tints for the framework Switch (its system default is
      * teal, off-palette): terracotta family when on, DIM when off.
@@ -180,6 +190,16 @@ object Ui {
         val scroll = ScrollView(this).apply {
             setBackgroundColor(BG)
             addView(col)
+        }
+        // v0.4.6: edge-to-edge means the flat 20dp top padding left
+        // the first card crowding the status bar (the question
+        // screen's photo card touched the clock). Lift the column
+        // by the status-bar inset, the same way the tab bar lifts
+        // clear of the navigation bar — everything sits lower and
+        // the screen balances.
+        scroll.setOnApplyWindowInsetsListener { _, insets ->
+            col.setPadding(dp(20), dp(20) + statusBarInsetTop(insets), dp(20), dp(24))
+            insets
         }
         return scroll to col
     }
