@@ -29,11 +29,12 @@ import java.util.Calendar
  *
  * What a run does ([NightlyUpdateCheck.runOnce]): re-checks the
  * switch, fetches the feed, and if a newer version exists,
- * downloads it, SHA-256-verifies it (a mismatch is deleted and
- * never staged), and STAGES the verified file for the next
- * open/resume evaluation to present (AutoUpdateRunner). It never
- * tries to open the installer from the background — Android
- * blocks background activity starts by design.
+ * records its manifest so the next open/resume shows the update
+ * banner. v0.4.14: that is ALL it does — the nightly job used to
+ * download and stage the APK overnight, and the automatic
+ * download/stage machinery is retired (check-only; the user
+ * installs from Settings). Any staged state an older version
+ * left behind is cleared, never presented.
  */
 object NightlyUpdateScheduler {
     const val JOB_ID = 20240404
@@ -114,11 +115,12 @@ object NightlyUpdateCheck {
     }
 
     /**
-     * One nightly run, on the job's own background thread. Quiet
-     * by design: switch off or nothing newer = nothing happens;
-     * a failed download or a fingerprint mismatch leaves the
-     * plain-words note in the Settings update area and stages
-     * nothing.
+     * One nightly run, on the job's own background thread.
+     * v0.4.14 check-only: record a newer version's manifest (the
+     * Home banner and the Settings update area read it) and clear
+     * any staged state left by older versions. It downloads
+     * nothing and stages nothing — installing is the user's own
+     * action in Settings.
      */
     fun runOnce(context: Context) {
         val settings = SettingsStore(context)
@@ -128,43 +130,16 @@ object NightlyUpdateCheck {
         val info = UpdateChecker.fetchManifest() ?: return
         settings.updateLastChecked = IsoTime.nowIso()
         settings.updateLastCheckAtMs = System.currentTimeMillis()
-        if (!UpdateChecker.isNewer(info, BuildInfo.VERSION_CODE)) return
-        if (settings.updateStagedVersionCode == info.versionCode &&
-            (settings.updateStagedManifestJson
-                ?.let { UpdateChecker.parseManifest(it) }
-                ?.let { stagedFile(context, it).exists() } == true)) {
-            return // this version is already staged and waiting
+        clearStaged(context, settings)
+        if (!UpdateChecker.isNewer(info, BuildInfo.VERSION_CODE)) {
+            settings.updateManifestJson = null
+            return
         }
-        try {
-            val file = UpdateChecker.downloadApk(info, stagedDir(context)) { pct ->
-                UpdateProgressNotify.progress(context, info.versionName, pct)
-            }
-            val actual = UpdateChecker.sha256Hex(file)
-            if (!AutoUpdateLogic.isVerified(info.sha256, actual)) {
-                file.delete()
-                UpdateProgressNotify.clear(context)
-                settings.updateAutoNote =
-                    "An update to v${info.versionName} was downloaded overnight, " +
-                        "but it didn't match the fingerprint (SHA-256) in the " +
-                        "update feed, so it was deleted and NOT installed. " +
-                        "The next automatic check will try again."
-                return
-            }
-            // Commit the staged state: only this file stays, and
-            // the record names it + the manifest it verified
-            // against (presentation re-verifies before offering).
-            stagedDir(context).listFiles()?.forEach {
-                if (it.name != file.name) it.delete()
-            }
-            settings.updateStagedVersionCode = info.versionCode
-            settings.updateStagedManifestJson = UpdateChecker.manifestJsonOf(info)
-            UpdateProgressNotify.clear(context)
-        } catch (e: Exception) {
-            UpdateProgressNotify.clear(context)
-            settings.updateAutoNote =
-                "An update to v${info.versionName} couldn't be downloaded " +
-                    "overnight (${e.message ?: "connection lost"}). Nothing " +
-                    "was installed; the next automatic check will try again."
-        }
+        settings.updateManifestJson = UpdateChecker.manifestJsonOf(info)
+        settings.updateAutoNote =
+            "Update v${info.versionName} is available. Automatic " +
+                "updates only check — nothing has been downloaded. " +
+                "To install it, tap “Download & install update” " +
+                "in Settings when you're ready."
     }
 }

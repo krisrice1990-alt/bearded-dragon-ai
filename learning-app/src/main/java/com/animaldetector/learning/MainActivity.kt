@@ -70,8 +70,8 @@ class MainActivity : Activity() {
                     progressShowing = false
                     updateProgressBar.visibility = View.GONE
                     // Hide the banner only if it is still showing
-                    // progress text — the update-known banner (e.g.
-                    // "tap to install") is not the poll's to hide.
+                    // progress text — the update-known banner is not
+                    // the poll's to hide.
                     if (bannerIsProgress) {
                         bannerIsProgress = false
                         updateBanner.visibility = View.GONE
@@ -161,12 +161,12 @@ class MainActivity : Activity() {
             updateBanner = banner("", Ui.AMBER)
             updateBanner.visibility = View.GONE
             updateBanner.setOnClickListener {
-                // v0.4.13: the tap IS the install decision. If the
-                // verified download is waiting, install it now;
-                // otherwise open Settings (notes + the manual path).
-                if (!AutoUpdateRunner.installReady(this@MainActivity)) {
-                    startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
-                }
+                // v0.4.14: the banner only ANNOUNCES an update the
+                // automatic check found. Installing is the user's
+                // own action — the tap opens Settings, where the
+                // "Download & install update" button lives. The
+                // banner itself never downloads or installs.
+                startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
             }
             col.addView(updateBanner)
             updateProgressBar = ProgressBar(
@@ -468,7 +468,7 @@ class MainActivity : Activity() {
 
     private fun showUpdateBanner(info: UpdateInfo) {
         bannerIsProgress = false
-        updateBanner.text = "⬆ Update available: v${info.versionName} — tap to install"
+        updateBanner.text = "⬆ Update available: v${info.versionName} — tap to install in Settings"
         updateBanner.visibility = View.VISIBLE
     }
 
