@@ -7,11 +7,14 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -35,6 +38,41 @@ class MainActivity : Activity() {
     private lateinit var teachTiles: LinearLayout
     private lateinit var introBanner: TextView
     private lateinit var updateBanner: TextView
+    private lateinit var updateProgressBar: ProgressBar
+    private val updateProgressHandler = Handler(Looper.getMainLooper())
+    private var progressShowing = false
+
+    // Update progress on Home (v0.4.12): while an update downloads
+    // or installs, the banner carries the phase in words and the
+    // bar under it fills. Before this, Home showed nothing during
+    // an automatic update — progress lived only in a notification
+    // (invisible without the notification permission), and the
+    // install phase had no progress anywhere.
+    private val updateProgressPoll = object : Runnable {
+        override fun run() {
+            if (::updateProgressBar.isInitialized) {
+                val state = UpdateProgressState
+                if (state.phase != UpdateProgressState.Phase.IDLE) {
+                    progressShowing = true
+                    updateBanner.text = "${state.label} v${state.versionName}…" +
+                        if (state.percent >= 0) " ${state.percent}%" else ""
+                    updateBanner.visibility = View.VISIBLE
+                    updateProgressBar.visibility = View.VISIBLE
+                    if (state.percent >= 0) {
+                        updateProgressBar.isIndeterminate = false
+                        updateProgressBar.progress = state.percent
+                    } else {
+                        updateProgressBar.isIndeterminate = true
+                    }
+                } else if (progressShowing) {
+                    progressShowing = false
+                    updateProgressBar.visibility = View.GONE
+                    updateBanner.visibility = View.GONE
+                }
+            }
+            updateProgressHandler.postDelayed(this, 500)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -118,6 +156,12 @@ class MainActivity : Activity() {
                 startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
             }
             col.addView(updateBanner)
+            updateProgressBar = ProgressBar(
+                this@MainActivity, null,
+                android.R.attr.progressBarStyleHorizontal)
+            updateProgressBar.max = 100
+            updateProgressBar.visibility = View.GONE
+            col.addView(updateProgressBar)
             val statusCard = card()
             statusText = text("…", 15f)
             statusCard.addView(statusText)
@@ -179,6 +223,8 @@ class MainActivity : Activity() {
         AutoUpdateRunner.updateKnownListener = { info ->
             runOnUiThread { showUpdateBanner(info) }
         }
+        updateProgressHandler.removeCallbacks(updateProgressPoll)
+        updateProgressHandler.post(updateProgressPoll)
         AutoUpdateRunner.evaluate(this)
         // Auto-send on app open (offline queue drains itself).
         SendRunner.kick(this) { refreshHome() }
@@ -191,6 +237,7 @@ class MainActivity : Activity() {
         // that lands later still leaves the cached manifest, which
         // the next resume (or Settings) surfaces.
         AutoUpdateRunner.updateKnownListener = null
+        updateProgressHandler.removeCallbacks(updateProgressPoll)
         super.onPause()
     }
 

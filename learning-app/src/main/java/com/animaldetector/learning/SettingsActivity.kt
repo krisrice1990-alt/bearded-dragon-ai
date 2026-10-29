@@ -3,6 +3,8 @@ package com.animaldetector.learning
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.widget.Button
 import android.widget.ProgressBar
@@ -33,6 +35,44 @@ class SettingsActivity : Activity() {
     private lateinit var autoNoteText: TextView
     private lateinit var downloadButton: Button
     private var availableUpdate: UpdateInfo? = null
+
+    // Install progress in Settings (v0.4.12): the bar below was
+    // driven by the manual download and then hidden the moment the
+    // install started — the install itself showed nothing. Now the
+    // shared UpdateProgressState drives the same bar through the
+    // install phase (and through a background update's phases when
+    // Settings happens to be open). The manual download keeps
+    // driving the bar itself while it runs (manualDownloadActive).
+    private val updateStateHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var manualDownloadActive = false
+    private var stateWasActive = false
+    private val updateStatePoll = object : Runnable {
+        override fun run() {
+            if (::updateProgress.isInitialized && !manualDownloadActive) {
+                val state = UpdateProgressState
+                if (state.phase != UpdateProgressState.Phase.IDLE) {
+                    stateWasActive = true
+                    updateStatus.text = "${state.label} v${state.versionName}…" +
+                        if (state.percent >= 0) " ${state.percent}%" else ""
+                    updateProgress.visibility = View.VISIBLE
+                    if (state.percent >= 0) {
+                        updateProgress.isIndeterminate = false
+                        updateProgress.progress = state.percent
+                    } else {
+                        updateProgress.isIndeterminate = true
+                    }
+                } else if (stateWasActive) {
+                    stateWasActive = false
+                    updateProgress.visibility = View.GONE
+                    // The outcome (installed / cancelled / failed)
+                    // was recorded as the auto note — show it here.
+                    refreshAutoNote()
+                }
+            }
+            updateStateHandler.postDelayed(this, 500)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,6 +169,8 @@ class SettingsActivity : Activity() {
         super.onResume()
         refreshConnection()
         refreshAutoNote()
+        updateStateHandler.removeCallbacks(updateStatePoll)
+        updateStateHandler.post(updateStatePoll)
         if (::tabs.isInitialized) {
             val ldb = LearningDb(this)
             val lessons = QueueLogic.waitingCount(ldb.all())
@@ -138,6 +180,11 @@ class SettingsActivity : Activity() {
             tdb.close()
             tabs.updateBadges(teach, lessons)
         }
+    }
+
+    override fun onPause() {
+        updateStateHandler.removeCallbacks(updateStatePoll)
+        super.onPause()
     }
 
     /** Send the app log's newest part through the system share
@@ -281,6 +328,7 @@ class SettingsActivity : Activity() {
             return
         }
         downloadButton.isEnabled = false
+        manualDownloadActive = true
         updateStatus.text = "Downloading v${info.versionName}… 0%"
         updateProgress.progress = 0
         updateProgress.isIndeterminate = false
@@ -308,11 +356,14 @@ class SettingsActivity : Activity() {
                             "happening, tell Kris's Muse.")
                 }
                 runOnUiThread {
-                    updateProgress.visibility = View.GONE
+                    manualDownloadActive = false
                     updateStatus.text = "Download verified ✓ Opening the installer…"
-                    if (!UpdateInstaller.install(this@SettingsActivity, file)) {
+                    if (!UpdateInstaller.install(
+                            this@SettingsActivity, file, info.versionName)) {
                         // Session route could not start (v0.4.9): fall
                         // back to the old intent hand-off, as before.
+                        // It has no progress — hide the bar.
+                        updateProgress.visibility = View.GONE
                         val intent = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(ApkProvider.uriFor(file),
                                 "application/vnd.android.package-archive")
@@ -321,10 +372,14 @@ class SettingsActivity : Activity() {
                         }
                         startActivity(intent)
                     }
+                    // On the session route the bar stays up: the
+                    // state poll now mirrors the install phase into
+                    // it until the session finishes (v0.4.12).
                     downloadButton.isEnabled = true
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    manualDownloadActive = false
                     updateProgress.visibility = View.GONE
                     updateStatus.text = "Update download failed: ${e.message}"
                     downloadButton.isEnabled = true

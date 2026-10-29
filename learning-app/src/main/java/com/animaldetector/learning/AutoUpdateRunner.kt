@@ -173,7 +173,7 @@ object AutoUpdateRunner {
             settings.updateOfferedVersionCode, info.versionCode)
         NightlyUpdateCheck.clearStaged(context, settings)
         settings.updateAutoNote = null
-        fireInstaller(context, dest)
+        fireInstaller(context, dest, info.versionName)
     }
 
     private fun surfaceCached(settings: SettingsStore) {
@@ -254,8 +254,12 @@ object AutoUpdateRunner {
             settings.updateOfferedVersionCode = AutoUpdateLogic.recordOffered(
                 settings.updateOfferedVersionCode, info.versionCode)
             settings.updateAutoNote = null
-            fireInstaller(context, file)
-            UpdateProgressNotify.clear(context)
+            // No progress clear here (v0.4.12): when the session
+            // route takes the install, its session callback owns
+            // clearing the progress when the install finishes —
+            // clearing here would erase the install bar the moment
+            // it appears.
+            fireInstaller(context, file, info.versionName)
         } catch (e: Exception) {
             UpdateProgressNotify.clear(context)
             settings.updateAutoNote =
@@ -265,11 +269,15 @@ object AutoUpdateRunner {
         }
     }
 
-    private fun fireInstaller(context: Context, file: File) {
+    private fun fireInstaller(context: Context, file: File, versionName: String) {
         // v0.4.9: the session route reports its outcome back (see
         // UpdateInstaller). The ACTION_VIEW hand-off below is kept
         // only as a fallback for when a session cannot even start.
-        if (UpdateInstaller.install(context, file)) return
+        // v0.4.12: the session route also drives the install
+        // progress and clears it when the session finishes; the
+        // fallback has no progress, so clear what the download left.
+        if (UpdateInstaller.install(context, file, versionName)) return
+        UpdateProgressNotify.clear(context)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(ApkProvider.uriFor(file),
                 "application/vnd.android.package-archive")
