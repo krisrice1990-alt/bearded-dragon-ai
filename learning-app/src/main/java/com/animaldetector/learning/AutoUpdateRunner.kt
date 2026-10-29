@@ -235,12 +235,15 @@ object AutoUpdateRunner {
             return
         }
         try {
-            val file = UpdateChecker.downloadApk(info, File(context.cacheDir, "updates")) {}
+            val file = UpdateChecker.downloadApk(info, File(context.cacheDir, "updates")) { pct ->
+                UpdateProgressNotify.progress(context, info.versionName, pct)
+            }
             val actual = UpdateChecker.sha256Hex(file)
             if (!AutoUpdateLogic.installDecision(
                     info, BuildInfo.VERSION_CODE,
                     settings.updateOfferedVersionCode, actual)) {
                 file.delete()
+                UpdateProgressNotify.clear(context)
                 settings.updateAutoNote =
                     "An automatic update to v${info.versionName} was downloaded, " +
                         "but it didn't match the fingerprint (SHA-256) in the " +
@@ -252,7 +255,9 @@ object AutoUpdateRunner {
                 settings.updateOfferedVersionCode, info.versionCode)
             settings.updateAutoNote = null
             fireInstaller(context, file)
+            UpdateProgressNotify.clear(context)
         } catch (e: Exception) {
+            UpdateProgressNotify.clear(context)
             settings.updateAutoNote =
                 "An automatic update to v${info.versionName} couldn't be " +
                     "downloaded (${e.message ?: "connection lost"}). Nothing " +

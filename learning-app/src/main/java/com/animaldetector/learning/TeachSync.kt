@@ -226,11 +226,21 @@ object TeachSync {
                 client.connect()
                 val session = Session(pairing, db, fingerprint)
                 val collect: (MqttPackets.IncomingPublish) -> Unit = { session.handle(it) }
-                for (filter in TeachContract.sessionFilters(pairing.node)) {
-                    client.subscribe(filter, collect)
-                }
-                // Publish pending answers on this same connection,
-                // subscriptions already up (the lessons pattern).
+                val filters = TeachContract.sessionFilters(pairing.node)
+                val ackFilter = TeachContract.ackFilter(pairing.node)
+                // Answers first (v0.4.11): the ack subscription goes
+                // up, pending answers go out, and only then do the
+                // bulk question/meta subscriptions happen. The old
+                // order subscribed to everything first — and on a
+                // weak connection the meta subscription's SUBACK
+                // timeout aborted the run BEFORE any answer was
+                // published, so answers sat "waiting to send" check
+                // after check (owner's log, 2026-10-29). Acks can't
+                // be missed in this order — their subscription
+                // predates the publishes — and a published-but-
+                // unacked answer is republished by a later run
+                // (pendingAnswers covers ANSWER_SENT too).
+                client.subscribe(ackFilter, collect)
                 for (row in db.pendingAnswers()) {
                     if (db.fingerprint() != fingerprint) throw AbortRun()
                     val verdict = row.verdict ?: continue
@@ -243,6 +253,9 @@ object TeachSync {
                     db.markAnswerPublished(row.questionId)
                     session.awaitingAck.add(row.questionId)
                     session.lastPublishAt = System.currentTimeMillis()
+                }
+                for (filter in filters) {
+                    if (filter != ackFilter) client.subscribe(filter, collect)
                 }
                 // Teach on demand: reconcile an outstanding picture
                 // request before pumping — retire it if its deadline

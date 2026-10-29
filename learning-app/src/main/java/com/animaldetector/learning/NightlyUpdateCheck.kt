@@ -136,10 +136,13 @@ object NightlyUpdateCheck {
             return // this version is already staged and waiting
         }
         try {
-            val file = UpdateChecker.downloadApk(info, stagedDir(context)) {}
+            val file = UpdateChecker.downloadApk(info, stagedDir(context)) { pct ->
+                UpdateProgressNotify.progress(context, info.versionName, pct)
+            }
             val actual = UpdateChecker.sha256Hex(file)
             if (!AutoUpdateLogic.isVerified(info.sha256, actual)) {
                 file.delete()
+                UpdateProgressNotify.clear(context)
                 settings.updateAutoNote =
                     "An update to v${info.versionName} was downloaded overnight, " +
                         "but it didn't match the fingerprint (SHA-256) in the " +
@@ -155,7 +158,9 @@ object NightlyUpdateCheck {
             }
             settings.updateStagedVersionCode = info.versionCode
             settings.updateStagedManifestJson = UpdateChecker.manifestJsonOf(info)
+            UpdateProgressNotify.clear(context)
         } catch (e: Exception) {
+            UpdateProgressNotify.clear(context)
             settings.updateAutoNote =
                 "An update to v${info.versionName} couldn't be downloaded " +
                     "overnight (${e.message ?: "connection lost"}). Nothing " +

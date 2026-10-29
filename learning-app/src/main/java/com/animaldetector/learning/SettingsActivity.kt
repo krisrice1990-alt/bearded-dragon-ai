@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
+import android.widget.ProgressBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -28,6 +29,7 @@ class SettingsActivity : Activity() {
     private lateinit var connText: TextView
     private lateinit var checkResult: TextView
     private lateinit var updateStatus: TextView
+    private lateinit var updateProgress: ProgressBar
     private lateinit var autoNoteText: TextView
     private lateinit var downloadButton: Button
     private var availableUpdate: UpdateInfo? = null
@@ -90,6 +92,12 @@ class SettingsActivity : Activity() {
             updCard.addView(autoNoteText)
             updateStatus = text("", 15f)
             updCard.addView(updateStatus)
+            updateProgress = ProgressBar(
+                this@SettingsActivity, null,
+                android.R.attr.progressBarStyleHorizontal)
+            updateProgress.max = 100
+            updateProgress.visibility = View.GONE
+            updCard.addView(updateProgress)
             updCard.addView(secondaryButton(
                 "Check for updates", iconRes = iconRes("ic_refresh")) { checkForUpdates(manual = true) })
             downloadButton = primaryButton(
@@ -274,12 +282,21 @@ class SettingsActivity : Activity() {
         }
         downloadButton.isEnabled = false
         updateStatus.text = "Downloading v${info.versionName}… 0%"
+        updateProgress.progress = 0
+        updateProgress.isIndeterminate = false
+        updateProgress.visibility = View.VISIBLE
         thread {
             try {
                 val file = UpdateChecker.downloadApk(info, File(cacheDir, "updates")) { pct ->
                     runOnUiThread {
                         updateStatus.text = "Downloading v${info.versionName}… " +
                             if (pct >= 0) "$pct%" else "…"
+                        if (pct >= 0) {
+                            updateProgress.isIndeterminate = false
+                            updateProgress.progress = pct
+                        } else {
+                            updateProgress.isIndeterminate = true
+                        }
                     }
                 }
                 val actual = UpdateChecker.sha256Hex(file)
@@ -291,6 +308,7 @@ class SettingsActivity : Activity() {
                             "happening, tell Kris's Muse.")
                 }
                 runOnUiThread {
+                    updateProgress.visibility = View.GONE
                     updateStatus.text = "Download verified ✓ Opening the installer…"
                     if (!UpdateInstaller.install(this@SettingsActivity, file)) {
                         // Session route could not start (v0.4.9): fall
@@ -307,6 +325,7 @@ class SettingsActivity : Activity() {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    updateProgress.visibility = View.GONE
                     updateStatus.text = "Update download failed: ${e.message}"
                     downloadButton.isEnabled = true
                 }
