@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private lateinit var updateProgressBar: ProgressBar
     private val updateProgressHandler = Handler(Looper.getMainLooper())
     private var progressShowing = false
+    private var bannerIsProgress = false
 
     // Update progress on Home (v0.4.12): while an update downloads
     // or installs, the banner carries the phase in words and the
@@ -54,6 +55,7 @@ class MainActivity : Activity() {
                 val state = UpdateProgressState
                 if (state.phase != UpdateProgressState.Phase.IDLE) {
                     progressShowing = true
+                    bannerIsProgress = true
                     updateBanner.text = "${state.label} v${state.versionName}…" +
                         if (state.percent >= 0) " ${state.percent}%" else ""
                     updateBanner.visibility = View.VISIBLE
@@ -67,7 +69,13 @@ class MainActivity : Activity() {
                 } else if (progressShowing) {
                     progressShowing = false
                     updateProgressBar.visibility = View.GONE
-                    updateBanner.visibility = View.GONE
+                    // Hide the banner only if it is still showing
+                    // progress text — the update-known banner (e.g.
+                    // "tap to install") is not the poll's to hide.
+                    if (bannerIsProgress) {
+                        bannerIsProgress = false
+                        updateBanner.visibility = View.GONE
+                    }
                 }
             }
             updateProgressHandler.postDelayed(this, 500)
@@ -153,7 +161,12 @@ class MainActivity : Activity() {
             updateBanner = banner("", Ui.AMBER)
             updateBanner.visibility = View.GONE
             updateBanner.setOnClickListener {
-                startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                // v0.4.13: the tap IS the install decision. If the
+                // verified download is waiting, install it now;
+                // otherwise open Settings (notes + the manual path).
+                if (!AutoUpdateRunner.installReady(this@MainActivity)) {
+                    startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                }
             }
             col.addView(updateBanner)
             updateProgressBar = ProgressBar(
@@ -454,7 +467,8 @@ class MainActivity : Activity() {
     }
 
     private fun showUpdateBanner(info: UpdateInfo) {
-        updateBanner.text = "⬆ Update available: v${info.versionName} — tap to see what's new"
+        bannerIsProgress = false
+        updateBanner.text = "⬆ Update available: v${info.versionName} — tap to install"
         updateBanner.visibility = View.VISIBLE
     }
 

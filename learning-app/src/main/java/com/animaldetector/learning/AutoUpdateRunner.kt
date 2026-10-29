@@ -172,8 +172,15 @@ object AutoUpdateRunner {
         settings.updateOfferedVersionCode = AutoUpdateLogic.recordOffered(
             settings.updateOfferedVersionCode, info.versionCode)
         NightlyUpdateCheck.clearStaged(context, settings)
-        settings.updateAutoNote = null
-        fireInstaller(context, dest, info.versionName)
+        // v0.4.13: same rule as a fresh offer — the verified file
+        // waits for the owner's tap instead of bringing the
+        // installer forward uninvited.
+        settings.updateAutoNote =
+            "Update v${info.versionName} was downloaded overnight and " +
+                "verified. It will not install itself — tap the banner " +
+                "on Home, or “Download & install update” in Settings, " +
+                "when you're ready."
+        updateKnownListener?.invoke(info)
     }
 
     private fun surfaceCached(settings: SettingsStore) {
@@ -182,6 +189,44 @@ object AutoUpdateRunner {
         if (UpdateChecker.isNewer(cached, BuildInfo.VERSION_CODE)) {
             updateKnownListener?.invoke(cached)
         }
+    }
+
+    /**
+     * The verified download waiting for the owner's tap (v0.4.13),
+     * or null: the cached feed manifest, still newer than the
+     * installed app, whose downloaded file is present in the
+     * update cache AND still matches the feed's SHA-256. The hash
+     * is re-checked on every call — a file that no longer matches
+     * is not installable, whatever its name says.
+     */
+    fun readyUpdate(context: Context): Pair<UpdateInfo, File>? {
+        val settings = SettingsStore(context)
+        val info = settings.updateManifestJson
+            ?.let { UpdateChecker.parseManifest(it) } ?: return null
+        if (!UpdateChecker.isNewer(info, BuildInfo.VERSION_CODE)) return null
+        val file = File(File(context.cacheDir, "updates"),
+            "DragonLearning-v${info.versionName}.apk")
+        if (!file.exists()) return null
+        if (!AutoUpdateLogic.isVerified(info.sha256, UpdateChecker.sha256Hex(file))) {
+            return null
+        }
+        return info to file
+    }
+
+    /**
+     * The Home banner's tap (v0.4.13): install the ready, freshly
+     * re-verified download, and return true; false when nothing
+     * installable is waiting (the caller then opens Settings,
+     * where the manual path lives). [AutoUpdateLogic.installDecision]
+     * is NOT reused here on purpose: its offered-stamp clause gates
+     * the AUTOMATIC fire, and this is the owner's own tap — the
+     * verify gate that applies is the SHA-256 match, re-checked in
+     * [readyUpdate] on this very call.
+     */
+    fun installReady(context: Context): Boolean {
+        val (info, file) = readyUpdate(context) ?: return false
+        fireInstaller(context, file, info.versionName)
+        return true
     }
 
     /** The check itself, on the evaluation's background thread. */
@@ -254,12 +299,18 @@ object AutoUpdateRunner {
             settings.updateOfferedVersionCode = AutoUpdateLogic.recordOffered(
                 settings.updateOfferedVersionCode, info.versionCode)
             settings.updateAutoNote = null
-            // No progress clear here (v0.4.12): when the session
-            // route takes the install, its session callback owns
-            // clearing the progress when the install finishes —
-            // clearing here would erase the install bar the moment
-            // it appears.
-            fireInstaller(context, file, info.versionName)
+            // v0.4.13: the installer NO LONGER comes forward on its
+            // own. The verified file waits in the cache and the Home
+            // banner offers it — the install happens only when the
+            // owner taps (AutoUpdateRunner.installReady). The
+            // automatic prompt ambushed him mid-task, including
+            // while taking a screenshot; an update that waits for a
+            // tap can't do that.
+            UpdateProgressNotify.clear(context)
+            updateKnownListener?.invoke(info)
+            AppLog.log("update",
+                "v${info.versionName} downloaded and verified; " +
+                    "waiting for the owner's tap to install")
         } catch (e: Exception) {
             UpdateProgressNotify.clear(context)
             settings.updateAutoNote =
