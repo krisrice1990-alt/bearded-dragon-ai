@@ -33,7 +33,7 @@
 # build logic + Debian packaging reasoning, NOT by a real
 # armv7 image build — that build test is still owed before
 # this is described as armv7-proven.
-paho-mqtt==2.1.0
+paho-mqtt==2.2.0
 ncnn==1.0.20261020
 kaggle==2.2.5
 PyYAML==6.0.3

@@ -29,7 +29,7 @@
 #                  pure-Python from its sdist when libyaml headers
 #                  are absent, so no compiler is needed there —
 #                  see requirements-armv7.txt for the full note.
-paho-mqtt==2.1.0
+paho-mqtt==2.2.0
 Pillow==11.1.0
 numpy==2.2.4
 onnxruntime==1.31.0
