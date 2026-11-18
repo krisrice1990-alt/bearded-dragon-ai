@@ -219,8 +219,11 @@ class OnnxDetector:
                 "onnxruntime is not installed in this build"
             ) from exc
         try:
+            options = ort.SessionOptions()
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            options.add_session_config_entry("session.inter_op.allow_spinning", "0")
             self._session = ort.InferenceSession(
-                model_path, providers=["CPUExecutionProvider"]
+                model_path, sess_options=options, providers=["CPUExecutionProvider"]
             )
         except Exception as exc:
             # A corrupt or otherwise unloadable model file must

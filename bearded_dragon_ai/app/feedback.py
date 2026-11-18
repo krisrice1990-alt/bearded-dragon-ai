@@ -57,6 +57,7 @@ invents a field.
 from __future__ import annotations
 
 import glob
+from feedback_cache import cached_feedback_view
 import json
 import logging
 import os
@@ -64,10 +65,16 @@ import re
 import shutil
 from datetime import datetime
 
+from training_export import create_training_export
+
 log = logging.getLogger("animal_detector.feedback")
 
 DEFAULT_FEEDBACK_ROOT = "/share/animal_detector/feedback"
 DEFAULT_UNCERTAIN_DIR = "/data/uncertain"
+DEFAULT_LOCAL_TRAINING_RECEIPT_PATH = (
+    "/share/animal_detector/learn/kris_local_training.json")
+DEFAULT_LOCAL_TRAINING_ACTIVE_RECEIPT_PATH = (
+    "/share/animal_detector/learn/kris_local_training_active.json")
 
 VERDICTS = ("yes", "no")
 #: The third answer (v1.6.0): "he's there — draw the box". Filed
@@ -140,11 +147,28 @@ def list_unanswered(uncertain_dir: str) -> list[dict]:
             mtime = os.path.getmtime(path)
         except OSError:
             continue  # vanished between glob and stat — not askable
+        # The collector saves the model's candidate rectangle alongside the
+        # JPEG.  Carry it into the Ask payload so an existing automatic box
+        # is shown and can be accepted as-is instead of being discarded.
+        box = None
+        try:
+            with open(os.path.splitext(path)[0] + ".json",
+                      encoding="utf-8") as fh:
+                sidecar = json.load(fh)
+            clean = sidecar.get("box") if isinstance(sidecar, dict) else None
+            if isinstance(clean, dict):
+                x, y, w, h = (float(clean[k]) for k in ("x", "y", "w", "h"))
+                if w > 0 and h > 0:
+                    box = [max(0.0, min(1.0, x)), max(0.0, min(1.0, y)),
+                           max(0.0, min(1.0, x + w)), max(0.0, min(1.0, y + h))]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
         entries.append({
             "path": path,
             "filename": filename,
             "timestamp": timestamp,
             "confidence": confidence,
+            "box": box,
             "mtime": mtime,
         })
     # Newest first: filename timestamps have only second resolution,
@@ -247,6 +271,91 @@ def _append_index(feedback_root: str, record: dict) -> None:
         fh.write(json.dumps(record) + "\n")
 
 
+def undo_last_lesson(feedback_root: str = DEFAULT_FEEDBACK_ROOT,
+                     uncertain_dir: str = DEFAULT_UNCERTAIN_DIR) -> dict:
+    """Undo exactly the newest indexed owner lesson.
+
+    A queued uncertain-frame answer is restored to the front of Teach. A
+    snapshot lesson keeps its source snapshot, while a live-frame lesson has
+    no queued source to restore. This removes data from future training only;
+    it never alters a model that is already installed.
+    """
+    feedback_root = os.path.abspath(str(feedback_root))
+    uncertain_dir = os.path.abspath(str(uncertain_dir))
+    index_path = os.path.join(feedback_root, _INDEX_NAME)
+    try:
+        with open(index_path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return {"ok": False, "message": "There is no submitted lesson to undo."}
+
+    record_index = None
+    record = None
+    for i in range(len(lines) - 1, -1, -1):
+        try:
+            candidate = json.loads(lines[i])
+        except ValueError:
+            continue
+        if (isinstance(candidate, dict)
+                and candidate.get("verdict") in (*VERDICTS, BOXED_VERDICT)
+                and isinstance(candidate.get("stored_as"), str)):
+            record_index, record = i, candidate
+            break
+    if record is None:
+        return {"ok": False, "message": "There is no submitted lesson to undo."}
+
+    def within(path: str, root: str) -> bool:
+        try:
+            return os.path.commonpath([os.path.abspath(path), root]) == root
+        except ValueError:
+            return False
+
+    stored_as = os.path.abspath(str(record["stored_as"]))
+    if not within(stored_as, feedback_root) or not os.path.isfile(stored_as):
+        return {"ok": False, "message": "The newest lesson file is unavailable; it was not changed."}
+
+    source = str(record.get("source_frame") or "")
+    source_path = os.path.abspath(source) if source.startswith("/") else ""
+    restores_queue = bool(source_path and within(source_path, uncertain_dir))
+    if restores_queue and os.path.exists(source_path):
+        return {"ok": False, "message": "That review image is already back in the queue; it was not changed."}
+
+    if restores_queue:
+        os.makedirs(uncertain_dir, exist_ok=True)
+        temporary = source_path + ".undo-tmp"
+        try:
+            shutil.copyfile(stored_as, temporary)
+            os.replace(temporary, source_path)
+            os.utime(source_path, None)
+        except OSError:
+            _remove_quietly(temporary)
+            return {"ok": False, "message": "Could not restore that picture to Teach; it was not changed."}
+
+    remaining = lines[:record_index] + lines[record_index + 1:]
+    temporary_index = index_path + ".undo-tmp"
+    try:
+        with open(temporary_index, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(remaining) + ("\n" if remaining else ""))
+        os.replace(temporary_index, index_path)
+    except OSError:
+        _remove_quietly(temporary_index)
+        if restores_queue:
+            _remove_quietly(source_path)
+        return {"ok": False, "message": "Could not update the lesson index; it was not changed."}
+
+    for field in ("stored_as", "label_file", "training_stored_as",
+                  "training_label_file"):
+        value = record.get(field)
+        if isinstance(value, str) and within(value, feedback_root):
+            _remove_quietly(value)
+    detail = "The picture is back at the front of Teach." if restores_queue else (
+        "The lesson was removed. A live frame cannot be put back in Teach."
+        if not source_path else "The lesson was removed.")
+    log.info("last lesson undone: verdict=%s source=%s", record.get("verdict"), source)
+    return {"ok": True, "message": "Last submission undone. " + detail,
+            "restored_to_queue": restores_queue}
+
+
 def _remove_quietly(path: str) -> None:
     try:
         if os.path.exists(path):
@@ -337,6 +446,24 @@ def record_verdict(frame_path: str, verdict: str,
                 _remove_quietly(path)
             raise
 
+    # 1c. Keep the full-resolution lesson for Learn, but make the compact
+    # training-only export on the detector before Kris ever stages this lesson.
+    # Normalized YOLO labels are resolution-independent, so the copied label
+    # remains exactly correct for the export.
+    try:
+        training_stored_as, training_label_file = create_training_export(
+            lesson_image=stored_as,
+            lesson_label=label_path if verdict == "no" else None,
+            feedback_root=feedback_root,
+            verdict=verdict)
+        written.append(training_stored_as)
+        if training_label_file:
+            written.append(training_label_file)
+    except Exception:
+        for path in written:
+            _remove_quietly(path)
+        raise
+
     # 2. Index. Same rule: on failure, roll the copy back so the
     #    feedback folder never holds a lesson the index disowns,
     #    and the original stays put for a retry.
@@ -345,6 +472,7 @@ def record_verdict(frame_path: str, verdict: str,
         "source_frame": source,
         "verdict": verdict,
         "stored_as": stored_as,
+        "training_stored_as": training_stored_as,
     }
     try:
         _append_index(feedback_root, record)
@@ -415,11 +543,26 @@ def record_boxed(frame_path: str, box,
         for path in written:
             _remove_quietly(path)
         raise
+    try:
+        training_stored_as, training_label_file = create_training_export(
+            lesson_image=stored_as,
+            lesson_label=label_path,
+            feedback_root=feedback_root,
+            verdict=BOXED_VERDICT)
+        written.append(training_stored_as)
+        if training_label_file:
+            written.append(training_label_file)
+    except Exception:
+        for path in written:
+            _remove_quietly(path)
+        raise
     record = {
         "ts": datetime.now().astimezone().isoformat(),
         "source_frame": source,
         "verdict": BOXED_VERDICT,
         "stored_as": stored_as,
+        "training_stored_as": training_stored_as,
+        "training_label_file": training_label_file,
         "box": normalized,
         "label_file": label_path,
     }
@@ -481,15 +624,30 @@ def _record_bytes(data, filename: str, subdir: str,
         for path in written:
             _remove_quietly(path)
         raise
+    try:
+        training_stored_as, training_label_file = create_training_export(
+            lesson_image=stored_as,
+            lesson_label=label_path if label_text is not None else None,
+            feedback_root=feedback_root,
+            verdict=subdir)
+        written.append(training_stored_as)
+        if training_label_file:
+            written.append(training_label_file)
+    except Exception:
+        for path in written:
+            _remove_quietly(path)
+        raise
     record = {
         "ts": datetime.now().astimezone().isoformat(),
         "source_frame": filename,
         "verdict": subdir,
         "stored_as": stored_as,
+        "training_stored_as": training_stored_as,
     }
     if box is not None:
         record["box"] = box
         record["label_file"] = label_path
+        record["training_label_file"] = training_label_file
     try:
         _append_index(feedback_root, record)
     except OSError:
@@ -602,11 +760,26 @@ def record_multi_boxed(frame_path: str, boxes,
         for path in written:
             _remove_quietly(path)
         raise
+    try:
+        training_stored_as, training_label_file = create_training_export(
+            lesson_image=stored_as,
+            lesson_label=label_path,
+            feedback_root=feedback_root,
+            verdict=BOXED_VERDICT)
+        written.append(training_stored_as)
+        if training_label_file:
+            written.append(training_label_file)
+    except Exception:
+        for path in written:
+            _remove_quietly(path)
+        raise
     record = {
         "ts": datetime.now().astimezone().isoformat(),
         "source_frame": source,
         "verdict": BOXED_VERDICT,
         "stored_as": stored_as,
+        "training_stored_as": training_stored_as,
+        "training_label_file": training_label_file,
         "box": boxes_norm[0][1],
         "label_file": label_path,
     }
@@ -669,6 +842,7 @@ def record_multi_boxed_bytes(data, filename: str, boxes,
 LESSONS_CAP = 20
 
 
+@cached_feedback_view
 def list_lessons(feedback_root: str = DEFAULT_FEEDBACK_ROOT,
                  limit: int = LESSONS_CAP) -> tuple[list[dict], int]:
     """Lessons already given, newest first (v1.9.0).
@@ -775,6 +949,7 @@ def _count_jpgs(directory: str) -> int:
     )
 
 
+@cached_feedback_view
 def summary(feedback_root: str = DEFAULT_FEEDBACK_ROOT,
             uncertain_dir: str = DEFAULT_UNCERTAIN_DIR) -> dict:
     """Counts for the panel: {awaiting, yes, no, boxed}.
@@ -822,4 +997,157 @@ def summary(feedback_root: str = DEFAULT_FEEDBACK_ROOT,
         "boxed": _count_jpgs(os.path.join(feedback_root, BOXED_VERDICT)),
         "boxed_per_class": boxed_per_class,
         "object_lessons": object_lessons,
+    }
+
+
+@cached_feedback_view
+def local_training_status(
+        feedback_root: str = DEFAULT_FEEDBACK_ROOT,
+        receipt_path: str = DEFAULT_LOCAL_TRAINING_RECEIPT_PATH,
+        active_receipt_path: str = DEFAULT_LOCAL_TRAINING_ACTIVE_RECEIPT_PATH) -> dict:
+    """Return the honest hand-off state for Kris's local trainer.
+
+    Kris records only a small receipt after it has built or completed a
+    candidate.  The photos and labels remain here, so this function can
+    compare the exact lesson ids in that receipt with the current lesson
+    store.  A lesson is never removed merely because a candidate used it:
+    keeping the old examples prevents a later training run from forgetting
+    them.
+
+    Only boxed and negative lessons are trainable by the local one-class
+    runner.  ``yes`` has no owner-drawn box and is deliberately excluded.
+    A missing or malformed receipt is an honest "not recorded" state, not a
+    claim that anything was trained.
+    """
+    current: set[str] = set()
+    object_lessons = 0
+
+    # The trainer selects the latest filed verdict for each source frame.
+    # Redrawing a box deliberately leaves the former image/label on disk as
+    # an audit record, but it must neither be trained again nor shown as a
+    # new lesson after a successful run.  Progress must use that same index
+    # selection, not a raw directory listing.
+    latest: dict[str, dict] | None = {}
+    index_path = os.path.join(str(feedback_root), _INDEX_NAME)
+    try:
+        with open(index_path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                source = record.get("source_frame") if isinstance(record, dict) else None
+                if isinstance(source, str) and source:
+                    latest[source] = record
+    except OSError:
+        # Keep the documented compatibility path for manually assembled
+        # feedback folders that predate verdicts.jsonl.
+        latest = None
+
+    if latest is None:
+        candidates = []
+        for verdict in (BOXED_VERDICT, "no"):
+            directory = os.path.join(str(feedback_root), verdict)
+            try:
+                names = os.listdir(directory)
+            except OSError:
+                continue
+            candidates.extend((verdict, name) for name in names)
+    else:
+        candidates = []
+        for record in latest.values():
+            verdict = record.get("verdict")
+            stored_as = record.get("training_stored_as")
+            if verdict in (BOXED_VERDICT, "no") and isinstance(stored_as, str):
+                candidates.append((verdict, os.path.basename(stored_as)))
+
+    for verdict, name in candidates:
+        stem, suffix = os.path.splitext(name)
+        if suffix.lower() not in (".jpg", ".jpeg", ".png"):
+            continue
+        directory = os.path.join(str(feedback_root), verdict)
+        image_path = os.path.join(directory, name)
+        label_path = os.path.join(directory, stem + ".txt")
+        if not (os.path.isfile(image_path) and os.path.isfile(label_path)):
+            continue
+        if verdict == BOXED_VERDICT:
+            try:
+                with open(label_path, encoding="utf-8") as fh:
+                    class_ids = [int(line.split()[0]) for line in fh
+                                 if line.split()]
+            except (OSError, ValueError):
+                # A malformed label is not a usable lesson. Do not call
+                # it an object lesson or claim it is eligible.
+                continue
+            if any(class_id != 0 for class_id in class_ids):
+                object_lessons += 1
+        current.add(f"{verdict}/{name}")
+
+    reserved = set()
+    blocked = set()
+    try:
+        with open(os.path.join(feedback_root, "evaluation_reserved.json"), encoding="utf-8") as fh:
+            reserved = set(json.load(fh).get("lesson_ids", []))
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        with open(os.path.join(feedback_root, "evaluation_review_required.json"), encoding="utf-8") as fh:
+            blocked = {item["key"] for item in json.load(fh).get("items", [])}
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    reserved_count = len(current & reserved)
+    current -= reserved | blocked
+
+    # The durable receipt is the baseline for the model actually running on
+    # the detector.  A second, transient receipt represents a training/install
+    # attempt.  Never let that temporary attempt make its lessons look
+    # installed when the deployment fails.
+    receipt: dict = {}
+    try:
+        with open(receipt_path, encoding="utf-8") as fh:
+            candidate = json.load(fh)
+        if isinstance(candidate, dict) and candidate.get("schema") == 1:
+            receipt = candidate
+    except (OSError, ValueError):
+        pass
+
+    active: dict = {}
+    try:
+        with open(active_receipt_path, encoding="utf-8") as fh:
+            candidate = json.load(fh)
+        if isinstance(candidate, dict) and candidate.get("schema") == 1:
+            active = candidate
+    except (OSError, ValueError):
+        pass
+
+    installed_status = str(receipt.get("status") or "not_recorded")
+    status = str(active.get("status") or installed_status)
+    ids = receipt.get("lesson_ids")
+    included = ({str(item) for item in ids if isinstance(item, str)}
+                if isinstance(ids, list) else set())
+    completed = installed_status == "installed"
+    trained = current & included if completed else set()
+    period = current - trained if completed else current
+    period_boxed = sum(1 for lesson_id in period
+                       if lesson_id.startswith(BOXED_VERDICT + "/"))
+    period_negative = sum(1 for lesson_id in period
+                          if lesson_id.startswith("no/"))
+    return {
+        "status": status,
+        "eligible_count": len(current),
+        "evaluation_reserved_count": reserved_count,
+        "has_completed_run": completed,
+        "included_count": len(trained),
+        "new_count": len(current - trained) if completed else len(current),
+        # The next local learning run consumes only these lessons.  Keep
+        # the all-time store intact, but expose this period separately so
+        # the panel does not confuse historical examples with new work.
+        "period_total_count": len(period),
+        "period_boxed_count": period_boxed,
+        "period_negative_count": period_negative,
+        "object_lesson_count": object_lessons,
+        "started_at": active.get("started_at", receipt.get("started_at")),
+        "finished_at": active.get("finished_at", receipt.get("finished_at")),
+        "candidate_sha256": active.get("candidate_sha256", receipt.get("candidate_sha256")),
+        "message": active.get("message", receipt.get("message")),
     }

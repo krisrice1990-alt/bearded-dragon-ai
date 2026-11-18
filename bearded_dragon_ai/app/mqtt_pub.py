@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 
 log = logging.getLogger(__name__)
 
@@ -135,6 +136,7 @@ class MqttPublisher:
         # removed from HA's MQTT integration by the owner.
         self.node = slugify(camera_entity) or "direct_rtsp"
         self.device_id = f"animal_detector_{self.node}"
+        self.pet_slug = slugify(settings.get("pet_name") or "")
         # v1.12.27 dragon-only: never create a lamp entity, even
         # if a caller still passes the full model class list.
         self.class_names = [c for c in (class_names or ())
@@ -142,6 +144,10 @@ class MqttPublisher:
         self.prefix = discovery_prefix.strip("/")
         self.availability_topic = f"animal_detector/{self.node}/availability"
         self.activity_enabled = bool(activity_enabled)
+        # The binary entity's confidence attribute is retained separately
+        # from its ON/OFF state so a score change is never held back merely
+        # because presence remained OFF.
+        self._confidence_state: dict[str, tuple[float, float]] = {}
         self._client = client  # injectable for tests
         # Phone lessons (v1.12.59, opt-in via enable_phone_lessons):
         # the handler callable(topic, payload_bytes) for the
@@ -162,6 +168,16 @@ class MqttPublisher:
     # -- topics / discovery payloads ------------------------------------
     def state_topic(self, class_name: str) -> str:
         return f"animal_detector/{self.node}/{slugify(class_name)}/state"
+
+    def presence_entity_id(self, class_name: str) -> str:
+        """Short, stable Home Assistant entity id for a presence sensor."""
+        return f"binary_sensor.{self.presence_object_id(class_name)}"
+
+    def presence_object_id(self, class_name: str) -> str:
+        """Discovery object id: pet-based for the one animal this app tracks."""
+        if class_name == "bearded_dragon":
+            return f"{self.pet_slug or 'animal'}_present"
+        return f"{self.node}_{slugify(class_name)}_present"
 
     def last_seen_topic(self, class_name: str) -> str:
         return f"animal_detector/{self.node}/{slugify(class_name)}/last_seen"
@@ -221,9 +237,8 @@ class MqttPublisher:
         return f"animal_detector/{self.node}/teach/v1/ack/{question_id}"
 
     def _device_block(self) -> dict:
-        entity = str(self.camera_entity or "").strip()
-        name = (f"Bearded Dragon Detector {entity}" if entity
-                else "Bearded Dragon Detector (Direct RTSP)")
+        pet = str(self.settings.get("pet_name") or "").strip()
+        name = f"{pet} detector" if pet else "Bearded Dragon Detector"
         return {
             "identifiers": [self.device_id],
             "name": name,
@@ -237,7 +252,13 @@ class MqttPublisher:
         for cls in self.class_names:
             cslug = slugify(cls)
             sensor_cfg = {
-                "name": f"{cls} present",
+                # Discovery's has_entity_name prevents Home Assistant from
+                # prepending the long device/camera name.  In this app the
+                # one presence sensor is simply "Present".
+                "name": "Present" if cls == "bearded_dragon"
+                else f"{cls} present",
+                "has_entity_name": True,
+                "object_id": self.presence_object_id(cls),
                 "unique_id": f"{self.device_id}_{cslug}_present",
                 "state_topic": self.state_topic(cls),
                 "payload_on": "ON",
@@ -313,6 +334,25 @@ class MqttPublisher:
                 )
         return msgs
 
+    def retired_activity_discovery_topics(self) -> list[str]:
+        """Discovery topics to clear when Zones/activity is retired.
+
+        MQTT Discovery configs are retained by the broker.  Simply stopping
+        the publisher would leave the old basking and zone entities visible
+        in Home Assistant, so publish an empty retained config for each.
+        """
+        topics = []
+        for cls in self.class_names:
+            cslug = slugify(cls)
+            for sensor_key, _unit in ACTIVITY_SENSORS:
+                topics.append(
+                    f"{self.prefix}/sensor/"
+                    f"{self.node}_{cslug}_{sensor_key}/config")
+        for sensor_key, _device_class in DIAGNOSTICS_SENSORS:
+            topics.append(
+                f"{self.prefix}/sensor/{self.node}_{sensor_key}/config")
+        return topics
+
     # -- connection ------------------------------------------------------
     def _build_client(self):
         import paho.mqtt.client as mqtt
@@ -362,6 +402,9 @@ class MqttPublisher:
         client.publish(self.availability_topic, "online", qos=1, retain=True)
         for topic, payload in self.discovery_messages():
             client.publish(topic, payload, qos=1, retain=True)
+        if not self.activity_enabled:
+            for topic in self.retired_activity_discovery_topics():
+                client.publish(topic, "", qos=1, retain=True)
         if self._phone_lessons_handler is not None:
             # (Re)subscribe on every connect: paho subscriptions
             # do not survive a reconnect with a clean session.
@@ -591,6 +634,32 @@ class MqttPublisher:
                 qos=1,
                 retain=True,
             )
+
+    def publish_current_confidence(
+            self, class_name: str, confidence: float | None,
+            last_seen_iso: str | None = None,
+            *, max_age_seconds: float = 900.0) -> None:
+        """Refresh the binary sensor's retained confidence attribute.
+
+        The established attribute remains a fractional score (0.0–1.0).
+        A no-detection frame publishes 0.0; state is sent on any score
+        change, and at least every ``max_age_seconds`` while unchanged.
+        """
+        if self._client is None:
+            raise MqttError("publish attempted before connect()")
+        score = round(max(0.0, min(1.0, float(confidence or 0.0))), 3)
+        now = time.monotonic()
+        prior = self._confidence_state.get(class_name)
+        if (prior is not None and prior[0] == score and
+                now - prior[1] < max(1.0, float(max_age_seconds))):
+            return
+        attrs = {"confidence": score}
+        if last_seen_iso:
+            attrs["last_seen"] = last_seen_iso
+        self._client.publish(
+            self.attributes_topic(class_name), json.dumps(attrs),
+            qos=1, retain=True)
+        self._confidence_state[class_name] = (score, now)
 
     def publish_activity(self, class_name: str, snapshot: dict) -> None:
         """Publish one class's activity snapshot (zone + today's totals).

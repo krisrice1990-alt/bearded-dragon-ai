@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 import os
 import sys
@@ -112,8 +113,7 @@ from http_jpeg_source import (  # noqa: E402
 from rtsp_audio_source import RtspAudioSource  # noqa: E402
 from model_download import ModelDownloader  # noqa: E402
 from mqtt_pub import MqttError, MqttPublisher, resolve_mqtt_settings  # noqa: E402
-import phone_lessons  # noqa: E402
-import teach_phone  # noqa: E402
+from remote_training import KrisTrainingClient  # noqa: E402
 from selfconfig import SelfConfigWriter, UpdateChecker, settings_fields  # noqa: E402
 from uncertain import UncertainFrameCollector  # noqa: E402
 from webui import PanelServer, PanelState  # noqa: E402
@@ -267,7 +267,8 @@ class Worker:
                  ha_stream=_AUTO_HA_STREAM, correlator=None,
                  http_jpeg_source=None,
                  rtsp_audio_source=None,
-                 internet_detector=None, internet_error=None):
+                 internet_detector=None, internet_error=None,
+                 secondary_detector=None):
         self.config = config
         # Check-now (v1.12.47): serialises scan cycles so
         # an on-demand check-now cycle can never run
@@ -275,6 +276,9 @@ class Worker:
         # run_forever \u2014 same run_once, same publishing,
         # same tracker, never two cycles at once.
         self._cycle_lock = threading.Lock()
+        self._camera_capture_gates = {name: threading.Lock() for name in ('primary','secondary')}
+        self._staggered_primary = None
+        self._staggered_capture = None
         # v1.12.25: clear a cycle wedged by a restart before
         # anything else can refuse "already running" on it.
         # Helper is a no-op when no state file exists, and it
@@ -287,6 +291,8 @@ class Worker:
             log.exception("learn stale-cycle clear failed")
         self.ha = ha
         self.detector = detector
+        self.secondary_detector = (
+            detector if secondary_detector is None else secondary_detector)
         # Dual-model (v1.12.76): the INTERNET slot's detector
         # (None when its switch is off, its file is not
         # installed, or it could not be loaded \u2014 main()
@@ -326,20 +332,13 @@ class Worker:
             pass
         elif self.source_mode == "home_assistant_camera":
             if ha_stream is _AUTO_HA_STREAM:
-                # Production path (main() omits ha_stream): build
-                # the shared HA stream for the configured entity.
-                # An explicitly passed None means "no stream —
-                # snapshots only" (tests, and any caller that
-                # wants the snapshot path without a stream).
-                if str(config.get("camera_entity", "")).strip():
-                    # The shared HA stream for detection + the
-                    # panel live view (one session, held while it
-                    # delivers frames). Construction never opens
-                    # anything — the panel/worker acquire it.
-                    opener = getattr(ha, "open_camera_stream", None)
-                    if opener is not None:
-                        self.ha_stream = HaCameraStream(
-                            str(config["camera_entity"]).strip(), opener)
+                # Production uses a fresh Home Assistant camera snapshot
+                # for every scan. Do not hold an MJPEG/RTSP session here:
+                # the camera may already be serving Home Assistant and the
+                # detector must not consume another permanent stream slot.
+                # Explicitly injected streams remain supported for focused
+                # tests only.
+                self.ha_stream = None
             elif ha_stream is not None:
                 self.ha_stream = ha_stream
         elif self.source_mode == "http_jpeg":
@@ -403,6 +402,38 @@ class Worker:
         # data, never audio).
         self._last_handling: dict | None = None
         self._last_noise_at: str | None = None
+        # Camera integrations can provide motion/noise as HA binary sensors.
+        # Keep them separate from visual animal presence. The shared file is
+        # the live configuration used by this installation; explicit app
+        # options still win if they are supplied.
+        try:
+            with open("/share/animal_detector/camera_signal_options.json",
+                      encoding="utf-8") as _signal_file:
+                _signal_options = json.load(_signal_file)
+        except (OSError, ValueError, TypeError):
+            _signal_options = {}
+        self._camera_signal_config = (
+            ("Tapo motion", str(config.get("tapo_motion_entity")
+                                or _signal_options.get("tapo_motion_entity")
+                                or "")),
+            ("Tapo noise", str(config.get("tapo_noise_entity")
+                               or _signal_options.get("tapo_noise_entity")
+                               or "")),
+            ("Blink motion", str(config.get("blink_motion_entity")
+                                or _signal_options.get("blink_motion_entity")
+                                or "")),
+        )
+        self._camera_signal_state: dict[str, dict] = {}
+        self._sensor_noise_spikes: list[datetime] = []
+        self._sensor_noise_samples: list[datetime] = []
+        self._sensor_noise_qualified = False
+        # A rising motion/noise signal asks the normal worker loop for an
+        # immediate scan. The signal itself never means Spike is present;
+        # it merely avoids waiting for the next scheduled snapshot cycle.
+        self._activity_scan_requested = False
+        self._last_activity_scan_request_mono = 0.0
+        self._activity_scan_min_seconds = max(
+            1, int(config.get("activity_scan_min_seconds", 5)))
         # Which path the last good frame actually came from:
         # "rtsp" or None before the first good frame.
         # Diagnostics and the panel report this, never a guess.
@@ -418,6 +449,89 @@ class Worker:
         self.threshold = float(config.get("confidence_threshold", 0.45))
         self.low = float(config.get("uncertainty_low", 0.20))
         self.entity = config["camera_entity"]
+        # Camera-signal choices are stored in the shared app file so they
+        # can be updated without waiting for a Supervisor schema change.
+        # The second angle has its own optional source field.  A configured
+        # value wins; when it is absent, preserve the existing shared-file
+        # setup.  An explicitly blank saved field disables the second angle
+        # without touching the primary camera's HTTP-JPEG source.
+        _secondary_entity = config.get("secondary_blink_camera_entity")
+        if _secondary_entity is None:
+            _secondary_entity = (config.get("fallback_camera_entity")
+                                 or _signal_options.get(
+                                     "fallback_camera_entity"))
+        self.fallback_camera_entity = str(_secondary_entity or "").strip()
+        self.fallback_source_mode = (
+            "http_jpeg" if self.fallback_camera_entity.startswith(("http://", "https://"))
+            else "direct_rtsp" if self.fallback_camera_entity.startswith("rtsp://")
+            else "home_assistant_camera")
+        self.fallback_http_jpeg_source = (
+            HttpJpegSource(self.fallback_camera_entity,
+                           timeout=float(config.get("http_jpeg_timeout_seconds", 5)))
+            if self.fallback_source_mode == "http_jpeg" and self.fallback_camera_entity
+            else None)
+        self.fallback_rtsp_source = None
+        if self.fallback_source_mode == "direct_rtsp" and self.fallback_camera_entity:
+            self.fallback_rtsp_source = RtspSource(
+                self.fallback_camera_entity, audio_enabled=False, vaapi=False)
+            self.fallback_rtsp_source.start()
+        _secondary_interval = config.get("secondary_blink_scan_interval")
+        if _secondary_interval is None:
+            _secondary_interval = (config.get("fallback_scan_interval")
+                                   or _signal_options.get(
+                                       "fallback_scan_interval")
+                                   or 15)
+        self.fallback_scan_interval = max(5, int(_secondary_interval or 15))
+        # A confirmed return/removal signal deserves short, focused
+        # two-camera scrutiny.  It is bounded and only armed while the
+        # dragon is currently absent, so normal cage movement does not keep
+        # waking Blink.  Blink captures are intentionally 10 s apart: its
+        # per-camera capture lock can take several seconds to complete.
+        self.activity_burst_seconds = max(10, int(
+            _signal_options.get("activity_burst_seconds", 30)))
+        self.activity_burst_blink_seconds = max(5, int(
+            _signal_options.get("activity_burst_blink_seconds", 10)))
+        self._activity_burst_until_mono = 0.0
+        self._activity_burst_force_blink = False
+        self._last_fallback_attempt_mono = 0.0
+        # The primary camera is always scanned, but the Live card should
+        # remain on Blink after Blink becomes the better view of Spike.  A
+        # fresh TAPO result must beat the retained Blink score before it can
+        # take the displayed view back.  This is display arbitration only;
+        # the presence decision still uses the normal two-camera evidence.
+        from live_miss_rotation import LiveMissRotation
+        self._live_miss_rotation = LiveMissRotation()
+        self._live_fallback_jpeg: bytes | None = None
+        self._live_fallback_dets: list[Detection] = []
+        self._live_fallback_score = 0.0
+        self._live_fallback_at: str | None = None
+        self._live_fallback_hash: str | None = None
+        self._live_fallback_changed_mono = 0.0
+        self._live_fallback_stale = False
+        # A second-camera request can return a cached Blink JPEG.  It is not
+        # fresh evidence merely because the HTTP request succeeded.
+        self.fallback_snapshot_stale_seconds = max(15, int(
+            _signal_options.get("fallback_snapshot_stale_seconds", 30)))
+        # A primary-camera miss is not an absence verdict.  First collect a
+        # few bounded Blink snapshots; only consecutive Blink misses confirm
+        # that the animal is actually away from the enclosure.
+        self.absence_blink_confirmations = max(1, int(
+            _signal_options.get("absence_blink_confirmations", 3)))
+        from absence_confirmation import AbsenceConfirmation
+        self._dual_absence = AbsenceConfirmation(checks=3, window=300)
+        self._fallback_absence_misses = 0
+        self._fallback_absence_frames: list[bytes] = []
+        self._fallback_absence_confirmed = False
+        # Once absence is confirmed, retain sparse negative examples without
+        # making a second continuous camera stream: alternate the primary and
+        # Blink snapshots every fifteen minutes.
+        self.absence_snapshot_seconds = max(60, int(
+            _signal_options.get("absence_snapshot_seconds", 900)))
+        self.away_primary_scan_seconds = max(10, int(
+            _signal_options.get("away_primary_scan_seconds", 60)))
+        self._away_sampling_active = False
+        self._away_next_capture_at = 0.0
+        self._away_next_source = "fallback"
         self.classes: list[str] = _tracked_classes(
             getattr(detector, "class_names", ()) or ())
         if not self.classes:
@@ -438,9 +552,18 @@ class Worker:
                     self.classes.append(_name)
         self._last_seen: dict[str, str] = {}
         self._last_hit_mono: dict[str, float] = {}
+        # A primary-camera miss is not an absence verdict while the second
+        # camera is still the confirming view.  Keep the last real
+        # above-threshold confidence so an intervening primary-only scan
+        # cannot make a confirmed Blink sighting look like 0% presence.
+        self._last_confirmed_confidence: dict[str, float] = {}
         self.presence_hold = float(config.get("presence_hold_seconds", 15))
         self._published: dict[str, tuple] = {}
         self._last_publish_at = 0.0
+        # Activity has its own cadence.  Presence updates every scan while a
+        # dragon is visible, so sharing its timestamp starves the activity
+        # MQTT sensors indefinitely when Spike stays in one zone.
+        self._last_activity_publish_at: dict[str, float] = {}
         self.heartbeat = float(config.get("heartbeat_interval", HEARTBEAT_SECONDS))
         # Camera-health state: consecutive-failure bout tracking,
         # frozen-frame (stale image) detection, diagnostic counters.
@@ -470,6 +593,50 @@ class Worker:
             config.get("snapshot_dir", "/share/animal_detector/snapshots")
         )
         self.max_snapshots = int(config.get("max_snapshots", 200))
+        try:
+            evaluation_dir = os.path.join(os.path.dirname(str(config.get(
+                "feedback_root", "/share/animal_detector/feedback"))), "learn")
+            os.makedirs(evaluation_dir, exist_ok=True)
+            policy_path = os.path.join(evaluation_dir, "evaluation_policy.json")
+            with open(policy_path + ".tmp", "w", encoding="utf-8") as policy_file:
+                json.dump({"schema": 1, "confidence_threshold": self.threshold}, policy_file)
+            os.replace(policy_path + ".tmp", policy_path)
+        except OSError:
+            log.exception("Could not publish training evaluation policy")
+
+        from teach_admission import TeachAdmission
+        self.teach_admission = TeachAdmission(
+            self.snapshot_dir, self.collector.directory,
+            min_interval=_signal_options.get("teach_min_interval_seconds", 300),
+            hourly_limit=_signal_options.get("teach_max_images_per_camera_hour", 6))
+        self.collector.admission = self.teach_admission
+
+        # Curated lesson collection is separate from presence detection.
+        # It samples both viewpoints at a low rate, sends each saved still
+        # through the current model, and leaves the final Yes/No/box decision
+        # to Teach.  The state survives restarts so a busy day cannot refill
+        # the same initial batch over and over.
+        self.lesson_candidate_enabled = bool(
+            _signal_options.get("lesson_candidate_enabled", True))
+        self.lesson_candidate_target = max(1, int(
+            _signal_options.get("lesson_candidate_target_per_source", 30)))
+        self.lesson_candidate_intervals = {
+            "tapo": max(30, int(_signal_options.get(
+                "lesson_candidate_tapo_seconds", 120))),
+            "blink": max(60, int(_signal_options.get(
+                "lesson_candidate_blink_seconds", 180))),
+            # A hard positive is only gathered when Blink has already
+            # confirmed Spike and TAPO missed him.  Keep this low-rate and
+            # deduplicated so a stationary tail does not flood Teach.
+            "tapo_blink_confirmed": max(30, int(_signal_options.get(
+                "lesson_candidate_tapo_blink_confirmed_seconds", 120))),
+        }
+        self.lesson_candidate_similarity = max(0, min(63, int(
+            _signal_options.get("lesson_candidate_similarity", 6))))
+        self.lesson_candidate_state_path = str(_signal_options.get(
+            "lesson_candidate_state_path",
+            "/share/animal_detector/lesson_candidate_state.json"))
+        self._lesson_candidate_state = self._load_lesson_candidate_state()
 
         # v1.10.0: cross-frame tracker (one track — the pet), alert
         # dedup, frame-source history, inference reuse, diagnostics.
@@ -482,6 +649,13 @@ class Worker:
         self._last_source_reason: str | None = None
         self._last_inference_hash: str | None = None
         self._last_inference: list | None = None
+        # The primary-frame inference cache above is deliberately kept
+        # separate from the result of the whole two-camera cycle.  Replacing
+        # it with Blink detections would corrupt identical-primary reuse, but
+        # Check now must report the camera result that actually won.
+        self._last_cycle_inference: list | None = None
+        self._last_cycle_frame_at: str | None = None
+        self._check_now_force_fallback = False
         self._inference_reused: int = 0
         self._inference_runs: int = 0
         self._last_inference_ms: float | None = None
@@ -595,6 +769,7 @@ class Worker:
             audio_ffmpeg_alive = bool(getattr(source, "ffmpeg_alive", False))
         return {
             "camera_status": self.camera_status(),
+            "capture_schedule": self._staggered_capture.status() if self._staggered_capture else None,
             "model_checks": self._model_checks,
             "last_frame_at": self._last_frame_at,
             "frame_failures": self._consec_failures,
@@ -624,6 +799,17 @@ class Worker:
             "http_jpeg_error": (
                 getattr(self.http_jpeg_source, "last_error", None)
                 if self.http_jpeg_source is not None else None),
+            # The second angle is deliberately a Home Assistant snapshot
+            # source, not another continuously-open stream.  Expose its
+            # actual configured entity/cadence so Settings can describe both
+            # camera roles without pretending the old compatibility option is
+            # what Blink uses.
+            "secondary_camera": {
+                "label": "Second camera",
+                "entity": self.fallback_camera_entity,
+                "scan_interval_seconds": self.fallback_scan_interval,
+                "mode": self.fallback_source_mode,
+            },
             # Model provenance (v1.12.0): engine, real provider,
             # SHA + verification, label map, classes.
             "model_provenance": (
@@ -637,6 +823,11 @@ class Worker:
             "audio_error": audio_error,
             "audio_windows": audio_windows,
             "audio_ffmpeg_alive": audio_ffmpeg_alive,
+            "camera_activity_signals": {
+                name: dict(value)
+                for name, value in self._camera_signal_state.items()
+            },
+            "lesson_collection": self._lesson_candidate_status(),
             # Video decode (v1.11.0, old hardware): which
             # decode the RTSP source is using, and whether
             # the VA-API attempt failed and fell back to CPU.
@@ -665,6 +856,132 @@ class Worker:
                 if getattr(self, "cpu_logger", None) is not None
                 else None),
         }
+
+    def _start_return_investigation(self, reason: str) -> None:
+        """Escalate briefly after a credible return/removal signal.
+
+        The sensor does not decide presence.  It merely asks the normal
+        model path for an immediate primary check and a fresh Blink second
+        view, then keeps that second view frequent for a bounded window.
+        """
+        current = self._published.get("bearded_dragon")
+        if current is not None and current[0]:
+            return
+        now_mono = time.monotonic()
+        self._activity_burst_until_mono = (
+            now_mono + self.activity_burst_seconds)
+        self._activity_burst_force_blink = True
+        log.info(
+            "return investigation: %ss with fresh Blink every %ss (%s)",
+            self.activity_burst_seconds,
+            self.activity_burst_blink_seconds,
+            reason,
+        )
+
+    def _fetch_second_camera_snapshot(self) -> bytes:
+        """Fetch one genuinely fresh still from the second camera slot."""
+        self._second_camera_capture_verified = False
+        if self.fallback_source_mode == "http_jpeg":
+            if self.fallback_http_jpeg_source is None:
+                raise HAError("Second camera JPEG URL is not configured")
+            return self.fallback_http_jpeg_source.fetch()
+        if self.fallback_source_mode == "direct_rtsp":
+            if self.fallback_rtsp_source is None:
+                raise HAError("Second camera RTSP stream is not configured")
+            frame, _seq = self.fallback_rtsp_source.latest()
+            if frame is None:
+                raise HAError("Second camera RTSP stream has no frame yet")
+            return frame
+        entity = self.fallback_camera_entity
+        # Blink Live's camera_proxy is a cache. Its dedicated service is the
+        # authoritative fresh-capture operation: it returns only after the
+        # camera command has completed and the cache has been replaced. Do
+        # not abort it after two seconds and do not reject an unchanged JPEG:
+        # a motionless Spike can produce byte-identical real captures.
+        if str(entity or "").startswith("camera.blink_live_"):
+            fresh = self.ha.capture_blink_snapshot(entity)
+            self._second_camera_capture_verified = True
+            now = time.monotonic()
+            self._blink_capture_successes = getattr(self, "_blink_capture_successes", 0) + 1
+            if now - getattr(self, "_last_blink_capture_log", 0.) >= 60:
+                log.info("Blink fresh capture completed: captures=%s jpeg_bytes=%s",
+                         self._blink_capture_successes, len(fresh))
+                self._last_blink_capture_log = now
+            return fresh
+        return self.ha.fetch_snapshot(entity)
+
+    def _poll_camera_activity_signals(self, now_dt: datetime) -> None:
+        """Read configured camera motion/noise sensors without inferring pet presence."""
+        for name, entity in self._camera_signal_config:
+            entity = entity.strip()
+            if not entity:
+                continue
+            prior = self._camera_signal_state.get(name, {})
+            try:
+                state = self.ha.get_state(entity)
+                active = bool(state) and str(state.get("state", "")).lower() == "on"
+                error = None
+            except Exception as exc:
+                active = False
+                error = str(exc)
+            current = {"entity_id": entity, "active": active,
+                       "last_seen": prior.get("last_seen"), "error": error}
+            if active:
+                current["last_seen"] = now_dt.isoformat()
+            self._camera_signal_state[name] = current
+            if active and not bool(prior.get("active")):
+                log.info("camera activity signal: %s (%s)", name, entity)
+                if (name != "Tapo noise" and
+                        time.monotonic() - self._last_activity_scan_request_mono
+                        >= self._activity_scan_min_seconds):
+                    self._activity_scan_requested = True
+                    self._last_activity_scan_request_mono = time.monotonic()
+                    log.info("camera activity requested an immediate scan: %s", name)
+                if name != "Tapo noise":
+                    self._start_return_investigation(name)
+                if self.tracker is not None:
+                    try:
+                        self.tracker.record_event(
+                            now_dt, "bearded_dragon", "camera_activity",
+                            detail=f"{name} reported activity ({entity})")
+                    except Exception:
+                        log.debug("camera activity event record failed", exc_info=True)
+                if self.panel is not None:
+                    try:
+                        self.panel.add_event("camera_activity", "bearded_dragon",
+                                             now_dt.isoformat())
+                    except Exception:
+                        log.debug("camera activity panel event failed", exc_info=True)
+            if name == "Tapo noise":
+                # The sensor is binary, not a dB meter.  Accumulate its ON
+                # samples in a short rolling window; one blip is ignored.
+                window = int(self.config.get("tapo_noise_window_seconds", 30))
+                sample_every = int(self.config.get(
+                    "camera_signal_poll_seconds", 2))
+                cutoff = now_dt.timestamp() - window
+                self._sensor_noise_samples = [
+                    stamp for stamp in self._sensor_noise_samples
+                    if stamp.timestamp() >= cutoff]
+                if active and (not self._sensor_noise_samples or
+                               (now_dt - self._sensor_noise_samples[-1]
+                                ).total_seconds() >= sample_every * 0.75):
+                    self._sensor_noise_samples.append(now_dt)
+                on_seconds = min(
+                    window, len(self._sensor_noise_samples) * sample_every)
+                qualified = on_seconds >= int(self.config.get(
+                    "tapo_noise_min_seconds", 10))
+                current["noise_on_seconds_window"] = on_seconds
+                current["noise_window_seconds"] = window
+                current["noise_qualified"] = qualified
+                if qualified and not self._sensor_noise_qualified:
+                    self._sensor_noise_spikes.append(now_dt)
+                    self._start_return_investigation("Tapo noise cluster")
+                    self._activity_scan_requested = True
+                    self._last_activity_scan_request_mono = time.monotonic()
+                    log.info(
+                        "Tapo noise qualified: about %ss ON in %ss",
+                        on_seconds, window)
+                self._sensor_noise_qualified = qualified
 
     def _http_jpeg_transient_failure(self) -> bool:
         """True for a transient HTTP-JPEG gap (v1.12.23).
@@ -942,23 +1259,7 @@ class Worker:
             # so the legacy-CPU runtime is what runs inference
             # there — reported here so the owner can see it.
             "cpu_avx2": cpu_features()["avx2"],
-            # Teach-to-phone (teach contract v1): the sync
-            # engine + answer/request handler counters, attached
-            # by main() as teach_phone_stats (a stand-in worker
-            # without the attribute reports None — no teach
-            # check runs, exactly as before this feature).
-            "teach_phone": self._teach_phone_stats(),
         }
-
-    def _teach_phone_stats(self):
-        provider = getattr(self, "teach_phone_stats", None)
-        if provider is None:
-            return None
-        try:
-            result = provider()
-        except Exception:
-            return None
-        return result if isinstance(result, dict) else None
 
     def run_diagnostics(self) -> dict:
         """Run all checks; returns {checks, summary, at}."""
@@ -988,6 +1289,21 @@ class Worker:
             log.debug("releasing detection stream hold failed",
                       exc_info=True)
 
+    def _detect_camera(self, slot, detector, jpeg):
+        size = getattr(detector, "camera_input_size", None)
+        width = size if size is not None else int(self.config.get("analysis_width", 640))
+        frame = _frame_array(jpeg, width)
+        detections = detector.detect(frame)
+        if size is not None:
+            logged = getattr(self, "_camera_inference_verified", None)
+            if logged is None:
+                logged = self._camera_inference_verified = set()
+            if slot not in logged:
+                log.info("Camera inference verified slot=%s sha256=%s frame=%sx%s tensor=%sx%s",
+                         slot, detector.model_sha256, frame.shape[1], frame.shape[0], size, size)
+                logged.add(slot)
+        return frame, detections
+
     def _fetch_frame_from_http_jpeg(self) -> bytes:
         """One frame from the HTTP-JPEG source — http_jpeg only.
 
@@ -1014,26 +1330,11 @@ class Worker:
             raise HAError(str(exc)) from exc
 
     def _fetch_frame_from_ha(self):
-        """One frame from the Home Assistant camera — HA mode only:
+        """One fresh frame from the configured Home Assistant camera.
 
-        (1) the ONE held-open MJPEG stream (HaCameraStream) —
-        acquired once and held while it delivers frames, so
-        the camera pays one stream slot, not one per cycle; a
-        failed stream releases the hold and falls through; a
-        merely stale stream takes NO snapshot while its
-        session is held (v1.10.3 — snapshotting while
-        streaming is what saturates the camera's 2-stream
-        limit);
-        (2) camera_proxy snapshots — the configured entity
-        ONLY, on any failure (v1.12.3: no auto-detect, no
-        trying other cameras — the owner typed this one).
-        No retry into saturation.
-        Returns (jpeg_bytes, "stream"|"snapshot", entity_id).
-        Raises HAError when every path failed — the message
-        names what was tried, so the panel can say so instead
-        of guessing. A 404 on the configured entity is
-        reported plainly as "camera not found in Home
-        Assistant" (v1.12.0).
+        Production does one bounded ``camera_proxy`` snapshot per scan;
+        it does not keep a duplicate live stream open. An injected stream
+        is retained only for isolated tests.
         """
         if not self.entity:
             raise HAError(
@@ -1168,6 +1469,8 @@ class Worker:
         video to stop in http_jpeg mode — but its separate
         audio-only RTSP listener, if running, is stopped here
         too, so no ffmpeg audio process is orphaned."""
+        if self._staggered_capture is not None:
+            self._staggered_capture.stop()
         source = self.rtsp_source
         if source is not None:
             try:
@@ -1202,6 +1505,12 @@ class Worker:
             base = int(self.config.get("http_jpeg_scan_interval", 2))
         else:
             base = int(self.config.get("scan_interval", 10))
+        if (self._away_sampling_active and
+                self._fallback_absence_confirmed):
+            # Confirmed away: keep a modest primary check for reappearance,
+            # but do not spend a full inference every five seconds.  A motion
+            # or sustained-noise edge still breaks the wait immediately.
+            base = self.away_primary_scan_seconds
         step = self._consec_failures // 3
         return float(min(60, base * (2 ** step)))
 
@@ -1239,7 +1548,7 @@ class Worker:
             entry["state"] = "none"
         return entry
 
-    def run_once(self) -> dict:
+    def run_once(self, capture=None) -> dict:
         """One frame -> detect -> publish cycle. Returns a summary dict."""
         summary = {
             "camera_ok": True,
@@ -1247,8 +1556,25 @@ class Worker:
             "uncertain_saved": None,
             "snapshot_saved": None,
         }
+        self._poll_camera_activity_signals(datetime.now().astimezone())
+        slot = capture.get('camera') if capture else None
+        reused_primary = slot == 'secondary'
         try:
-            jpeg, frame_source, frame_entity = self._fetch_frame()
+            if reused_primary:
+                if self._staggered_primary is None:
+                    log.warning('Secondary capture ready; primary camera has not supplied a usable frame yet')
+                    return summary
+                jpeg,frame_source,frame_entity,captured_at = self._staggered_primary
+            else:
+                if capture is not None:
+                    if capture.get('error'):raise HAError(str(capture['error']))
+                    jpeg,frame_source,frame_entity = capture['value']
+                    captured_at=datetime.fromtimestamp(capture['wall_finished']).astimezone().isoformat()
+                else:
+                    with self._camera_capture_gates['primary']:
+                        jpeg,frame_source,frame_entity = self._fetch_frame()
+                    captured_at=datetime.now().astimezone().isoformat()
+                self._staggered_primary=(jpeg,frame_source,frame_entity,captured_at)
         except HAError as exc:
             # Camera down ≠ animal absent: publish nothing this cycle.
             # The failure means the RTSP stream could not serve
@@ -1342,23 +1668,25 @@ class Worker:
         # Camera health: a successful fetch closes any offline bout
         # (one recovery notification), and the frame hash drives
         # frozen-frame (stale image) detection.
-        if self._offline_bout_open:
-            self._offline_bout_open = False
-            _who = self.entity or self.source_label()
-            self._notify_camera_event(
-                "camera_recovered",
-                "Bearded Dragon Detector: camera recovered",
-                f"Camera {_who} is fetching frames again "
-                f"after {self._consec_failures} failed attempt(s).")
-        self._consec_failures = 0
-        self._last_fetch_ok = True
-        self._last_camera_error = None
-        self._last_frame_iso = datetime.now().astimezone().isoformat()
+        if not reused_primary:
+            if self._offline_bout_open:
+                self._offline_bout_open = False
+                _who = self.entity or self.source_label()
+                self._notify_camera_event(
+                    "camera_recovered",
+                    "Bearded Dragon Detector: camera recovered",
+                    f"Camera {_who} is fetching frames again "
+                    f"after {self._consec_failures} failed attempt(s).")
+            self._consec_failures = 0
+            self._last_fetch_ok = True
+            self._last_camera_error = None
+        self._last_frame_iso = captured_at
         # History tracks the frame source: which path this
         # frame actually came from.
         self._note_source_change(
             frame_source, reason=f"frame from {frame_source}")
-        self._update_frame_streak(jpeg)
+        if not reused_primary:
+            self._update_frame_streak(jpeg)
 
         # HTTP-JPEG frozen feed: a reachable endpoint returning
         # the identical image past http_jpeg_frozen_seconds is
@@ -1367,7 +1695,7 @@ class Worker:
         # no false absence, no false presence from a stale
         # picture). Recovery is immediate: a changed image
         # clears _stale in _update_frame_streak above.
-        if self.source_mode == "http_jpeg" and self._stale:
+        if self.source_mode == "http_jpeg" and self._stale and not reused_primary:
             summary["camera_ok"] = False
             self._last_camera_error = (
                 "HTTP-JPEG feed frozen — identical image for "
@@ -1439,7 +1767,7 @@ class Worker:
         # a frozen camera — frozen only fires after
         # frozen_frame_seconds of identical frames.
         frame_hash = self._last_frame_hash
-        if (getattr(self.detector, "reuse_on_identical_frame", False)
+        if ((reused_primary or getattr(self.detector, "reuse_on_identical_frame", False))
                 and frame_hash is not None
                 and frame_hash == self._last_inference_hash
                 and self._last_inference is not None):
@@ -1454,9 +1782,8 @@ class Worker:
             self._last_internet_ms = None
             model_reused = True
         else:
-            frame = _frame_array(jpeg, int(self.config.get("analysis_width", 640)))
             _t0 = time.perf_counter()
-            detections = self.detector.detect(frame)
+            frame, detections = self._detect_camera("primary", self.detector, jpeg)
             self._last_inference_ms = (
                 time.perf_counter() - _t0) * 1000.0
             home_dets = [d for d in detections
@@ -1491,6 +1818,298 @@ class Worker:
             self._last_net_inference = list(net_dets)
             self._inference_runs += 1
             model_reused = False
+
+        # Keep the primary result before the fallback can temporarily become
+        # the active presence view.  Lesson collection needs a genuine TAPO
+        # example and must never file a Blink JPEG under a TAPO label.
+        primary_lesson_jpeg = jpeg
+        primary_lesson_dets = list(home_dets + net_dets)
+        primary_live_bundle = dict(jpeg=jpeg, home=list(home_dets), net=list(net_dets),
+                                   detections=list(detections), source=frame_source,
+                                   entity=frame_entity, at=self._last_frame_iso)
+
+        # Both cameras are equal live candidates. Tapo is scanned on the
+        # normal detector cadence and Blink is sampled on its own bounded
+        # cadence; neither is a permanent fallback. Each fresh Blink result
+        # is compared with the current Tapo result and the better view owns
+        # the Live card (including its own frame-paired detections).
+        primary_score = max((d.confidence for d in (home_dets + net_dets)
+                             if d.label == "bearded_dragon"), default=0.0)
+        primary_found = primary_score >= self.threshold
+        self._dual_absence.observe(
+            "primary", detected=primary_found, fresh=not model_reused,
+            token=hashlib.sha256(primary_lesson_jpeg).hexdigest(),
+            now=time.monotonic())
+        burst_active = time.monotonic() < self._activity_burst_until_mono
+        fallback_interval = (
+            self.activity_burst_blink_seconds if burst_active
+            else self.fallback_scan_interval)
+        fallback_due = (
+            self.fallback_camera_entity
+            and (self._check_now_force_fallback
+                 or self._activity_burst_force_blink
+                 or time.monotonic() - self._last_fallback_attempt_mono
+                 >= fallback_interval))
+        if slot is not None:
+            fallback_due = slot == 'secondary'
+        fallback_jpeg = None
+        fallback_dets = []
+        fallback_stale = False
+        fallback_confirmation_now = False
+        fallback_captured_at = None
+        display_frame_at = self._last_frame_iso
+        if fallback_due:
+            self._last_fallback_attempt_mono = time.monotonic()
+            self._check_now_force_fallback = False
+            self._activity_burst_force_blink = False
+            try:
+                # A fresh second-angle still, never a second held stream.
+                if slot == 'secondary':
+                    if capture.get('error'):raise HAError(str(capture['error']))
+                    fallback_jpeg=capture['value']['jpeg']
+                    self._second_camera_capture_verified=capture['value']['verified']
+                    fallback_captured_at=datetime.fromtimestamp(capture['wall_finished']).astimezone().isoformat()
+                else:
+                    with self._camera_capture_gates['secondary']:
+                        fallback_jpeg = self._fetch_second_camera_snapshot()
+                    fallback_captured_at = datetime.now().astimezone().isoformat()
+                fallback_start = time.perf_counter()
+                _, fallback_dets = self._detect_camera(
+                    "secondary", self.secondary_detector, fallback_jpeg)
+                self._last_inference_ms = (
+                    (self._last_inference_ms or 0.0)
+                    + (time.perf_counter() - fallback_start) * 1000.0)
+                fallback_dets = [d for d in fallback_dets
+                                 if d.label not in IGNORED_CLASSES]
+                fallback_score = max(
+                    (d.confidence for d in fallback_dets
+                     if d.label == "bearded_dragon"), default=0.0)
+                fallback_hash = hashlib.sha256(fallback_jpeg).hexdigest()
+                fallback_changed = fallback_hash != self._live_fallback_hash
+                if fallback_changed:
+                    self._live_fallback_hash = fallback_hash
+                    self._live_fallback_changed_mono = time.monotonic()
+                    self._live_fallback_stale = False
+                else:
+                    fallback_stale = (
+                        not self._second_camera_capture_verified and
+                        self._live_fallback_changed_mono > 0 and
+                        time.monotonic() - self._live_fallback_changed_mono >=
+                        self.fallback_snapshot_stale_seconds)
+                    if fallback_stale and not self._live_fallback_stale:
+                        self._live_fallback_stale = True
+                        log.warning(
+                            "Blink snapshot unchanged for %ss; returning Live to fresh TAPO frames",
+                            self.fallback_snapshot_stale_seconds)
+                # Live must prove the second-camera check happened when
+                # TAPO missed.  This is intentionally independent from the
+                # presence threshold: a fresh Blink frame with a 0% score is
+                # still the correct image to show while the detector decides
+                # whether Spike is there.
+                if (not fallback_stale and not primary_found and
+                        fallback_score >= primary_score):
+                    self._live_fallback_jpeg = fallback_jpeg
+                    self._live_fallback_dets = list(fallback_dets)
+                    self._live_fallback_score = fallback_score
+                    self._live_fallback_at = fallback_captured_at
+                    home_dets = list(fallback_dets)
+                    net_dets = []
+                    detections = list(fallback_dets)
+                    jpeg = fallback_jpeg
+                    frame_source = "fallback_snapshot"
+                    frame_entity = self.fallback_camera_entity
+                    display_frame_at = self._live_fallback_at
+                    log.info("Blink selected for Live after TAPO miss: %.0f%% vs TAPO %.0f%%",
+                             fallback_score * 100, primary_score * 100)
+                self._dual_absence.observe(
+                    "secondary",
+                    detected=fallback_score >= self.threshold and not fallback_stale,
+                    fresh=not fallback_stale and (
+                        fallback_changed or self._second_camera_capture_verified),
+                    token=(time.monotonic() if self._second_camera_capture_verified
+                           else fallback_hash),
+                    now=time.monotonic())
+                if fallback_score >= self.threshold and not fallback_stale:
+                    self._fallback_absence_misses = 0
+                    self._fallback_absence_frames = []
+                    self._fallback_absence_confirmed = False
+                    # Preserve the original timestamp for an unchanged Blink
+                    # JPEG. The panel must never call cached bytes a new
+                    # picture just because another fetch returned HTTP 200.
+                    if fallback_changed or self._live_fallback_jpeg is None:
+                        self._live_fallback_jpeg = fallback_jpeg
+                        self._live_fallback_dets = list(fallback_dets)
+                        self._live_fallback_score = fallback_score
+                        self._live_fallback_at = fallback_captured_at
+                    # A primary miss must visibly hand Live to the freshly
+                    # checked second camera, even when Blink also scores 0.
+                    # Otherwise the UI keeps showing TAPO and falsely looks
+                    # as though Blink was skipped.  A positive TAPO result
+                    # still wins normally; this is only the TAPO-missed
+                    # two-camera review/confirmation case.
+                    if (fallback_score > primary_score or
+                            (not primary_found and
+                             fallback_score >= primary_score)):
+                        home_dets = list(self._live_fallback_dets)
+                        net_dets = []
+                        detections = list(self._live_fallback_dets)
+                        jpeg = self._live_fallback_jpeg
+                        frame_source = "fallback_snapshot"
+                        frame_entity = self.fallback_camera_entity
+                        display_frame_at = self._live_fallback_at
+                        log.info("Blink selected for Live: %.0f%% vs TAPO %.0f%%",
+                                 fallback_score * 100, primary_score * 100)
+                    else:
+                        # A fresh TAPO detection is at least as confident as
+                        # Blink, so it is allowed to reclaim the Live card.
+                        self._live_fallback_jpeg = None
+                        self._live_fallback_dets = []
+                        self._live_fallback_score = 0.0
+                        self._live_fallback_at = None
+                elif not fallback_stale:
+                    # A fresh miss invalidates an older positive display score.
+                    # Presence remains governed by the separate two-camera hold.
+                    self._live_fallback_jpeg = None
+                    self._live_fallback_dets = []
+                    self._live_fallback_score = 0.0
+                    self._live_fallback_at = None
+                    # Keep only a tiny in-memory confirmation burst.  These
+                    # frames become saved review/training candidates only
+                    # after every Blink check in the burst also missed Spike.
+                    self._fallback_absence_misses += 1
+                    self._fallback_absence_frames.append(fallback_jpeg)
+                    self._fallback_absence_frames = \
+                        self._fallback_absence_frames[-self.absence_blink_confirmations:]
+                    if self._dual_absence.confirmed(time.monotonic()):
+                        # The promoted Blink still is no longer current
+                        # evidence once Blink itself has completed the
+                        # absence confirmation burst.
+                        self._live_fallback_jpeg = None
+                        self._live_fallback_dets = []
+                        self._live_fallback_score = 0.0
+                        self._live_fallback_at = None
+                else:
+                    # A cached second-angle still cannot prove either
+                    # presence or absence. Keep the current presence state
+                    # held while waiting for a genuinely new Blink picture.
+                    self._live_fallback_jpeg = None
+                    self._live_fallback_dets = []
+                    self._live_fallback_score = 0.0
+                    self._live_fallback_at = None
+            except Exception as exc:
+                # The primary frame remains valid. A failed optional second
+                # view must not turn the whole detection cycle into a camera
+                # failure or publish a false absence. It also must never
+                # leave an older Blink JPEG on the Live card: without a
+                # successful fresh capture, immediately return the display
+                # to the current TAPO frame.
+                self._live_fallback_jpeg = None
+                self._live_fallback_dets = []
+                self._live_fallback_score = 0.0
+                self._live_fallback_at = None
+                # The fetch may have returned bytes that are not a decodable
+                # image. Never let those raw bytes reach the lesson collector
+                # below, where they would otherwise become a broken Teach
+                # thumbnail even though inference correctly failed.
+                fallback_jpeg = None
+                fallback_dets = []
+                log.warning("fallback camera snapshot failed: %s", exc)
+        elif primary_found:
+            self._fallback_absence_misses = 0
+            self._fallback_absence_frames = []
+            self._fallback_absence_confirmed = False
+
+        # Only three fresh misses from EACH camera within five minutes can
+        # release the present hold. Missing/stale requests contribute nothing.
+        dual_confirmed = self._dual_absence.confirmed(time.monotonic())
+        fallback_confirmation_now = (
+            dual_confirmed and not self._fallback_absence_confirmed)
+        self._fallback_absence_confirmed = dual_confirmed
+
+        # Between bounded Blink snapshots, keep Blink visibly promoted until
+        # TAPO supplies a *better* current result.  This prevents the Live
+        # card from flashing TAPO on every primary scan when Blink is the
+        # useful angle for Spike's body or tail.
+        if (self._live_fallback_jpeg is not None
+                and frame_source != "fallback_snapshot"
+                and primary_score <= self._live_fallback_score):
+            jpeg = self._live_fallback_jpeg
+            home_dets = list(self._live_fallback_dets)
+            net_dets = []
+            detections = list(self._live_fallback_dets)
+            frame_source = "fallback_snapshot"
+            frame_entity = self.fallback_camera_entity
+            display_frame_at = self._live_fallback_at
+        elif (self._live_fallback_jpeg is not None
+              and primary_score > self._live_fallback_score):
+            self._live_fallback_jpeg = None
+            self._live_fallback_dets = []
+            self._live_fallback_score = 0.0
+            self._live_fallback_at = None
+
+        # When neither camera detects Spike, alternate whole fresh frame
+        # bundles on successive second-camera samples (normally 15 seconds).
+        # This does not alter scan cadence, collection or absence confirmation.
+        fresh_secondary = None
+        if fallback_jpeg is not None and not fallback_stale:
+            fresh_secondary = dict(jpeg=fallback_jpeg, home=list(fallback_dets), net=[],
+                detections=list(fallback_dets), source="fallback_snapshot",
+                entity=self.fallback_camera_entity,
+                at=fallback_captured_at,
+                score=max((d.confidence for d in fallback_dets if d.label=="bearded_dragon"),default=0.0))
+        if fallback_due and fresh_secondary is None:
+            self._live_miss_rotation.reset()
+        # A retained positive second-camera result still owns its normal
+        # confidence comparison between samples. Only two misses rotate.
+        retained_positive = (fresh_secondary is None and self._live_fallback_jpeg is not None
+                             and self._live_fallback_score >= self.threshold)
+        if self.fallback_camera_entity and not retained_positive:
+            if slot is not None:
+                no_positive = not primary_found and not (fresh_secondary and fresh_secondary['score'] >= self.threshold)
+                chosen = (fresh_secondary if slot == 'secondary' and fresh_secondary else primary_live_bundle) if no_positive else None
+            else:
+                chosen = self._live_miss_rotation.choose(
+                    dict(primary_live_bundle, score=primary_score), fresh_secondary, self.threshold)
+            if chosen is not None:
+                jpeg=chosen['jpeg'];home_dets=chosen['home'];net_dets=chosen['net']
+                detections=chosen['detections'];frame_source=chosen['source']
+                frame_entity=chosen['entity'];display_frame_at=chosen['at']
+
+        # Build one deliberately varied lesson batch from both views.  This
+        # is independent from presence: TAPO is always sampled on its own
+        # cadence; Blink is requested freshly on its own cadence even when
+        # TAPO has already found Spike.  No candidate is auto-labelled.
+        # A confident Blink result paired with a TAPO miss is especially
+        # valuable training material: it teaches the model the small part of
+        # Spike (for example, a tail) visible from TAPO.  Do not transfer
+        # Blink's rectangle -- it belongs to a different camera angle.
+        fallback_score = max(
+            (d.confidence for d in fallback_dets
+             if d.label == "bearded_dragon"), default=0.0)
+        if (fallback_jpeg is not None and fallback_score >= self.threshold
+                and not primary_found
+                and not self._lesson_candidate_state["sources"].get(
+                    "tapo", {}).get("review_requested")):
+            self._collect_tapo_blink_confirmed_candidate(
+                primary_lesson_jpeg, fallback_score)
+        elif not reused_primary:
+            self._collect_lesson_candidate(
+                "tapo", primary_lesson_jpeg, primary_lesson_dets)
+        if fallback_jpeg is not None:
+            self._collect_lesson_candidate("blink", fallback_jpeg,
+                                           fallback_dets,
+                                           # A clear second-camera frame with
+                                           # no dragon result is precisely the
+                                           # lesson the owner needs to box.
+                                           # Keep a newly captured near-match
+                                           # instead of silently suppressing
+                                           # it as a duplicate.
+                                           model_miss=(not primary_found and
+                                                       fallback_score < self.low))
+        # Never launch a second Blink capture merely for lesson collection.
+        # Blink Live serializes captures; a duplicate request can make the
+        # normal fresh-camera check fail or time out. The normal fresh
+        # second-angle JPEG above is sufficient for the low-rate collector.
         # Per-model checks for the panel (v1.12.76): each
         # model's own verdict on THIS still, so the Live
         # overlay can draw both boxes with their sources.
@@ -1502,7 +2121,7 @@ class Worker:
                 home_dets,
                 active=getattr(self.detector, "mode", "") == "model",
                 enabled=bool(self.config.get("use_home_model", True)),
-                ms=self._last_inference_ms, reused=model_reused),
+                ms=self._last_inference_ms, reused=(model_reused and not (slot == "secondary" and frame_source == "fallback_snapshot"))),
             "internet": self._model_check(
                 net_dets,
                 active=self.internet_detector is not None,
@@ -1515,6 +2134,12 @@ class Worker:
         # snapshots and Teach ask all see dragon (or motion) only.
         detections = [d for d in detections
                       if d.label not in IGNORED_CLASSES]
+        # Keep the outcome of this complete two-camera decision for Check
+        # now.  Do not overwrite _last_inference: that is the primary-frame
+        # cache used only to avoid repeating model work on an identical TAPO
+        # JPEG.
+        self._last_cycle_inference = list(detections)
+        self._last_cycle_frame_at = display_frame_at
         # Show the detection (v1.7.1; Teach-live overlay in
         # v1.6.0): this cycle's detections split for the panel,
         # measured here, never reconstructed in the panel.
@@ -1555,13 +2180,25 @@ class Worker:
             best = max(confs) if confs else 0.0
             best_overall = max(best_overall, best)
             seen_now = best >= self.threshold
-            self._panel_conf[cls] = best if confs else None
+            if cls == "bearded_dragon" and seen_now:
+                self._activity_burst_until_mono = 0.0
+                self._activity_burst_force_blink = False
             if seen_now:
                 self._last_seen[cls] = now_iso
                 self._last_hit_mono[cls] = time.monotonic()
                 self._last_detection_at = now_iso
+                self._last_confirmed_confidence[cls] = best
             prev = self._published.get(cls)
             present = seen_now
+            if (cls == "bearded_dragon" and not seen_now
+                    and prev is not None and prev[0]
+                    and self.fallback_camera_entity
+                    and not self._fallback_absence_confirmed):
+                # Do not mark Spike out from a primary miss alone.  While the
+                # Blink confirmation burst is still underway, preserve the
+                # last confirmed-present state rather than publishing a false
+                # departure from one camera angle.
+                present = True
             if not seen_now and prev is not None and prev[0] \
                     and self.presence_hold > 0:
                 # Presence hold: a brief detection miss does not
@@ -1573,6 +2210,27 @@ class Worker:
                 if last_hit is not None and \
                         time.monotonic() - last_hit < self.presence_hold:
                     present = True
+            # When a prior second-camera detection is currently holding
+            # presence true, publish that confirmed score rather than the
+            # empty/weak primary-only result.  It is replaced immediately by
+            # any new above-threshold detection, and cleared only after the
+            # Blink absence confirmation permits a real OFF state.
+            published_best = best
+            if present and not seen_now:
+                published_best = self._last_confirmed_confidence.get(cls, best)
+            elif not present:
+                self._last_confirmed_confidence.pop(cls, None)
+            self._panel_conf[cls] = published_best if present else (best if confs else None)
+            # Presence may stay OFF for a long time while the model's score
+            # changes frame-to-frame.  Refresh the existing binary sensor's
+            # retained fractional confidence attribute independently of its
+            # ON/OFF publication, at most fifteen minutes apart when steady.
+            publish_current_confidence = getattr(
+                self.publisher, "publish_current_confidence", None)
+            if callable(publish_current_confidence):
+                publish_current_confidence(
+                    cls, published_best if present else (best if confs else 0.0),
+                    self._last_seen.get(cls), max_age_seconds=900)
             signature = (present, self._last_seen.get(cls))
             if prev is not None and prev[0] != present:
                 changed.append(cls)
@@ -1580,7 +2238,7 @@ class Worker:
                 self.publisher.publish_presence(
                     cls,
                     present,
-                    confidence=best if confs else None,
+                    confidence=published_best if present else (best if confs else None),
                     last_seen_iso=self._last_seen.get(cls),
                 )
                 self._published[cls] = signature
@@ -1646,7 +2304,65 @@ class Worker:
             self.export_activity()
         self._publish_diagnostics(heartbeat_due)
         if changed and self.snapshot_on_event:
-            summary["snapshot_saved"] = self._save_snapshot(jpeg, changed)
+            proposal = (panel_detections[0] if panel_detections
+                        else candidate)
+            summary["snapshot_saved"] = self._save_snapshot(
+                jpeg, changed,
+                box=(proposal or {}).get("box"),
+                confidence=(proposal or {}).get("confidence", best_overall),
+                ai_checked=True)
+        now_mono = time.monotonic()
+        if fallback_confirmation_now and bd_present is False \
+                and self.snapshot_on_event:
+            # The changed-event snapshot above is the primary angle.  These
+            # three are the confirmation burst from the other angle.  Save
+            # them only now, after all three Blink checks missed Spike, so an
+            # eventual Blink hit cannot poison negative training data.
+            for index, absence_jpeg in enumerate(
+                    self._fallback_absence_frames, start=1):
+                self._save_snapshot(
+                    absence_jpeg,
+                    ["absence", "blink", f"confirm{index}"],
+                    confidence=0.0, ai_checked=True)
+            self._away_sampling_active = True
+            self._away_next_capture_at = (
+                now_mono + self.absence_snapshot_seconds)
+            self._away_next_source = "fallback"
+        elif bd_present is True:
+            self._away_sampling_active = False
+        elif (self.snapshot_on_event and bd_present is False
+              and self._fallback_absence_confirmed):
+            # A restart can happen while Spike remains away.  Resume a sparse
+            # cycle after the next completed confirmation burst instead of
+            # flooding the review queue.
+            if not self._away_sampling_active:
+                self._away_sampling_active = True
+                self._away_next_capture_at = (
+                    now_mono + self.absence_snapshot_seconds)
+                self._away_next_source = "fallback"
+            if now_mono >= self._away_next_capture_at:
+                if self._away_next_source == "fallback":
+                    # This cycle may not be the Blink cadence yet.  Wait for
+                    # the bounded fallback snapshot rather than substituting
+                    # the primary JPEG under a Blink label.
+                    if fallback_jpeg is not None:
+                        saved_absence = self._save_snapshot(
+                            fallback_jpeg, ["absence", "blink"],
+                            confidence=0.0, ai_checked=True)
+                        if saved_absence:
+                            summary["snapshot_saved"] = saved_absence
+                            self._away_next_source = "primary"
+                            self._away_next_capture_at = (
+                                now_mono + self.absence_snapshot_seconds)
+                else:
+                    saved_absence = self._save_snapshot(
+                        jpeg, ["absence", "primary"],
+                        confidence=0.0, ai_checked=True)
+                    if saved_absence:
+                        summary["snapshot_saved"] = saved_absence
+                        self._away_next_source = "fallback"
+                        self._away_next_capture_at = (
+                            now_mono + self.absence_snapshot_seconds)
         # The unsure-band candidate's box rides along with the saved
         # frame (a sidecar file — the frame itself is never drawn
         # on), so the phone's Teach picture can show what the model
@@ -1659,22 +2375,47 @@ class Worker:
             bx1, by1, bx2, by2 = candidate["box"]
             teach_box = {
                 "x": bx1, "y": by1, "w": bx2 - bx1, "h": by2 - by1}
-        from teach_collection import collection_guard
-        with collection_guard() as enabled:
-            saved = self.collector.consider(
-                jpeg, best_overall, low=self.low, high=self.threshold,
-                box=teach_box
-            ) if enabled else None
+        saved = self.collector.consider(
+            jpeg, best_overall, low=self.low, high=self.threshold,
+            box=teach_box, source=frame_source
+        )
         summary["uncertain_saved"] = saved
         if self.panel is not None:
             for cls in changed:
+                event_snapshot = None
+                if self.snapshot_on_event:
+                    try:
+                        from event_images import archive_event_image
+                        event_kind = "appeared" if summary["present"][cls] else "disappeared"
+                        event_name = now_dt.strftime("%Y%m%d_%H%M%S_%f") + "_" + event_kind + ".jpg"
+                        event_snapshot = archive_event_image(self.snapshot_dir, event_name, jpeg)
+                    except Exception:
+                        log.exception("presence event image archive failed: class=%s at=%s", cls, now_iso)
+                # Keep the actual presence transitions in the durable activity
+                # ledger.  Camera-sensor edges and zone history are not a
+                # substitute for this: the Presence tab needs to say when
+                # Spike was confirmed in or out of the cage.
+                if self.tracker is not None and cls == "bearded_dragon":
+                    try:
+                        is_present = bool(summary["present"][cls])
+                        self.tracker.record_event(
+                            now_dt, cls,
+                            "presence_appeared" if is_present
+                            else "presence_disappeared",
+                            detail=("Confirmed in the cage."
+                                    if is_present else
+                                    "No longer confirmed in the cage."),
+                            confidence=self._panel_conf.get(cls),
+                            snapshot=event_snapshot)
+                    except Exception:
+                        log.debug("presence event record failed", exc_info=True)
                 self.panel.add_event(
                     "appeared" if summary["present"][cls] else "disappeared",
                     cls, now_iso,
-                    snapshot=summary.get("snapshot_saved"))
+                    snapshot=event_snapshot)
             self.panel.update(
                 frame=jpeg,
-                frame_at=self._last_frame_iso,
+                frame_at=display_frame_at,
                 present=dict(summary["present"]),
                 confidence=dict(self._panel_conf),
                 last_seen=dict(self._last_seen),
@@ -1692,14 +2433,209 @@ class Worker:
                 **self._panel_state())
         return summary
 
-    def _save_snapshot(self, jpeg: bytes, changed_classes: list[str]):
+    def _load_lesson_candidate_state(self) -> dict:
+        state = {"sources": {}}
+        try:
+            with open(self.lesson_candidate_state_path, encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict) and isinstance(raw.get("sources"), dict):
+                state = raw
+        except (OSError, ValueError, TypeError):
+            pass
+        for source in ("tapo", "blink", "tapo_blink_confirmed"):
+            item = state["sources"].setdefault(source, {})
+            item["accepted"] = max(0, int(item.get("accepted") or 0))
+            item["last_attempt_mono"] = 0.0
+            hashes = item.get("hashes")
+            item["hashes"] = [str(h) for h in hashes[-80:]] \
+                if isinstance(hashes, list) else []
+        return state
+
+    def _save_lesson_candidate_state(self) -> None:
+        try:
+            os.makedirs(os.path.dirname(self.lesson_candidate_state_path),
+                        exist_ok=True)
+            stored = {"sources": {}}
+            for source, item in self._lesson_candidate_state["sources"].items():
+                stored["sources"][source] = {
+                    "accepted": int(item.get("accepted") or 0),
+                    "review_requested": int(item.get("review_requested") or 0),
+                    "hashes": list(item.get("hashes") or [])[-80:],
+                }
+            tmp = self.lesson_candidate_state_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(stored, fh, separators=(",", ":"))
+            os.replace(tmp, self.lesson_candidate_state_path)
+        except OSError as exc:
+            log.warning("lesson candidate state save failed: %s", exc)
+
+    @staticmethod
+    def _lesson_candidate_hash(jpeg: bytes) -> str | None:
+        """Return a compact difference hash for near-duplicate filtering."""
+        try:
+            from PIL import Image
+            image = Image.open(io.BytesIO(jpeg)).convert("L").resize((9, 8))
+            pixels = list(image.getdata())
+            bits = 0
+            for row in range(8):
+                start = row * 9
+                for col in range(8):
+                    bits = (bits << 1) | int(
+                        pixels[start + col] > pixels[start + col + 1])
+            return f"{bits:016x}"
+        except Exception:
+            return None
+
+    def _collect_lesson_candidate(self, source: str, jpeg: bytes,
+                                  detections, *, model_miss: bool = False) -> str | None:
+        """Save one varied, model-checked candidate for the Teach queue.
+
+        This never labels a picture.  The saved image gets the model's box
+        proposal (or a checked-negative marker) and waits for the owner.
+        """
+        if not jpeg or not self._lesson_candidate_due(source):
+            return None
+        item = self._lesson_candidate_state["sources"].setdefault(source, {
+            "accepted": 0, "last_attempt_mono": 0.0, "hashes": []})
+        now_mono = time.monotonic()
+        item["last_attempt_mono"] = now_mono
+        fingerprint = self._lesson_candidate_hash(jpeg)
+        # Whole-enclosure perceptual hashes erase the animal's detail.
+        # Only _save_snapshot's exact-byte duplicate check may reject a
+        # captured candidate; cadence still limits collection.
+        dragon = [d for d in (detections or [])
+                  if getattr(d, "label", None) == "bearded_dragon"]
+        best = max(dragon, key=lambda d: d.confidence) if dragon else None
+        box = None
+        confidence = 0.0
+        if best is not None:
+            confidence = float(best.confidence)
+            box = [float(best.x1), float(best.y1),
+                   float(best.x2), float(best.y2)]
+        path = self._save_snapshot(
+            jpeg, ["lesson", source], box=box, confidence=confidence,
+            ai_checked=True, candidate_source=source,
+            candidate_reason="model_miss" if model_miss else None)
+        if not path:
+            return None
+        if fingerprint:
+            item.setdefault("hashes", []).append(fingerprint)
+            item["hashes"] = item["hashes"][-80:]
+        item["accepted"] = int(item.get("accepted") or 0) + 1
+        item["review_requested"] = max(0, int(item.get("review_requested") or 0) - 1)
+        self._save_lesson_candidate_state()
+        log.info("lesson candidate saved: %s (%d/%d)", source,
+                 item["accepted"], self.lesson_candidate_target)
+        return path
+
+    def _collect_tapo_blink_confirmed_candidate(
+            self, jpeg: bytes, blink_confidence: float) -> str | None:
+        """Queue a TAPO hard positive when Blink saw Spike but TAPO missed.
+
+        It intentionally has no automatic rectangle.  The owner draws the
+        small TAPO-visible part in Teach; Blink's box must never be copied
+        across camera angles.
+        """
+        source = "tapo_blink_confirmed"
+        if not jpeg or not self._lesson_candidate_due(source):
+            return None
+        item = self._lesson_candidate_state["sources"].setdefault(source, {
+            "accepted": 0, "last_attempt_mono": 0.0, "hashes": []})
+        item["last_attempt_mono"] = time.monotonic()
+        fingerprint = self._lesson_candidate_hash(jpeg)
+        path = self._save_snapshot(
+            jpeg, ["lesson", "tapo", "blink_confirmed"], box=None,
+            confidence=0.0, ai_checked=True, candidate_source=source,
+            candidate_reason="blink_confirmed_tapo_missed",
+            confirmation_confidence=blink_confidence)
+        if not path:
+            return None
+        if fingerprint:
+            item.setdefault("hashes", []).append(fingerprint)
+            item["hashes"] = item["hashes"][-80:]
+        item["accepted"] = int(item.get("accepted") or 0) + 1
+        self._save_lesson_candidate_state()
+        log.info("lesson hard-positive saved: Blink %.0f%% confirmed, TAPO missed (%d/%d)",
+                 blink_confidence * 100, item["accepted"],
+                 self.lesson_candidate_target)
+        return path
+
+    def _lesson_candidate_due(self, source: str) -> bool:
+        from teach_collection import collection_enabled
+        if not collection_enabled() or not self.lesson_candidate_enabled:
+            return False
+        item = self._lesson_candidate_state["sources"].setdefault(source, {
+            "accepted": 0, "last_attempt_mono": 0.0, "hashes": []})
+        # Accepted is an all-time diagnostic counter, not a permanent stop
+        # switch. Keep collecting at the configured per-camera cadence.
+        return (time.monotonic() - float(item.get("last_attempt_mono") or 0.0)
+                >= self.lesson_candidate_intervals.get(source, 120))
+
+    def _lesson_candidate_status(self) -> dict:
+        sources = {}
+        for source in ("tapo", "blink", "tapo_blink_confirmed"):
+            item = self._lesson_candidate_state["sources"].get(source, {})
+            sources[source] = {"accepted": int(item.get("accepted") or 0),
+                               "target": self.lesson_candidate_target}
+        from teach_collection import collection_enabled
+        return {"enabled": collection_enabled(),
+                "sources": sources}
+
+    def _snapshot_duplicate(self, jpeg: bytes, digest: str) -> str | None:
+        """Return an existing identical snapshot path, if any.
+
+        This is deliberately byte-exact.  Near-identical pictures can still
+        contain a moving animal and remain useful lessons; a repeated cached
+        Blink JPEG contains no new evidence and must not multiply the Teach
+        queue.  New sidecars cache the digest; legacy files are only hashed
+        when their byte size matches the candidate.
+        """
+        try:
+            entries = os.scandir(self.snapshot_dir)
+        except OSError:
+            return None
+        try:
+            for entry in entries:
+                if not entry.is_file() or not entry.name.lower().endswith(".jpg"):
+                    continue
+                try:
+                    if entry.stat().st_size != len(jpeg):
+                        continue
+                    sidecar = os.path.splitext(entry.path)[0] + ".json"
+                    try:
+                        with open(sidecar, encoding="utf-8") as fh:
+                            known = json.load(fh).get("image_sha256")
+                    except (OSError, ValueError, AttributeError):
+                        known = None
+                    if known == digest:
+                        return entry.path
+                    with open(entry.path, "rb") as fh:
+                        existing = hashlib.file_digest(fh, "sha256").hexdigest()
+                    if existing == digest:
+                        return entry.path
+                except OSError:
+                    continue
+        finally:
+            entries.close()
+        return None
+
+    def _save_snapshot(self, jpeg: bytes, changed_classes: list[str], **metadata):
         from teach_collection import collection_guard
         with collection_guard() as enabled:
             if not enabled:
                 return None
-            return self._write_snapshot(jpeg, changed_classes)
+            source = metadata.get("candidate_source")
+            if source:
+                return self.teach_admission.collect(jpeg, source, lambda:
+                    self._write_snapshot(jpeg, changed_classes, **metadata))
+            return self._write_snapshot(jpeg, changed_classes, **metadata)
 
-    def _write_snapshot(self, jpeg: bytes, changed_classes: list[str]):
+    def _write_snapshot(self, jpeg: bytes, changed_classes: list[str], *,
+                       box=None, confidence: float | None = None,
+                       ai_checked: bool = False,
+                       candidate_source: str | None = None,
+                       candidate_reason: str | None = None,
+                       confirmation_confidence: float | None = None):
         """Save the event frame as a snapshot photo; prune to the cap.
 
         Snapshots land in snapshot_dir (default
@@ -1713,12 +2649,46 @@ class Worker:
         failed save never breaks the scan cycle.
         """
         try:
+            # A camera proxy can occasionally return HTML, a partial body, or
+            # another non-JPEG response with a 200 status. Validate it before
+            # it can enter the review queue; MIME type and filename alone do
+            # not make those bytes a usable picture.
+            from PIL import Image
+            with Image.open(io.BytesIO(jpeg)) as image:
+                image.verify()
             os.makedirs(self.snapshot_dir, exist_ok=True)
+            digest = hashlib.sha256(jpeg).hexdigest()
+            duplicate = self._snapshot_duplicate(jpeg, digest)
+            if duplicate:
+                log.info("snapshot skipped: identical to %s", duplicate)
+                return None
             stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
             name = f"{stamp}_{'_'.join(changed_classes)}.jpg"
             path = os.path.join(self.snapshot_dir, name)
             with open(path, "wb") as fh:
                 fh.write(jpeg)
+            # The JPEG remains clean training material.  Its model result is
+            # recorded beside it so Teach can state plainly whether the AI
+            # proposed a box or found no Spike; a later panel refresh never
+            # has to guess from a missing rectangle.
+            meta = {"ai_checked": bool(ai_checked), "image_sha256": digest}
+            if candidate_source:
+                meta["candidate_source"] = str(candidate_source)
+            if candidate_reason:
+                meta["candidate_reason"] = str(candidate_reason)
+            if confirmation_confidence is not None:
+                meta["confirmation_confidence"] = float(confirmation_confidence)
+            if confidence is not None:
+                meta["confidence"] = float(confidence)
+            if isinstance(box, (list, tuple)) and len(box) == 4:
+                x1, y1, x2, y2 = [float(v) for v in box]
+                if x2 > x1 and y2 > y1:
+                    meta["box"] = {"x": x1, "y": y1,
+                                   "w": x2 - x1, "h": y2 - y1}
+            if ai_checked or "box" in meta:
+                with open(os.path.splitext(path)[0] + ".json", "w",
+                          encoding="utf-8") as fh:
+                    json.dump(meta, fh, separators=(",", ":"))
             self._prune_snapshots()
             log.info("snapshot saved: %s", path)
             return path
@@ -1739,6 +2709,18 @@ class Worker:
             ]
         except OSError:
             return
+        # Review candidates are pending work until the owner submits/discards.
+        # Protecting all candidate captures also avoids guessing from a partial index.
+        protected = set()
+        for path in files:
+            try:
+                with open(os.path.splitext(path)[0]+".json", encoding="utf-8") as fh:
+                    metadata = json.load(fh)
+                if isinstance(metadata, dict) and metadata.get("candidate_source"):
+                    protected.add(path)
+            except (OSError, ValueError):
+                pass
+        files = [path for path in files if path not in protected]
         retention_days = int(
             self.config.get("retention_days_snapshots", 7))
         if retention_days > 0:
@@ -1958,13 +2940,12 @@ class Worker:
         problems never break the scan cycle.
         """
         source = self._audio_source_obj()
-        if source is None:
-            return
-        try:
-            spikes = source.poll_audio() or []
-        except Exception:
-            log.debug("audio poll failed", exc_info=True)
-            spikes = []
+        spikes = []
+        if source is not None:
+            try:
+                spikes = source.poll_audio() or []
+            except Exception:
+                log.debug("audio poll failed", exc_info=True)
         events: list = []
         for spike in spikes:
             try:
@@ -1972,6 +2953,16 @@ class Worker:
                     spike["at"], spike["rms"]))
             except Exception:
                 log.debug("spike note failed", exc_info=True)
+        # The Tapo noise binary sensor replaces microphone listening when
+        # audio is off.  Use a fixed marker solely for correlation timing;
+        # it is not a measured loudness value and never drives detection.
+        sensor_spikes, self._sensor_noise_spikes = (
+            self._sensor_noise_spikes, [])
+        for spike_at in sensor_spikes:
+            try:
+                events.extend(self._correlator.note_spike(spike_at, 1.0))
+            except Exception:
+                log.debug("camera noise signal note failed", exc_info=True)
         if present is not None:
             try:
                 events.extend(self._correlator.note_presence(
@@ -2076,13 +3067,18 @@ class Worker:
         publish = getattr(self.publisher, "publish_activity", None)
         if self.tracker is None or publish is None:
             return
+        now_mono = time.monotonic()
         for cls in self.classes:
             snapshot = self.tracker.today_snapshot(cls)
             signature = (snapshot.get("current_zone"),
                          snapshot.get("basking_visits"))
-            if heartbeat_due or self._activity_published.get(cls) != signature:
+            activity_due = (
+                now_mono - self._last_activity_publish_at.get(cls, 0.0)
+            ) >= self.heartbeat
+            if activity_due or self._activity_published.get(cls) != signature:
                 publish(cls, snapshot)
                 self._activity_published[cls] = signature
+                self._last_activity_publish_at[cls] = now_mono
 
     def _learn_trigger_check(self) -> None:
         """Daily Learn trigger check (v1.12.9): at most one
@@ -2433,6 +3429,11 @@ class Worker:
             log.info("check-now: %s", result["message"])
             return result
         try:
+            # A manual check is not a request to wait for the normal Blink
+            # cadence.  It always evaluates TAPO first and, on a TAPO miss,
+            # immediately requests and evaluates the second camera in this
+            # same serial cycle.
+            self._check_now_force_fallback = True
             summary = self.run_once()
         except Exception as exc:
             log.exception("check-now cycle failed")
@@ -2458,16 +3459,17 @@ class Worker:
                     "box": None, "confidence": None,
                     "frame_at": getattr(self, "_last_frame_iso", None),
                     "present": False}
-        # run_once already published presence, fed the
-        # tracker, and updated the panel; _last_inference is
-        # the detections that cycle actually computed, so the
-        # check-now answer agrees with the panel overlay.
-        last = list(getattr(self, "_last_inference", None) or [])
+        # run_once already published presence, fed the tracker, and updated
+        # the panel.  Read the complete two-camera outcome rather than the
+        # primary-frame inference cache, so this answer agrees with the Live
+        # card when Blink wins.
+        last = list(getattr(self, "_last_cycle_inference", None) or [])
         dragon = [d for d in last
                   if getattr(d, "label", "") == "bearded_dragon"]
         present = bool((summary.get("present") or {}).get(
             "bearded_dragon", False))
-        frame_at = getattr(self, "_last_frame_iso", None)
+        frame_at = (getattr(self, "_last_cycle_frame_at", None)
+                    or getattr(self, "_last_frame_iso", None))
         if dragon:
             best = max(dragon, key=lambda d: d.confidence)
             if present or best.confidence >= self.threshold:
@@ -2526,6 +3528,47 @@ class Worker:
         log.info("check-now: %s", result["message"])
         return result
 
+    def _run_staggered_cameras(self) -> None:
+        from camera_capture_schedule import StaggeredCapture
+        def primary():
+            with self._camera_capture_gates['primary']:return self._fetch_frame()
+        def secondary():
+            with self._camera_capture_gates['secondary']:
+                jpeg=self._fetch_second_camera_snapshot()
+                return {'jpeg':jpeg,'verified':self._second_camera_capture_verified}
+        scheduler=StaggeredCapture(primary,secondary,period=15.)
+        self._staggered_capture=scheduler
+        log.info('Camera request schedule: primary every 15s; secondary every 15s, offset 7.5s')
+        scheduler.start()
+        try:
+            while not scheduler.stop_event.is_set():
+                event=scheduler.next(timeout=2.)
+                if event is not None:
+                    try:
+                        # An explicit Check now may have obtained a newer
+                        # primary while this scheduled result was queued.
+                        if (event['camera']=='primary' and self._staggered_primary is not None
+                                and event['wall_finished'] < datetime.fromisoformat(self._staggered_primary[3]).timestamp()):
+                            continue
+                        with self._cycle_lock:self.run_once(capture=event)
+                    except Exception:log.exception('Scheduled %s camera processing failed',event['camera'])
+                try:self._poll_camera_activity_signals(datetime.now().astimezone())
+                except Exception:log.debug('Camera signal polling failed',exc_info=True)
+                burst_active = time.monotonic() < self._activity_burst_until_mono
+                scheduler.set_period("secondary", self.activity_burst_blink_seconds if burst_active else 15.)
+                if self._activity_scan_requested:
+                    self._activity_scan_requested = False
+                    primary_requested = scheduler.request("primary")
+                    secondary_requested = False
+                    if self._activity_burst_force_blink:
+                        secondary_requested = scheduler.request("secondary")
+                    log.info("Activity scan joined camera schedule: primary_new=%s secondary_new=%s",
+                             primary_requested, secondary_requested)
+                self._learn_trigger_check();self._learn_nightly_check()
+                try:self.cpu_logger.tick()
+                except Exception:pass
+        finally:scheduler.stop()
+
     def run_forever(self) -> None:
         interval = int(self.config.get("scan_interval", 10))
         log.info(
@@ -2538,6 +3581,9 @@ class Worker:
             self.cpu_logger.startup()
         except Exception:
             pass
+        if self.fallback_camera_entity:
+            self._run_staggered_cameras()
+            return
         while True:
             started = time.time()
             try:
@@ -2563,7 +3609,24 @@ class Worker:
             # the wait grows with consecutive failures instead
             # of hammering a refusing stream every 10 seconds.
             wait = max(1.0, self.cycle_interval() - elapsed)
-            time.sleep(wait)
+            signal_interval = int(self.config.get(
+                "camera_signal_poll_seconds", 2))
+            while wait > 0:
+                step = min(float(signal_interval), wait)
+                time.sleep(step)
+                wait -= step
+                try:
+                    self._poll_camera_activity_signals(
+                        datetime.now().astimezone())
+                except Exception:
+                    log.debug("camera activity signal poll failed",
+                              exc_info=True)
+                if self._activity_scan_requested:
+                    # A scan was requested by a fresh motion/noise edge.
+                    # Run it through the ordinary worker path next; do not
+                    # infer presence from the signal or run a second worker.
+                    self._activity_scan_requested = False
+                    break
 
 
 def pet_display_name(config: dict, cap: bool = False) -> str:
@@ -2618,6 +3681,11 @@ def connect_mqtt_publisher(config, ha, classes, *,
     while True:
         try:
             settings = resolve_mqtt_settings(config, ha)
+            # Broker resolution returns connection values only. Keep the
+            # configured pet name because MqttPublisher derives its stable
+            # discovery/entity ID from it. Without this, recorder history is
+            # requested as animal_present while MQTT exposes spike_present.
+            settings["pet_name"] = config.get("pet_name") or ""
             publisher = MqttPublisher(
                 settings,
                 config["camera_entity"],
@@ -2637,57 +3705,6 @@ def connect_mqtt_publisher(config, ha, classes, *,
                 "MQTT broker not available yet (%s); waiting and "
                 "retrying in %.0fs", exc, delay)
             sleep(delay)
-
-
-#: Phone pairing (v1.12.59): the pairing token file sits beside
-#: the feedback folder (in /share/animal_detector by default) —
-#: never in the add-on options, so no config schema churn and no
-#: blank-means-keep password dance.
-PAIRING_FILE_NAME = "pairing.json"
-
-
-def pairing_file_path(config: dict) -> str:
-    feedback_root = str(
-        config.get("feedback_root", "/share/animal_detector/feedback"))
-    parent = os.path.dirname(feedback_root.rstrip("/")) or "/"
-    return os.path.join(parent, PAIRING_FILE_NAME)
-
-
-def build_pairing_payload(config: dict, ha, node: str,
-                          pairing_token: str):
-    """The phone pairing payload (design: dragon-learning v2).
-
-    Returns (payload, None) or (None, plain_reason). The broker
-    values come from resolve_mqtt_settings AT CALL TIME — the
-    Supervisor MQTT service may hold the real credentials while
-    the config options are empty, and the panel's own (masked)
-    copy of the settings must never be used for this. The payload
-    is a secret: it is served only through the authenticated
-    panel's Connect section, never logged, and never placed in
-    /api/status or any report.
-    """
-    try:
-        settings = resolve_mqtt_settings(config, ha)
-    except MqttError:
-        return None, (
-            "No MQTT broker is set up — the detector needs one "
-            "before a phone can connect.")
-    payload = {
-        "v": 2,
-        "kind": "dragon_learning_pairing",
-        "ha_label": "Home Assistant · Bearded Dragon Detector",
-        "mqtt": {
-            "host": settings["host"],
-            "port": int(settings["port"]),
-            "tls": bool(settings["use_tls"]),
-            "username": settings["username"],
-            "password": settings["password"],
-        },
-        "node": node,
-        "pairing_token": pairing_token,
-        "pet_name": str(config.get("pet_name", "") or "").strip(),
-    }
-    return payload, None
 
 
 def main() -> int:
@@ -2750,6 +3767,17 @@ def main() -> int:
             log.info("home model switched off \u2014 behaving "
                      "as no-model-installed")
         detector, mode = make_detector(home_config)
+        from camera_models import load_camera_models
+        camera_detectors, camera_model_errors = load_camera_models(home_config, detector)
+        for slot, error in camera_model_errors.items():
+            log.warning("Camera model %s unavailable; using shared model: %s", slot, error)
+        for slot, camera_detector in camera_detectors.items():
+            fingerprint = getattr(camera_detector, "model_sha256", None)
+            if fingerprint:
+                log.info("Active camera model %s: %s", slot, fingerprint)
+        detector = camera_detectors["primary"]
+        if getattr(detector, "mode", None) == "model":
+            mode = "model"
         log.info("detector mode: %s", mode)
         # The INTERNET slot (v1.12.76): built only when its
         # switch is on. A missing or unloadable file leaves
@@ -2779,81 +3807,21 @@ def main() -> int:
         except MqttError as exc:
             log.error("MQTT unavailable: %s", exc)
             return 2
-        # Phone lessons (v1.12.59): the Dragon Learning phone app
-        # publishes photo+outline lessons on the broker this
-        # publisher already uses; the handler files them into the
-        # same feedback/ lessons the panel's Teach spot writes.
-        # The pairing token is a per-install secret kept in /share
-        # (never in options, never logged); the holder dict lets a
-        # panel rotation take effect without a restart.
-        pairing_path = pairing_file_path(config)
-        pairing_holder = {
-            "token": phone_lessons.load_or_create_pairing_token(
-                pairing_path),
-        }
-        phone_handler = phone_lessons.PhoneLessonHandler(
-            str(config.get("feedback_root",
-                           "/share/animal_detector/feedback")),
-            lambda: pairing_holder["token"],
-        )
-        publisher.enable_phone_lessons(
-            lambda topic, payload: phone_handler.handle(
-                topic, payload, publisher.publish_phone_ack))
-        # Teach-to-phone (teach contract v1, teach-to-phone
-        # SPEC): the panel's waiting questions become answerable
-        # in Dragon Learner over this same paired connection.
-        # The sync engine owns the retained question window; the
-        # answer handler files through feedback.py exactly like
-        # the panel; the request handler (teach on demand,
-        # SPEC §14) registers the camera's current picture as
-        # a question when the phone asks. All three share the
-        # lessons' pairing holder, so rotating the pairing cuts
-        # Teach off at the same instant as lessons.
-        teach_handler = teach_phone.TeachAnswerHandler(
-            str(config.get("uncertain_dir", "/data/uncertain")),
-            str(config.get("feedback_root",
-                           "/share/animal_detector/feedback")),
-            lambda: pairing_holder["token"],
-        )
-        teach_sync = teach_phone.TeachQuestionSync(
-            str(config.get("uncertain_dir", "/data/uncertain")),
-            lambda: pairing_holder["token"],
-            publisher,
-        )
-        teach_handler.after_filed = teach_sync.note_filed
-        teach_request_handler = teach_phone.TeachRequestHandler(
-            str(config.get("uncertain_dir", "/data/uncertain")),
-            lambda: pairing_holder["token"],
-        )
-        teach_request_handler.on_registered = teach_sync.sync_once
-        publisher.enable_teach(
-            lambda topic, payload: teach_handler.handle(
-                topic, payload, publisher.publish_teach_ack),
-            on_reconnect=teach_sync.reconcile,
-            request_handler=(
-                lambda topic, payload: teach_request_handler.handle(
-                    topic, payload,
-                    publisher.publish_teach_request_status)),
-        )
-
-        def pairing_provider():
-            return build_pairing_payload(
-                config, ha, publisher.node, pairing_holder["token"])
-
-        def pairing_rotator():
-            pairing_holder["token"] = \
-                phone_lessons.rotate_pairing_token(pairing_path)
-            return pairing_holder["token"]
-
         collector = UncertainFrameCollector(
             config.get("uncertain_dir", "/data/uncertain"),
             max_frames=int(config.get("max_uncertain_frames", 200)),
         )
-        tracker = None
+        # The Live-tab camera-activity timeline is a durable record of
+        # camera motion/noise/Blink edges.  It must not disappear merely
+        # because the optional Zones/basking feature is disabled.  With
+        # activity_enabled false there are no zones configured or published;
+        # this store is used only for the supporting-evidence timeline.
+        tracker = ActivityTracker(config)
         if config.get("activity_enabled"):
-            tracker = ActivityTracker(config)
-            log.info(
-                "activity tracking enabled (db: %s)", tracker.db_path)
+            log.info("activity tracking enabled (db: %s)", tracker.db_path)
+        else:
+            log.info("camera activity timeline store enabled (db: %s)",
+                     tracker.db_path)
         panel = None
         if config.get("panel_enabled", True):
             # The panel's write paths (owner rule changes, v1.5.2
@@ -2929,17 +3897,16 @@ def main() -> int:
                     (lambda: [tracker.today_snapshot(c)
                               for c in classes])
                     if tracker is not None else None),
+                activity_timeline=(
+                    (lambda: tracker.timeline("bearded_dragon", limit=100))
+                    if tracker is not None else None),
+                presence_summary=(
+                    (lambda: [tracker.presence_window_summary(c)
+                              for c in classes])
+                    if tracker is not None else None),
                 # Pet name (v1.12.56): panel copy only — the
                 # installer's own name for their animal, or blank.
                 pet_name=str(config.get("pet_name", "")),
-                # Phone pairing (v1.12.59): the Connect section's
-                # payload provider (real broker values at tap time
-                # — see build_pairing_payload), the token rotator
-                # behind Reset pairing, and the phone-lesson stats
-                # for the section's filed count.
-                pairing_provider=pairing_provider,
-                pairing_rotator=pairing_rotator,
-                phone_lesson_stats=phone_handler.stats,
             )
             panel.set_meta(
                 scan_interval_s=float(config.get(
@@ -2951,6 +3918,10 @@ def main() -> int:
                 uncertainty_low=float(
                     config.get("uncertainty_low", 0.20)),
             )
+            kris_training = KrisTrainingClient.from_file(
+                "/data/kris-training.json")
+            if kris_training is not None:
+                panel.attach_kris_training_runner(kris_training)
         # One shared live source for the panel live view AND
         # detection (v1.11.0 RTSP / v1.12.0 HA): the Worker
         # builds + starts the chosen source, so the camera
@@ -2962,7 +3933,8 @@ def main() -> int:
         worker = Worker(config, ha, detector, publisher, collector,
                         tracker=tracker, panel=panel,
                         internet_detector=internet_detector,
-                        internet_error=internet_error)
+                        internet_error=internet_error,
+                        secondary_detector=camera_detectors["secondary"])
         # getattr, not direct access: main() is also exercised
         # with stand-in workers (mqtt-startup tests) that have
         # no source attributes — a missing source is "no live
@@ -2984,6 +3956,13 @@ def main() -> int:
         if panel is not None:
             if tracker is not None:
                 panel.attach_tracker(tracker)
+            # The MQTT binary presence entity is the durable source of truth
+            # for the panel graph. Refreshing this cached history never
+            # blocks camera scanning or a browser status request.
+            panel.attach_presence_history_provider(
+                lambda: ha.presence_history(
+                    publisher.presence_entity_id("bearded_dragon"),
+                    "bearded_dragon", hours=24))
             panel.set_diagnostics_provider(worker.run_diagnostics)
             panel.set_test_connection(worker.test_camera_connection)
             panel.set_learn_cycle_starter(worker.start_learn_cycle)
@@ -3001,65 +3980,11 @@ def main() -> int:
         if tracker is not None:
             worker.export_activity()
 
-        def _teach_stats() -> dict:
-            stats = teach_sync.stats()
-            stats.update(teach_handler.stats())
-            stats.update(teach_request_handler.stats())
-            return stats
-
-        worker.teach_phone_stats = _teach_stats
-
-        def _teach_current_frame():
-            # Teach on demand (SPEC §14.3): the pipeline's
-            # current frame — the live source's newest where
-            # one is attached, else the panel's latest scanned
-            # frame (the same bytes the panel's live lesson
-            # files from) — with its age from the worker's
-            # last-good-frame timestamp. None whenever freshness
-            # cannot be proven; the handler turns that into an
-            # honest no_picture, never a stale send.
-            if panel is None:
-                return None
-            data = panel.live_frame_bytes() or panel.frame()
-            if data is None:
-                return None
-            frame_iso = worker._last_frame_iso or worker._last_frame_at
-            if not frame_iso:
-                return None
-            try:
-                captured = datetime.fromisoformat(str(frame_iso))
-                age = (datetime.now().astimezone()
-                       - captured).total_seconds()
-            except ValueError:
-                return None
-            return data, max(0.0, age)
-
-        teach_request_handler.frame_provider = _teach_current_frame
-        # Teach question sync (teach contract v1): reconcile
-        # the retained phone queue against the true queue now,
-        # then keep it reconciled on a short poll so questions
-        # answered in the panel (or pruned) are withdrawn and
-        # new ones published without waiting for an MQTT event.
-        # Failures are logged and never take the detector down.
-        teach_stop = threading.Event()
-
-        def _teach_sync_loop() -> None:
-            while not teach_stop.is_set():
-                try:
-                    teach_sync.sync_once()
-                except Exception:
-                    log.exception("teach question sync failed")
-                teach_stop.wait(teach_phone.SYNC_INTERVAL_S)
-
-        threading.Thread(
-            target=_teach_sync_loop, name="teach-sync",
-            daemon=True).start()
         try:
             worker.run_forever()
         except KeyboardInterrupt:
             pass
         finally:
-            teach_stop.set()
             # The RTSP source belongs to the worker: stop it
             # here so its ffmpeg session is released on exit.
             worker.stop_sources()

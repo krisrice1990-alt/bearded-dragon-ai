@@ -52,6 +52,7 @@ from __future__ import annotations
 import csv
 import functools
 import glob
+import json
 import logging
 import math
 import os
@@ -286,6 +287,18 @@ class ActivityTracker:
             )
             """
         )
+        # The day's totals alone are not enough to resume an open zone
+        # session.  Persist the small in-progress state separately so an app
+        # restart cannot turn one continuous basking stay into another visit.
+        self._db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS active_states (
+                class TEXT PRIMARY KEY,
+                date TEXT NOT NULL,
+                state_json TEXT NOT NULL
+            )
+            """
+        )
         self._db.commit()
         self._states: dict[str, _ClassState] = {}
         self._prune(datetime.now().astimezone())
@@ -355,8 +368,9 @@ class ActivityTracker:
         the state's own date at first touch makes a restart
         invisible in the totals. Only that exact date's row is
         loaded — yesterday's numbers never leak into today.
-        Sessions are NOT resumed: a visit open at shutdown simply
-        ends there; only the day's totals carry over.
+        An open session is resumed from ``active_states``.  The interval while
+        the app was not running is conservatively treated as unknown on the
+        first post-restart observation, never as confirmed zone time.
         """
         try:
             row = self._db.execute(
@@ -375,6 +389,59 @@ class ActivityTracker:
         st.basking_visits = int(row[7] or 0)
         st.first_seen = row[8]
         st.last_seen = row[9]
+        try:
+            active = self._db.execute(
+                "SELECT state_json FROM active_states"
+                " WHERE class = ? AND date = ?",
+                (class_name, st.date)).fetchone()
+            if active is None:
+                return
+            data = json.loads(active[0])
+            def _time(key):
+                value = data.get(key)
+                return datetime.fromisoformat(value) if value else None
+            st.zone = data.get("zone") or None
+            st.session_start = _time("session_start")
+            st.candidate_since = _time("candidate_since")
+            st.candidate_missed_s = float(data.get("candidate_missed_s") or 0)
+            st.last_det_time = _time("last_det_time")
+            center = data.get("last_center")
+            if isinstance(center, list) and len(center) == 2:
+                st.last_center = (float(center[0]), float(center[1]))
+            st.seg_start = _time("seg_start") or st.seg_start
+            st.last_obs_time = _time("last_obs_time") or st.last_obs_time
+            st.hide_fired = bool(data.get("hide_fired"))
+            st.feed_since = _time("feed_since")
+            st.feed_fired_for_visit = bool(data.get("feed_fired_for_visit"))
+            st.feed_confidence = data.get("feed_confidence")
+            st.unusual_fired_date = data.get("unusual_fired_date")
+            # We cannot know what happened while the app was stopped.  Make
+            # the first return an unknown gap, while retaining the session so
+            # it cannot create a spurious extra basking visit.
+            st.in_gap = True
+            st.gap_camera_only = True
+        except (TypeError, ValueError, json.JSONDecodeError, sqlite3.Error):
+            log.exception("activity active-state hydration failed")
+
+    @staticmethod
+    def _active_state_json(st: _ClassState) -> str:
+        def _iso(value):
+            return value.isoformat() if value is not None else None
+        return json.dumps({
+            "zone": st.zone,
+            "session_start": _iso(st.session_start),
+            "candidate_since": _iso(st.candidate_since),
+            "candidate_missed_s": st.candidate_missed_s,
+            "last_det_time": _iso(st.last_det_time),
+            "last_center": list(st.last_center) if st.last_center else None,
+            "seg_start": _iso(st.seg_start),
+            "last_obs_time": _iso(st.last_obs_time),
+            "hide_fired": st.hide_fired,
+            "feed_since": _iso(st.feed_since),
+            "feed_fired_for_visit": st.feed_fired_for_visit,
+            "feed_confidence": st.feed_confidence,
+            "unusual_fired_date": st.unusual_fired_date,
+        }, separators=(",", ":"))
 
     def _credit(self, st: _ClassState, upto: datetime, kind: str) -> None:
         """Credit [st.seg_start, upto) to one day counter."""
@@ -504,6 +571,59 @@ class ActivityTracker:
             out.append(entry)
         return out
 
+    @_db_locked
+    def presence_window_summary(self, class_name: str,
+                                hours: int = 24) -> dict:
+        """Return real confirmed/not-seen time over the rolling window.
+
+        Zones are no longer a product feature, but the underlying session
+        ledger remains the durable record of whether the detector could
+        confirm the dragon.  Any non-``unknown`` session is confirmed in
+        cage; ``unknown`` is time the camera/model could not confirm him.
+        """
+        now = datetime.now().astimezone()
+        window_start = now.timestamp() - max(1, int(hours)) * 3600
+        present_s = 0.0
+        unknown_s = 0.0
+        rows = self._db.execute(
+            "SELECT zone, start_ts, end_ts FROM sessions"
+            " WHERE class = ? AND end_ts > ?",
+            (class_name, window_start),
+        ).fetchall()
+        for zone, start_ts, end_ts in rows:
+            start = max(float(start_ts), window_start)
+            end = min(float(end_ts), now.timestamp())
+            if end <= start:
+                continue
+            if str(zone) == ZONE_UNKNOWN:
+                unknown_s += end - start
+            else:
+                present_s += end - start
+        # The currently open session is intentionally not in ``sessions``
+        # until it changes. Include it so the card keeps advancing between
+        # transitions and remains correct through normal operation.
+        st = self._states.get(class_name)
+        if st is not None and st.zone is not None and st.session_start:
+            start = max(st.session_start.timestamp(), window_start)
+            if now.timestamp() > start:
+                if st.zone == ZONE_UNKNOWN:
+                    unknown_s += now.timestamp() - start
+                else:
+                    present_s += now.timestamp() - start
+        changes = self._db.execute(
+            "SELECT type FROM events WHERE class = ? AND ts >= ?"
+            " AND type IN ('presence_appeared', 'presence_disappeared')",
+            (class_name, datetime.fromtimestamp(
+                window_start, tz=now.tzinfo).isoformat()),
+        ).fetchall()
+        return {
+            "class": class_name,
+            "hours": max(1, int(hours)),
+            "present_minutes": present_s / 60.0,
+            "not_seen_minutes": unknown_s / 60.0,
+            "changes": len(changes),
+        }
+
     def _write_session(self, class_name: str, zone: str,
                        start: datetime, end: datetime, reason: str) -> None:
         duration = (end - start).total_seconds()
@@ -560,6 +680,12 @@ class ActivityTracker:
                 st.basking_visits, st.first_seen, st.last_seen,
             ),
         )
+        self._db.execute(
+            "INSERT INTO active_states (class, date, state_json) VALUES (?, ?, ?)"
+            " ON CONFLICT(class) DO UPDATE SET"
+            " date = excluded.date, state_json = excluded.state_json",
+            (class_name, st.date, self._active_state_json(st)),
+        )
         self._db.commit()
 
     def _prune(self, now: datetime) -> None:
@@ -582,6 +708,8 @@ class ActivityTracker:
             ).isoformat()
             self._db.execute(
                 "DELETE FROM daily_summaries WHERE date < ?", (sum_cutoff,))
+            self._db.execute(
+                "DELETE FROM active_states WHERE date < ?", (sum_cutoff,))
             self._db.commit()
         except sqlite3.Error:
             log.exception("activity retention prune failed")

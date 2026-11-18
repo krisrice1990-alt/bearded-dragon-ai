@@ -43,7 +43,9 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timedelta, timezone
 import urllib.error
+import urllib.parse
 import urllib.request
 
 SUPERVISOR_BASE = "http://supervisor"
@@ -79,7 +81,8 @@ class HomeAssistantAPI:
         self.token = token
 
     # -- low level ------------------------------------------------------
-    def _request(self, method: str, path: str, payload: dict | None = None):
+    def _request(self, method: str, path: str, payload: dict | None = None,
+                 timeout: float | None = None):
         """Returns (status_code, body_bytes). Raises HAError on transport failure."""
         url = self.base + path
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -89,7 +92,8 @@ class HomeAssistantAPI:
         if data is not None:
             req.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(
+                    req, timeout=self.timeout if timeout is None else timeout) as resp:
                 return resp.status, resp.read()
         except urllib.error.HTTPError as exc:
             try:
@@ -112,6 +116,51 @@ class HomeAssistantAPI:
             return json.loads(body.decode("utf-8"))
         except ValueError as exc:
             raise CameraError(f"states API returned invalid JSON: {exc}") from exc
+
+    def presence_history(self, entity_id: str, class_name: str,
+                         *, hours: int = 24) -> list[dict]:
+        """Return durable recorder transitions for one MQTT presence entity.
+
+        The sidebar must not invent a history from its process lifetime.  Core's
+        recorder is the authority: it survives detector/app restarts and only
+        changes when the binary sensor itself changes state.
+        """
+        entity = str(entity_id or "").strip()
+        if (not entity.startswith("binary_sensor.") or
+                any(ch in entity for ch in "/?#@\\") or ".." in entity):
+            raise CameraError("presence history needs a plain binary_sensor id")
+        since = datetime.now(timezone.utc) - timedelta(
+            hours=max(1, min(168, int(hours))))
+        stamp = since.isoformat(timespec="seconds").replace("+00:00", "Z")
+        query = urllib.parse.urlencode({"filter_entity_id": entity})
+        status, body = self._request(
+            "GET", f"/core/api/history/period/{stamp}?{query}", timeout=8.0)
+        if status != 200:
+            raise CameraError(f"recorder history returned HTTP {status}")
+        try:
+            groups = json.loads(body.decode("utf-8"))
+        except ValueError as exc:
+            raise CameraError(f"recorder history returned invalid JSON: {exc}") from exc
+        states = groups[0] if isinstance(groups, list) and groups else []
+        rows = []
+        previous = None
+        for item in states if isinstance(states, list) else []:
+            if not isinstance(item, dict):
+                continue
+            changed = item.get("last_changed") or item.get("last_updated")
+            state = str(item.get("state") or "").lower()
+            if not changed or state not in ("on", "off"):
+                continue
+            present = state == "on"
+            # MQTT discovery re-announces the retained ON/OFF state after an
+            # add-on restart.  That is not a new presence transition, so
+            # collapse adjacent duplicate states after ignoring temporary
+            # unavailable/unknown recorder rows.
+            if previous is None or present != previous:
+                rows.append({"at": str(changed), "class": str(class_name),
+                             "present": present})
+            previous = present
+        return rows
 
     def list_camera_entities(self) -> list[str]:
         """Return the sorted entity ids of every camera in Home Assistant.
@@ -170,6 +219,54 @@ class HomeAssistantAPI:
                 f"camera_proxy for {entity_id} did not return a JPEG image"
             )
         return body
+
+    def take_blink_snapshot(self, entity_id: str) -> None:
+        """Ask Blink Live for a fresh thumbnail for one configured camera."""
+        entity = str(entity_id or "").strip()
+        if not entity.startswith("camera.") or any(ch in entity for ch in "/?#@\\"):
+            raise CameraError("Blink snapshot needs a plain camera entity id")
+        # Blink Live does not merely acknowledge this service: it waits for
+        # the camera command and commits the newly captured JPEG into its
+        # cache before it returns.  Its own documented upper bound is 120 s.
+        # A two-second client timeout turns one valid capture into a pile of
+        # overlapping requests and makes a still dragon look like a stale
+        # image, so give this one camera-scoped operation its real budget.
+        status, body = self._request(
+            "POST", "/core/api/services/blink_live/take_snapshot",
+            payload={"entity_id": entity}, timeout=125.0)
+        if status not in (200, 201):
+            detail = ""
+            try:
+                message = json.loads(body).get("message", "")
+                if isinstance(message, str):
+                    detail = ": " + message[:240]
+            except (ValueError, AttributeError):
+                pass
+            raise CameraError(f"blink_live.take_snapshot returned HTTP {status}{detail}")
+
+    def capture_blink_snapshot(self, entity_id: str) -> bytes:
+        """Issue one camera command and read its committed image through the local API."""
+        state = self.get_state(entity_id)
+        if not state or state.get("state") in ("unavailable", "unknown"):
+            raise CameraUnavailable(f"Blink camera is not ready: {entity_id}")
+        self.take_blink_snapshot(entity_id)
+        state = self.get_state(entity_id)
+        url = (state or {}).get("attributes", {}).get("snapshot_url", "")
+        parts = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+        if parts and parts.path.startswith("/api/blink_live/snapshot/"):
+            # Resolve the integration's camera-scoped path through Supervisor.
+            # Its advertised hostname may be external or a placeholder.
+            path = "/core" + parts.path + ("?" + parts.query if parts.query else "")
+            try:
+                status, body = self._request("GET", path)
+            except HAError as error:
+                raise CameraError("Blink snapshot JPEG endpoint transport failed") from error
+            if status == 200 and len(body) >= 100 and body.startswith(b"\xff\xd8"):
+                return body
+            if status not in (404, 503):
+                raise CameraError(f"Blink snapshot JPEG endpoint returned HTTP {status}")
+        # Older Blink Live versions expose only camera_proxy.
+        return self.fetch_snapshot(entity_id)
 
     def open_camera_stream(self, entity_id: str):
         """Open the camera's MJPEG stream via camera_proxy_stream.

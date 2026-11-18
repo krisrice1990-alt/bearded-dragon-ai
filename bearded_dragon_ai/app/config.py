@@ -166,6 +166,14 @@ DEFAULTS = {
     # recorded, stored, or played back.
     "audio_enabled": False,
     "audio_threshold": 0.08,
+    # Optional Home Assistant binary-sensor activity signals. These are
+    # supplemental camera evidence only: they never assert pet presence.
+    "tapo_motion_entity": "",
+    "tapo_noise_entity": "",
+    "blink_motion_entity": "",
+    "tapo_noise_min_seconds": 10,
+    "tapo_noise_window_seconds": 30,
+    "camera_signal_poll_seconds": 2,
     # Camera (v1.10.4, restored for HA mode in v1.12.0):
     # the Home Assistant camera is the detection source in
     # home_assistant_camera mode only — one held-open MJPEG
@@ -652,6 +660,27 @@ def validate_config(cfg: dict) -> dict:
             f"use_vaapi must be true or false, got {_use_vaapi!r}")
     cfg["use_vaapi"] = _use_vaapi
     cfg["audio_enabled"] = bool(cfg.get("audio_enabled", False))
+    for key in ("tapo_motion_entity", "tapo_noise_entity",
+                "blink_motion_entity"):
+        entity = str(cfg.get(key) or "").strip()
+        if entity and not entity.startswith("binary_sensor."):
+            raise ConfigError(f"{key} must be a binary_sensor entity id")
+        cfg[key] = entity
+    try:
+        cfg["tapo_noise_min_seconds"] = int(
+            cfg.get("tapo_noise_min_seconds", 10))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError("tapo_noise_min_seconds must be an integer") from exc
+    if not 5 <= cfg["tapo_noise_min_seconds"] <= 300:
+        raise ConfigError("tapo_noise_min_seconds must be between 5 and 300")
+    for key, low, high in (("tapo_noise_window_seconds", 10, 300),
+                           ("camera_signal_poll_seconds", 1, 10)):
+        try:
+            cfg[key] = int(cfg.get(key, DEFAULTS[key]))
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"{key} must be an integer") from exc
+        if not low <= cfg[key] <= high:
+            raise ConfigError(f"{key} must be between {low} and {high}")
     try:
         threshold = float(cfg.get("audio_threshold", 0.08))
     except (TypeError, ValueError):

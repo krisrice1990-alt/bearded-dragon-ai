@@ -8,7 +8,7 @@ tool, adds them to the dataset, and retrains — the loop that keeps the
 detector accurate as the enclosure, lighting, and animal change.
 
 Deliberately simple: JPEG files in one directory, named by timestamp,
-oldest pruned beyond a cap. When the caller hands over the candidate's
+pending reviews are never pruned to a count cap. When the caller hands over the candidate's
 box, it is kept in a ``.json`` sidecar beside the frame — never drawn
 into the frame itself, because the frame is training data. The sidecar
 is what lets the phone's Teach picture show the box the model was
@@ -73,6 +73,7 @@ def _remove_quietly(path: str) -> None:
 
 class UncertainFrameCollector:
     def __init__(self, directory: str, max_frames: int = 200):
+        self.admission = None
         self.directory = directory
         self.max_frames = max(1, int(max_frames))
         os.makedirs(directory, exist_ok=True)
@@ -86,6 +87,8 @@ class UncertainFrameCollector:
         high: float,
         now: float | None = None,
         box: dict | None = None,
+        source: str = "primary",
+        _admission_checked: bool = False,
     ) -> str | None:
         """Save the frame if its best candidate confidence is in the
         uncertain band [low, high). Returns the saved path, else None.
@@ -97,6 +100,10 @@ class UncertainFrameCollector:
         only an aid to answering it."""
         if not (low <= best_confidence < high):
             return None
+        if self.admission is not None and not _admission_checked:
+            return self.admission.collect(jpeg_bytes, source, lambda: self.consider(
+                jpeg_bytes, best_confidence, low=low, high=high, now=now,
+                box=box, source=source, _admission_checked=True), now=now)
         ts = time.strftime("%Y%m%d-%H%M%S", time.localtime(now or time.time()))
         path = os.path.join(
             self.directory, f"uncertain_{ts}_{best_confidence:.2f}.jpg"
@@ -110,22 +117,20 @@ class UncertainFrameCollector:
         with open(path, "wb") as fh:
             fh.write(jpeg_bytes)
         clean_box = normalise_box(box)
-        if clean_box is not None:
-            try:
-                with open(_sidecar_path(path), "w", encoding="utf-8") as fh:
-                    json.dump({"box": clean_box}, fh)
-            except OSError:
-                log.warning("could not save box sidecar for %s", path)
+        metadata = {"review_source": source}
+        if clean_box is not None: metadata["box"] = clean_box
+        try:
+            with open(_sidecar_path(path), "w", encoding="utf-8") as fh:
+                json.dump(metadata, fh)
+        except OSError:
+            log.warning("could not save sidecar for %s", path)
         log.debug("saved uncertain frame %s (conf %.2f)", path, best_confidence)
         self._prune()
         return path
 
     def _prune(self) -> None:
         files = sorted(glob.glob(os.path.join(self.directory, "uncertain_*.jpg")))
-        while len(files) > self.max_frames:
-            victim = files.pop(0)
-            _remove_quietly(victim)
-            _remove_quietly(_sidecar_path(victim))
+        # Pending questions belong to the owner; a count limit never deletes them.
         # Orphan sweep: filing an answer removes its frame (feedback
         # removes the source), which can leave a sidecar behind. A
         # sidecar whose frame is gone is dead weight — remove it.
