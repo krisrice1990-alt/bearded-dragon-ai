@@ -305,6 +305,7 @@ import base64
 import hmac
 import html as _html
 import json
+from teach_collection import collection_enabled, set_collection_enabled
 import logging
 import os
 import re
@@ -1142,6 +1143,10 @@ _PAGE_HTML = r"""
 
   <section class="tabpane" id="tab-teach" role="tabpanel" aria-labelledby="tabbtn-teach" hidden>
   <h2 id="sec-teach">Teach the AI</h2>
+  <div class="panelbox" id="lesson-collection-card">
+    <label><input type="checkbox" id="teach-collection-enabled" disabled> Collect new pictures for Teach</label>
+    <p class="sub" id="lesson-collection-status" role="status">Checking collection status…</p>
+  </div>
   <div class="panelbox">
     <div id="teachlive"></div>
     <div class="askspot" id="askspot"></div>
@@ -2609,6 +2614,7 @@ function render(s){
     '<div class="tile"><div class="k">' + esc(t[0]) + '</div>' +
     '<div class="v ' + t[2] + '">' + esc(t[1]) + '</div></div>').join("");
   renderSettings(s);
+  renderLessonCollection(s);
   renderTeach(s);
   renderTeachLive(s);
   renderAsk(s);
@@ -3432,6 +3438,39 @@ function renderSettings(s){
 // (renderAsk, a sibling div). Built once, like the settings
 // form, so the 3-second refresh never rebuilds it under the
 // user; the ask card below it manages its own rebuild rule.
+function buildLessonCollectionCard(){
+  const card = $("lesson-collection-card");
+  if (!card || card.dataset.bound) return;
+  card.dataset.bound = "1";
+  const toggle = $("teach-collection-enabled");
+  toggle.addEventListener("change", async () => {
+    toggle.dataset.saving = "1";
+    toggle.disabled = true;
+    try {
+      const res = await postWithTokenRetry("api/teach-collection", () =>
+        new URLSearchParams({token: FORM_TOKEN, enabled: String(toggle.checked)}));
+      if (!res.out.ok) throw new Error(res.out.message || "Could not save collection setting");
+      toggle.checked = res.out.enabled;
+      $("lesson-collection-status").textContent = res.out.message;
+    } catch (e) {
+      toggle.checked = !toggle.checked;
+      $("lesson-collection-status").textContent = String(e.message || e);
+    } finally { delete toggle.dataset.saving; toggle.disabled = false; }
+  });
+}
+function renderLessonCollection(s){
+  buildLessonCollectionCard();
+  const el = $("lesson-collection-status");
+  if (!el) return;
+  const c = (s && s.lesson_collection) || {};
+  const toggle = $("teach-collection-enabled");
+  if (toggle && typeof c.enabled === "boolean" && !toggle.dataset.saving) {
+    toggle.checked = c.enabled;
+    toggle.disabled = false;
+  }
+  if (!c.enabled){ el.textContent = "Paused — no new pictures are added to Teach. Existing pictures and presence detection are unchanged."; return; }
+  el.textContent = "Collecting varied pictures from both cameras for review.";
+}
 function renderTeach(s){
   if (teachBuilt) return;
   const st = s.settings || {};
@@ -10363,6 +10402,7 @@ class PanelState:
         # picks up the new boot's token on its next tick instead
         # of dying with "invalid form token". The server fence
         # is unchanged: only the current token is ever accepted.
+        base["lesson_collection"] = {"enabled": collection_enabled()}
         base["form_token"] = self.form_token
         base["settings"] = dict(self._settings)
         base["settings_form"] = {
@@ -12681,6 +12721,24 @@ def _make_handler(state: PanelState):
                                 {"ok": ok, "message": message,
                                  "camera_shift":
                                      state.camera_shift_view()})
+            elif path == "/api/teach-collection":
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                choice = form.get("enabled")
+                if choice not in ("true", "false"):
+                    self._send_json(400, {"ok": False, "message": "Choose enabled or paused."})
+                    return
+                try:
+                    enabled = set_collection_enabled(choice == "true")
+                except OSError:
+                    log.exception("Could not persist Teach collection preference")
+                    self._send_json(500, {"ok": False, "message": "Could not save collection preference."})
+                    return
+                log.info("Automatic Teach collection %s", "enabled" if enabled else "paused")
+                self._send_json(200, {"ok": True, "enabled": enabled,
+                    "message": "Collecting new pictures for Teach." if enabled else
+                        "Paused — no new pictures are added to Teach. Existing pictures and presence detection are unchanged."})
             elif path == "/api/check-now":
                 # Check-now (v1.12.47): one immediate
                 # scan on the current live frame, via the

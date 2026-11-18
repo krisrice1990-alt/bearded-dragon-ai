@@ -1659,10 +1659,12 @@ class Worker:
             bx1, by1, bx2, by2 = candidate["box"]
             teach_box = {
                 "x": bx1, "y": by1, "w": bx2 - bx1, "h": by2 - by1}
-        saved = self.collector.consider(
-            jpeg, best_overall, low=self.low, high=self.threshold,
-            box=teach_box
-        )
+        from teach_collection import collection_guard
+        with collection_guard() as enabled:
+            saved = self.collector.consider(
+                jpeg, best_overall, low=self.low, high=self.threshold,
+                box=teach_box
+            ) if enabled else None
         summary["uncertain_saved"] = saved
         if self.panel is not None:
             for cls in changed:
@@ -1691,6 +1693,13 @@ class Worker:
         return summary
 
     def _save_snapshot(self, jpeg: bytes, changed_classes: list[str]):
+        from teach_collection import collection_guard
+        with collection_guard() as enabled:
+            if not enabled:
+                return None
+            return self._write_snapshot(jpeg, changed_classes)
+
+    def _write_snapshot(self, jpeg: bytes, changed_classes: list[str]):
         """Save the event frame as a snapshot photo; prune to the cap.
 
         Snapshots land in snapshot_dir (default

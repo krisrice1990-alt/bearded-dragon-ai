@@ -1692,9 +1692,11 @@ class Worker:
         self._publish_diagnostics(heartbeat_due)
         if changed and self.snapshot_on_event:
             summary["snapshot_saved"] = self._save_snapshot(jpeg, changed)
-        saved = self.collector.consider(
-            jpeg, best_overall, low=self.low, high=self.threshold
-        )
+        from teach_collection import collection_guard
+        with collection_guard() as enabled:
+            saved = self.collector.consider(
+                jpeg, best_overall, low=self.low, high=self.threshold
+            ) if enabled else None
         summary["uncertain_saved"] = saved
         if self.panel is not None:
             for cls in changed:
@@ -1723,6 +1725,13 @@ class Worker:
         return summary
 
     def _save_snapshot(self, jpeg: bytes, changed_classes: list[str]):
+        from teach_collection import collection_guard
+        with collection_guard() as enabled:
+            if not enabled:
+                return None
+            return self._write_snapshot(jpeg, changed_classes)
+
+    def _write_snapshot(self, jpeg: bytes, changed_classes: list[str]):
         """Save the event frame as a snapshot photo; prune to the cap.
 
         Snapshots land in snapshot_dir (default
