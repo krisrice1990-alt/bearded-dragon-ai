@@ -36,4 +36,4 @@
 paho-mqtt==2.1.0
 ncnn==1.0.20261020
 kaggle==2.2.5
-PyYAML==6.0.3
+PyYAML==6.0.4
