@@ -92,6 +92,7 @@ from datetime import datetime
 
 import feedback
 from phone_lessons import LessonError, box_to_corners
+from uncertain import normalise_box
 
 log = logging.getLogger(__name__)
 
@@ -438,6 +439,25 @@ def list_requested(uncertain_dir: str) -> list[dict]:
     return entries
 
 
+def _sidecar_box(entry: dict):
+    """The AI's unsure-band box saved beside this frame by the
+    collector (app/uncertain.py's .json sidecar), normalised — or
+    None when the frame predates box saving, has no sidecar, or
+    the sidecar is unreadable or unusable. Never raises: a bad
+    sidecar costs the box, never the question."""
+    path = str(entry.get("path") or "")
+    if not path.endswith(".jpg"):
+        return None
+    try:
+        with open(path[:-len(".jpg")] + ".json", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return normalise_box(data.get("box"))
+
+
 def list_teach_frames(uncertain_dir: str) -> list[dict]:
     """The phone queue's full listing: the panel's unanswered
     questions (feedback.list_unanswered, marked
@@ -449,6 +469,9 @@ def list_teach_frames(uncertain_dir: str) -> list[dict]:
     for entry in feedback.list_unanswered(uncertain_dir):
         entry = dict(entry)
         entry["requested"] = False
+        box = _sidecar_box(entry)
+        if box is not None:
+            entry["box"] = box
         merged.append(entry)
     merged.extend(list_requested(uncertain_dir))
     merged.sort(key=lambda e: (e["mtime"], e["filename"]),
@@ -484,6 +507,65 @@ def save_requested_frame(uncertain_dir: str, data: bytes,
     return entry
 
 
+#: The panel's accent (webui --accent-color): the box drawn on
+#: the phone's copy is the same amber as the panel's dashed
+#: candidate box, so the two surfaces read the same.
+_MAYBE_BOX_RGB = (232, 163, 61)
+
+
+def _draw_maybe_box(view: bytes, box: dict) -> bytes:
+    """The view copy with the AI's unsure-band box drawn on it —
+    dashed amber, like the panel's live candidate box. Fractions
+    map 1:1 onto the view copy (make_view_copy never crops or
+    pads), so fraction × view size is the pixel box. Any drawing
+    failure returns the undrawn view: the box is an aid to
+    answering, never a reason to drop the question."""
+    try:
+        from PIL import Image, ImageDraw
+
+        img = Image.open(io.BytesIO(view))
+        img.load()
+        rgb = img.convert("RGB")
+        w, h = rgb.size
+        x0 = min(max(round(box["x"] * w), 0), w - 1)
+        y0 = min(max(round(box["y"] * h), 0), h - 1)
+        x1 = min(max(round((box["x"] + box["w"]) * w), 0), w - 1)
+        y1 = min(max(round((box["y"] + box["h"]) * h), 0), h - 1)
+        if x1 <= x0 or y1 <= y0:
+            return view
+        draw = ImageDraw.Draw(rgb)
+        width = max(2, round(min(w, h) * 0.005))
+        dash = max(8, round(w * 0.02))
+        gap = max(5, dash // 2)
+
+        def _dash(xa, ya, xb, yb):
+            length = max(abs(xb - xa), abs(yb - ya))
+            if length == 0:
+                return
+            pos = 0
+            while pos < length:
+                end = min(pos + dash, length)
+                draw.line(
+                    [xa + (xb - xa) * pos / length,
+                     ya + (yb - ya) * pos / length,
+                     xa + (xb - xa) * end / length,
+                     ya + (yb - ya) * end / length],
+                    fill=_MAYBE_BOX_RGB, width=width)
+                pos = end + gap
+
+        _dash(x0, y0, x1, y0)
+        _dash(x1, y0, x1, y1)
+        _dash(x1, y1, x0, y1)
+        _dash(x0, y1, x0, y0)
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=88)
+        return buf.getvalue()
+    except Exception:
+        log.debug("could not draw the maybe box on a teach view copy",
+                  exc_info=True)
+        return view
+
+
 def build_question(entry: dict, pairing_token: str):
     """(sealed_bytes, meta_dict) for one unanswered frame.
 
@@ -496,6 +578,15 @@ def build_question(entry: dict, pairing_token: str):
     with open(entry["path"], "rb") as fh:
         data = fh.read()
     view, view_size, frame_size = make_view_copy(data)
+    box = normalise_box(entry.get("box"))
+    if box is not None:
+        # The phone's copy carries the AI's unsure-band box drawn
+        # on it, so "Is this Spike?" shows what the AI was looking
+        # at. The stored frame itself is NEVER drawn on — it is
+        # training data, and lessons file from it. The meta field
+        # set stays closed: the box rides in the picture, so every
+        # phone version shows it with no app change.
+        view = _draw_maybe_box(view, box)
     sealed = seal_view(pairing_token, view)
     meta = {
         "type": "teach_question",

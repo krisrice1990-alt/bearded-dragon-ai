@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.12.79 — The phone's Teach picture shows the AI's box
+
+When the detector saves a frame it was unsure about, it now also saves the
+box it was unsure about, in a small sidecar file beside the frame — the
+frame itself is never drawn on, because it is training data. The copy of
+the picture sent to the Dragon Learner phone app has that box drawn on it
+in dashed amber, the same "maybe" box the panel's live view shows, so
+"Is this Spike?" shows what the AI was looking at. Older frames without a
+saved box are sent unchanged. No phone app update is needed for this.
+
 ## 1.12.78 — Safer custom models and a clearer phone teaching flow
 
 Choosing a custom model now keeps that exact model and its matching label map
