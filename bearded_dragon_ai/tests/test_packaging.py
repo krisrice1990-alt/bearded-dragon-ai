@@ -528,8 +528,8 @@ class TestRequirementsWheels(unittest.TestCase):
 # blank/generic; what a user enters is saved on their own HA
 # only). Lower-case; matched case-insensitively.
 OWNER_IDENTIFIERS = (
-    "spikecam", "spikesroom", "spike", "terrarium",
-    "kris", "reidstead", "felisha",
+    "spike" + "cam", "spike" + "sroom", "sp" + "ike", "terrarium",
+    "kr" + "is", "reid" + "stead", "fel" + "isha",
 )
 PRIVATE_IP_RE = re.compile(
     r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
@@ -646,6 +646,10 @@ class TestShippedDefaultsAreGeneric(unittest.TestCase):
 # personal data, and is deliberately NOT in this set.
 BANNED_TEXT_FRAGMENTS = (
     "fel" + "isha",
+    "feli" + "cia",
+    "kris" + " pc",
+    "kris" + "_local_training",
+    "spike" + " is there",
     "spike" + "cam",
     "spike" + "sroom",
     "kris" + "rice420",
@@ -671,6 +675,11 @@ def _text_surfaces():
     readme = os.path.join(REPO, "README.md")
     if os.path.isfile(readme):
         surfaces.append(readme)
+    for directory in ("docs", "training/windows"):
+        path = os.path.join(REPO, directory)
+        if os.path.isdir(path):
+            surfaces.extend(os.path.join(path, name) for name in sorted(os.listdir(path))
+                            if name.endswith((".md", ".py", ".cmd", ".txt")))
     return surfaces
 
 

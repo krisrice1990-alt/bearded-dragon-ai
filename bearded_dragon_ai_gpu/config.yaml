@@ -5,11 +5,10 @@ description: >-
   animal in the camera feed and publishes presence to Home Assistant
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
-  any switching. Detection and monitoring run locally. The optional
-  Learn feature (off by default) sends your answered lesson photos to
-  Kaggle for training only when you enable it, and models are
-  downloaded from GitHub releases. No subscriptions.
-version: "1.12.52"
+  any switching. Detection and monitoring run locally. Learn can send
+  reviewed photos to a paired Windows trainer, which returns a separate
+  model for each camera. Kaggle training remains optional.
+version: "1.13.0"
 slug: bearded_dragon_ai_gpu
 init: false
 arch:
@@ -61,6 +60,9 @@ services:
 options:
   pet_name: ""
   camera_entity: ""
+  secondary_camera_entity: ""
+  secondary_model_path: ""
+  secondary_model_sha256: ""
   scan_interval: 10
   analysis_width: 192
   motion_threshold: 25
@@ -137,6 +139,9 @@ options:
 schema:
   pet_name: str
   camera_entity: str
+  secondary_camera_entity: str
+  secondary_model_path: str
+  secondary_model_sha256: str
   scan_interval: int(2,3600)
   analysis_width: int(96,640)
   motion_threshold: int(5,100)

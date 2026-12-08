@@ -339,13 +339,13 @@ class TestAudioConfig(unittest.TestCase):
         with open(os.path.join(ADDON, "config.yaml"),
                   encoding="utf-8") as fh:
             data = yaml.safe_load(fh)
-        self.assertEqual(data["version"], "1.12.52")
+        self.assertEqual(data["version"], "1.13.0")
         self.assertEqual(data["name"], "Bearded Dragon Detector (GPU)")
         self.assertEqual(data["panel_title"], "Bearded Dragon Detector (GPU)")
         options = data["options"]
         schema = data["schema"]
         self.assertEqual(set(options), set(schema))
-        self.assertEqual(len(options), 63)
+        self.assertEqual(len(options), 66)
         for key in options:
             self.assertIn(key, DEFAULTS, f"{key} missing from DEFAULTS")
         self.assertEqual(options["audio_enabled"], False)
@@ -363,7 +363,7 @@ class TestAudioConfig(unittest.TestCase):
         schema = text.split("schema:", 1)[1]
         keys = re.findall(r"(?m)^  ([a-z_0-9]+):", schema)
         self.assertEqual(set(keys), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 63)
+        self.assertEqual(len(OPTION_KINDS), 66)
         fields = {f["key"]: f for f in settings_fields()}
         self.assertEqual(fields["audio_enabled"]["kind"], "bool")
         self.assertEqual(fields["audio_threshold"]["kind"], "float")

@@ -3,9 +3,10 @@
 Uses only documented endpoints:
   GET  /core/api/states/<entity_id>          entity state (camera status)
   GET  /core/api/states                      entity list — startup camera
-                                             auto-detect only; the list is
+                                             auto-detect and detector MQTT
+                                             discovery cleanup; the list is
                                              filtered immediately and only
-                                             camera.* entity ids are kept
+                                             matching entity ids are kept
   GET  /core/api/camera_proxy/<entity_id>    one JPEG frame, no stream needed
                                              (v1.12.0: HA mode only — see
                                              below; never used in RTSP mode)
@@ -136,6 +137,34 @@ class HomeAssistantAPI:
             and str(item.get("entity_id", "")).startswith("camera.")
         }
         return sorted(cameras)
+
+    def list_detector_mqtt_entities(self) -> list[str]:
+        """Return only this app's MQTT-discovery entity IDs.
+
+        This is a one-time startup inventory used to retire discovery records
+        from earlier camera sources/classes.  State values and attributes are
+        deliberately discarded immediately; the caller receives only IDs in
+        the two historical detector namespaces.
+        """
+        status, body = self._request("GET", "/core/api/states")
+        if status != 200:
+            raise CameraError(f"states API returned HTTP {status}")
+        try:
+            states = json.loads(body.decode("utf-8"))
+        except ValueError as exc:
+            raise CameraError(f"states API returned invalid JSON: {exc}") from exc
+        if not isinstance(states, list):
+            raise CameraError("states API returned an unexpected payload")
+        prefixes = (
+            "binary_sensor.animal_detector_",
+            "binary_sensor.bearded_dragon_detector_",
+        )
+        return sorted({
+            str(item.get("entity_id"))
+            for item in states
+            if isinstance(item, dict)
+            and str(item.get("entity_id", "")).startswith(prefixes)
+        })
 
     def fetch_snapshot(self, entity_id: str, _sleep=None) -> bytes:
         """Fetch one JPEG frame via camera_proxy. No stream is opened.

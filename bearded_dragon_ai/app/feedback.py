@@ -68,6 +68,8 @@ log = logging.getLogger("animal_detector.feedback")
 
 DEFAULT_FEEDBACK_ROOT = "/share/animal_detector/feedback"
 DEFAULT_UNCERTAIN_DIR = "/data/uncertain"
+DEFAULT_LOCAL_TRAINING_RECEIPT_PATH = (
+    "/share/animal_detector/learn/local_training.json")
 
 VERDICTS = ("yes", "no")
 #: The third answer (v1.6.0): "he's there — draw the box". Filed
@@ -822,4 +824,78 @@ def summary(feedback_root: str = DEFAULT_FEEDBACK_ROOT,
         "boxed": _count_jpgs(os.path.join(feedback_root, BOXED_VERDICT)),
         "boxed_per_class": boxed_per_class,
         "object_lessons": object_lessons,
+    }
+
+
+def local_training_status(
+        feedback_root: str = DEFAULT_FEEDBACK_ROOT,
+        receipt_path: str = DEFAULT_LOCAL_TRAINING_RECEIPT_PATH) -> dict:
+    """Return the local trainer's receipt and lesson counts.
+
+    The trainer records only a small receipt after it has built or completed a
+    candidate.  The photos and labels remain here, so this function can
+    compare the exact lesson ids in that receipt with the current lesson
+    store.  A lesson is never removed merely because a candidate used it:
+    keeping the old examples prevents a later training run from forgetting
+    them.
+
+    Only boxed and negative lessons are trainable by the local one-class
+    runner.  ``yes`` has no owner-drawn box and is deliberately excluded.
+    A missing or malformed receipt is an honest "not recorded" state, not a
+    claim that anything was trained.
+    """
+    current: set[str] = set()
+    excluded_objects = 0
+    for verdict in (BOXED_VERDICT, "no"):
+        directory = os.path.join(str(feedback_root), verdict)
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        for name in names:
+            stem, suffix = os.path.splitext(name)
+            if suffix.lower() not in (".jpg", ".jpeg", ".png"):
+                continue
+            image_path = os.path.join(directory, name)
+            label_path = os.path.join(directory, stem + ".txt")
+            if not (os.path.isfile(image_path) and os.path.isfile(label_path)):
+                continue
+            if verdict == BOXED_VERDICT:
+                try:
+                    with open(label_path, encoding="utf-8") as fh:
+                        class_ids = [int(line.split()[0]) for line in fh
+                                     if line.split()]
+                except (OSError, ValueError):
+                    excluded_objects += 1
+                    continue
+                if any(class_id != 0 for class_id in class_ids):
+                    excluded_objects += 1
+                    continue
+            current.add(f"{verdict}/{name}")
+
+    receipt: dict = {}
+    try:
+        with open(receipt_path, encoding="utf-8") as fh:
+            candidate = json.load(fh)
+        if isinstance(candidate, dict) and candidate.get("schema") == 1:
+            receipt = candidate
+    except (OSError, ValueError):
+        pass
+
+    status = str(receipt.get("status") or "not_recorded")
+    ids = receipt.get("lesson_ids")
+    included = ({str(item) for item in ids if isinstance(item, str)}
+                if isinstance(ids, list) else set())
+    completed = status in ("awaiting_review", "installed")
+    trained = current & included if completed else set()
+    return {
+        "status": status,
+        "eligible_count": len(current),
+        "included_count": len(trained),
+        "new_count": len(current - trained) if completed else len(current),
+        "excluded_object_count": excluded_objects,
+        "started_at": receipt.get("started_at"),
+        "finished_at": receipt.get("finished_at"),
+        "candidate_sha256": receipt.get("candidate_sha256"),
+        "message": receipt.get("message"),
     }

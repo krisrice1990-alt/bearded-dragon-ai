@@ -106,7 +106,7 @@ class TestProgressPage(unittest.TestCase):
         self.assertIn("counted there, not here", _PAGE_HTML)
 
     def test_exactly_one_progress_section(self):
-        # The amendment (Kris, v1.12.77): the phone design
+        # The amendment (v1.12.77): the phone design
         # REPLACES the panel's old progress content — the
         # v1.9.7 "Learning progress" readout (dead: its
         # element no longer exists on the page) is gone,
@@ -196,7 +196,7 @@ class TestProgressJs(unittest.TestCase):
                        "With an outline", ">28<",
                        "Questions waiting for answers", ">3<",
                        "Snapshots waiting to teach", ">5<",
-                       "Current model: version dragon_v3",
+                       "Running model:",
                        "fingerprint verified",
                        "training on Kaggle now",
                        "counted there, not here"):

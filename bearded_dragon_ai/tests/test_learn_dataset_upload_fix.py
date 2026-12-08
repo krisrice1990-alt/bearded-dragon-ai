@@ -1,6 +1,6 @@
 """Dataset-step upload fix tests (the 2026-10-27 live failure).
 
-Kris's manual Prepare -> Start ran a 2-lesson cycle that
+A manual Prepare -> Start ran a 2-lesson cycle that
 failed at the dataset step with:
 
     dataset create failed: Skipping folder: valid; use
@@ -243,7 +243,7 @@ class AftermathCase(unittest.TestCase):
             today=date(2026, 10, 27))
 
     def test_fresh_merge_dataset_failure_hands_package_back(self):
-        # Kris's exact shape: no prepared state (the cycle
+        # The reported state: no prepared state (the cycle
         # merges), the download fails, the status probe fails
         # too (auth down), and the create dies with the live
         # output. The run reports failed — but the merged

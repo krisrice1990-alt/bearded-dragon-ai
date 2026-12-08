@@ -107,6 +107,12 @@ DIAGNOSTICS_SENSORS = (
     ("camera_failures_today", None),
 )
 
+# Classes which old releases advertised through MQTT discovery but which
+# dragon-only releases no longer support.  Their retained discovery records
+# must be cleared, otherwise Home Assistant keeps showing dead entities long
+# after the detector stopped publishing them.
+RETIRED_CLASSES = ("heating_lamp", "motion")
+
 
 class MqttPublisher:
     """Discovery + presence state for one camera and its model classes."""
@@ -182,6 +188,86 @@ class MqttPublisher:
 
     def diagnostics_topic(self, sensor_key: str) -> str:
         return f"animal_detector/{self.node}/diagnostics/{sensor_key}"
+
+    def stale_discovery_topics(self, entity_ids) -> list[str]:
+        """Return retained discovery configs belonging to older detector runs.
+
+        MQTT discovery has no automatic garbage collection.  A camera-source
+        change used to leave a complete second device behind, and removing a
+        model class left its old entities indefinitely.  Home Assistant's
+        state list is used only as a compact inventory of our own entity IDs;
+        we never inspect or retain state values.  The current node/classes are
+        preserved, every prior node and retired current-node class is removed.
+        """
+        nodes: dict[str, set[str]] = {}
+        for entity_id in entity_ids or ():
+            entity_id = str(entity_id or "")
+            if not entity_id.startswith("binary_sensor."):
+                continue
+            stem = entity_id[len("binary_sensor."):]
+            family = None
+            for candidate in ("animal_detector_", "bearded_dragon_detector_"):
+                if stem.startswith(candidate):
+                    family = candidate
+                    stem = stem[len(candidate):]
+                    break
+            if family is None:
+                continue
+            class_name = None
+            node = None
+            for candidate in ("bearded_dragon", *RETIRED_CLASSES):
+                bare = f"{candidate}_present"
+                suffix = f"_{bare}"
+                if stem == bare:  # pre-v1.12.15 blank-source node
+                    class_name, node = candidate, ""
+                    break
+                if stem.endswith(suffix):
+                    class_name = candidate
+                    node = stem[:-len(suffix)]
+                    break
+            if class_name is None or node is None:
+                continue
+            if node == self.node and class_name in self.class_names \
+                    and family == "bearded_dragon_detector_":
+                continue
+            nodes.setdefault(node, set()).add(class_name)
+
+        topics: set[str] = set()
+        for node, classes in nodes.items():
+            for class_name in classes:
+                cslug = slugify(class_name)
+                topics.add(
+                    f"{self.prefix}/binary_sensor/{node}_{cslug}/config")
+                topics.add(
+                    f"{self.prefix}/sensor/{node}_{cslug}_last_seen/config")
+                # Activity discovery existed in some, but not all, older
+                # releases.  A retained empty config is harmless when absent
+                # and removes it when present.
+                for sensor_key, _unit in ACTIVITY_SENSORS:
+                    topics.add(
+                        f"{self.prefix}/sensor/{node}_{cslug}_{sensor_key}/config")
+            # Camera diagnostics are per old device, rather than per class.
+            if node != self.node:
+                for sensor_key, _device_class in DIAGNOSTICS_SENSORS:
+                    topics.add(f"{self.prefix}/sensor/{node}_{sensor_key}/config")
+        return sorted(topics)
+
+    def clear_stale_discovery(self, entity_ids) -> int:
+        """Tombstone stale retained discovery configurations.
+
+        MQTT defines an empty retained config payload as removal.  This is
+        deliberately limited to detector-owned discovery topics discovered
+        from Home Assistant's entity IDs, so it cannot affect other MQTT
+        integrations or user-defined sensors.
+        """
+        if self._client is None:
+            raise MqttError("cleanup attempted before connect()")
+        topics = self.stale_discovery_topics(entity_ids)
+        for topic in topics:
+            self._client.publish(topic, b"", qos=1, retain=True)
+        if topics:
+            log.info("cleared %d stale MQTT discovery configs", len(topics))
+        return len(topics)
 
     # -- phone lessons (learning contract v2, v1.12.59) -------------
     def learning_v2_frame_topic(self) -> str:

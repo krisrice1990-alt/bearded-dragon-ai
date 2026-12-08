@@ -60,6 +60,9 @@ DEFAULTS = {
     # never reads it.
     "pet_name": "",
     "camera_entity": "",
+    "secondary_camera_entity": "",
+    "secondary_model_path": "",
+    "secondary_model_sha256": "",
     # Inference source (v1.12.0): which feed detection
     # (and the panel live view) reads from. The user picks
     # one in Settings (Camera & scanning); the default is
@@ -70,14 +73,14 @@ DEFAULTS = {
     # URL is ignored (audio needs RTSP mode — see below).
     "source_mode": "direct_rtsp",
     # HTTP-JPEG source (feature): poll snapshot_url every
-    # http_jpeg_scan_interval seconds (default 2s) instead of
+    # http_jpeg_scan_interval seconds (default 5s) instead of
     # holding an RTSP/ffmpeg reader. Blank by default
     # (v1.12.55): no camera address ships with the add-on —
     # the user pastes their own JPEG URL in Settings, and
     # http_jpeg mode with a blank URL is refused plainly
     # (see validate_config), never silently filled in.
     "snapshot_url": "",
-    "http_jpeg_scan_interval": 2,
+    "http_jpeg_scan_interval": 5,
     "http_jpeg_timeout_seconds": 5,
     # Frozen HTTP-JPEG feed: identical image for this long is
     # reported frozen, not fresh evidence (separate from the
@@ -529,6 +532,13 @@ def validate_config(cfg: dict) -> dict:
             "'home_assistant_camera' or 'http_jpeg', "
             f"got {mode!r}")
     cfg["source_mode"] = mode
+    secondary = str(cfg.get("secondary_camera_entity") or "").strip()
+    parts = secondary.split(".", 1)
+    if secondary and (len(parts) != 2 or parts[0] != "camera"
+                      or not parts[1] or not parts[1].isascii()
+                      or not parts[1].replace("_", "").isalnum() or secondary.lower() != secondary):
+        raise ConfigError("Secondary camera must be a Home Assistant camera entity ID.")
+    cfg["secondary_camera_entity"] = secondary
     entity = str(cfg["camera_entity"]).strip()
     if entity.lower() == "auto":
         # The word "auto" was the old auto-detect opt-in; it

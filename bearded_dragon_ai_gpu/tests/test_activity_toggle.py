@@ -65,6 +65,10 @@ def form_values(fields, **overrides):
     for field in fields:
         if field["key"].startswith("learn_"):
             continue
+        if field["key"].startswith("secondary_"):
+            if field["key"] == "secondary_camera_entity":
+                values[field["key"]] = ""
+            continue
         kind = field["kind"]
         if kind == "bool":
             if field["key"] == "audio_enabled":

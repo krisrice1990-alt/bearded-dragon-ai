@@ -233,7 +233,7 @@ class TestModelVersionConfig(unittest.TestCase):
         fields = settings_fields()
         by_key = {f["key"]: f for f in fields}
         self.assertEqual(by_key["model_version"]["choices"], ["v1", "v3"])
-        self.assertEqual(len(OPTION_KINDS), 65)
+        self.assertEqual(len(OPTION_KINDS), 68)
 
     def test_validate_rejects_other_versions(self):
         with self.assertRaises(ConfigError):
@@ -409,7 +409,7 @@ class TestPanelModelVersion(unittest.TestCase):
             on_save=lambda submitted: (True, "Settings saved."),
             model_dir=self.model_dir, model_downloader=downloader)
 
-    def test_settings_menu_lists_both_versions_with_labels(self):
+    def test_legacy_versions_are_not_normal_settings_choices(self):
         import urllib.request
 
         from webui import PanelServer
@@ -425,8 +425,8 @@ class TestPanelModelVersion(unittest.TestCase):
         self.assertIn("v3 (newer 640px retrain)", text)
         self.assertIn("v1 (the original model)", text)
         self.assertIn("if v3 isn", text)
-        self.assertIn('{title: "AI model", keys: ["model_version", "use_home_model", "use_internet_model", "learn_backend"]}',
-                      text)
+        self.assertIn('{title: "AI model", keys: []}', text)
+        self.assertIn("modelSettingsSummaryHtml", text)
 
     def test_save_of_v3_persists_through_settings(self):
         saved = {}

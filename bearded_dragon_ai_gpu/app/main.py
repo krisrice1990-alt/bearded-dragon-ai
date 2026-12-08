@@ -79,6 +79,8 @@ import hashlib
 import io
 import logging
 import os
+import secrets
+import tempfile
 import sys
 import threading
 import time
@@ -288,6 +290,23 @@ class Worker:
             log.exception("learn stale-cycle clear failed")
         self.ha = ha
         self.detector = detector
+        self.secondary_camera = str(config.get("secondary_camera_entity") or "")
+        self.secondary_model_expected = bool(self.secondary_camera and config.get("secondary_model_path"))
+        self.secondary_detector = None
+        self._secondary_capture_lock = threading.Lock()
+        if self.secondary_model_expected:
+            secondary, secondary_mode = make_detector({
+                **config, "model_path": config["secondary_model_path"],
+                "model_sha256": config.get("secondary_model_sha256", ""),
+                "labelmap_path": os.path.splitext(config["secondary_model_path"])[0] + ".txt",
+                "motion_enabled": False,
+                "use_home_model": True, "_model_fallback_reason": "",
+            })
+            if secondary_mode == "model" and "bearded_dragon" in secondary.class_names:
+                self.secondary_detector = secondary
+            else:
+                log.error("Secondary camera model could not be loaded")
+
         # Dual-model (v1.12.76): the INTERNET slot's detector
         # (None when its switch is off, its file is not
         # installed, or it could not be loaded \u2014 main()
@@ -447,6 +466,8 @@ class Worker:
                     "model has no class names (no labelmap file, no ONNX "
                     "metadata); publishing as class_0 — set labelmap_path"
                 )
+        if self.secondary_model_expected and "bearded_dragon" not in self.classes:
+            self.classes.append("bearded_dragon")
         if self.internet_detector is not None:
             # The internet slot is dragon-only; make sure its
             # class is tracked even when the home side fell
@@ -1284,6 +1305,66 @@ class Worker:
             entry["state"] = "none"
         return entry
 
+    def _secondary_frame(self):
+        if not self.secondary_camera:
+            raise ValueError("Set the secondary camera in Settings first.")
+        with self._secondary_capture_lock:
+            try:
+                jpeg = self.ha.fetch_snapshot(self.secondary_camera)
+                frame = _frame_array(jpeg, 0)
+            except (HAError, OSError, ValueError) as exc:
+                raise ValueError("Could not read a fresh secondary camera snapshot.") from exc
+        return jpeg, frame
+
+    def capture_secondary(self):
+        jpeg, _ = self._secondary_frame()
+        return self._save_secondary_snapshot(jpeg)
+
+    def _save_secondary_snapshot(self, jpeg):
+        os.makedirs(self.snapshot_dir, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
+        from standalone_trainer import secondary_source_key
+        source = secondary_source_key(self.secondary_camera)
+        name = f"{stamp}_secondary_{source}_{secrets.token_hex(6)}.jpg"
+        path = os.path.join(self.snapshot_dir, name)
+        with tempfile.NamedTemporaryFile(dir=self.snapshot_dir, delete=False) as handle:
+            try:
+                handle.write(jpeg)
+                handle.close()
+                os.replace(handle.name, path)
+            finally:
+                if os.path.exists(handle.name):
+                    os.unlink(handle.name)
+        self._prune_snapshots()
+        return path
+
+    def _secondary_sighting(self):
+        if self.secondary_detector is None:
+            return None, None
+        try:
+            jpeg, frame = self._secondary_frame()
+            confidence = max((box.confidence for box in self.secondary_detector.detect(frame)
+                              if box.label == "bearded_dragon"), default=0.0)
+            return jpeg, confidence
+        except Exception:
+            log.debug("Secondary camera confirmation failed", exc_info=True)
+            return None, None
+
+    def _publish_secondary_when_primary_unknown(self, summary):
+        _, confidence = self._secondary_sighting()
+        if confidence is None or confidence < self.threshold:
+            return
+        cls = "bearded_dragon"
+        now = datetime.now().astimezone().isoformat()
+        self._last_seen[cls] = now
+        self._last_hit_mono[cls] = time.monotonic()
+        self._last_detection_at = now
+        self._panel_conf[cls] = confidence
+        self.publisher.publish_presence(cls, True, confidence=confidence, last_seen_iso=now)
+        self._published[cls] = (True, now)
+        self._last_publish_at = time.monotonic()
+        summary["present"][cls] = True
+
     def run_once(self) -> dict:
         """One frame -> detect -> publish cycle. Returns a summary dict."""
         summary = {
@@ -1383,6 +1464,8 @@ class Worker:
                     inference_reused=self._inference_reused,
                     inference_runs=self._inference_runs,
                     **self._panel_state())
+            if self.secondary_detector is not None:
+                self._publish_secondary_when_primary_unknown(summary)
             return summary
         # Camera health: a successful fetch closes any offline bout
         # (one recovery notification), and the frame hash drives
@@ -1431,6 +1514,8 @@ class Worker:
                     inference_reused=self._inference_reused,
                     inference_runs=self._inference_runs,
                     **self._panel_state())
+            if self.secondary_detector is not None:
+                self._publish_secondary_when_primary_unknown(summary)
             return summary
 
         # Detector unavailable (v1.12.58): motion is off and the
@@ -1473,6 +1558,8 @@ class Worker:
                     inference_reused=self._inference_reused,
                     inference_runs=self._inference_runs,
                     **self._panel_state())
+            if self.secondary_detector is not None:
+                self._publish_secondary_when_primary_unknown(summary)
             return summary
 
         # v1.10.0 CPU saving: a byte-identical frame from an
@@ -1594,9 +1681,20 @@ class Worker:
         changed: list[str] = []
         best_overall = 0.0
         now_dt = datetime.now().astimezone()
+        primary_dragon = max((d.confidence for d in detections if d.label == "bearded_dragon"), default=0.0)
+        secondary_jpeg, secondary_confidence = None, None
+        if self.secondary_model_expected and primary_dragon < self.threshold:
+            secondary_jpeg, secondary_confidence = self._secondary_sighting()
         for cls in self.classes:
             cls_dets = [d for d in detections if d.label == cls]
             confs = [d.confidence for d in cls_dets]
+            if cls == "bearded_dragon" and primary_dragon < self.threshold and self.secondary_model_expected:
+                primary_check = getattr(self.detector, "mode", "") == "model" or self.internet_detector is not None
+                if secondary_confidence is None or (not primary_check and secondary_confidence < self.threshold):
+                    if cls in self._published:
+                        summary["present"][cls] = self._published[cls][0]
+                    continue
+                confs.append(secondary_confidence)
             best = max(confs) if confs else 0.0
             best_overall = max(best_overall, best)
             seen_now = best >= self.threshold
@@ -1691,7 +1789,14 @@ class Worker:
             self.export_activity()
         self._publish_diagnostics(heartbeat_due)
         if changed and self.snapshot_on_event:
-            summary["snapshot_saved"] = self._save_snapshot(jpeg, changed)
+            if (secondary_jpeg is not None and secondary_confidence >= self.threshold
+                    and "bearded_dragon" in changed):
+                try:
+                    summary["snapshot_saved"] = self._save_secondary_snapshot(secondary_jpeg)
+                except OSError as exc:
+                    log.warning("Secondary event snapshot save failed: %s", exc)
+            else:
+                summary["snapshot_saved"] = self._save_snapshot(jpeg, changed)
         saved = self.collector.consider(
             jpeg, best_overall, low=self.low, high=self.threshold
         )
@@ -2505,6 +2610,8 @@ def main() -> int:
             getattr(detector, "class_names", ()) or ()) or (
             ["motion"] if mode.startswith("motion") else ["class_0"]
         )
+        if config.get("secondary_camera_entity") and config.get("secondary_model_path") and "bearded_dragon" not in classes:
+            classes.append("bearded_dragon")
         try:
             publisher = connect_mqtt_publisher(
                 config, ha, classes,
@@ -2535,6 +2642,12 @@ def main() -> int:
             # Teach spot can download the one pinned profile-#1
             # model, fingerprint-verified (app/model_download.py).
             settings_writer = SelfConfigWriter(config)
+            def save_camera_settings(submitted):
+                if ("secondary_camera_entity" in submitted
+                        and submitted["secondary_camera_entity"] != config.get("secondary_camera_entity", "")):
+                    submitted = {**submitted, "secondary_model_path": "", "secondary_model_sha256": ""}
+                return settings_writer.save(submitted)
+
             update_checker = UpdateChecker()
             panel = PanelState(
                 config["camera_entity"],
@@ -2544,7 +2657,7 @@ def main() -> int:
                 str(config.get("uncertain_dir", "/data/uncertain")),
                 settings=panel_settings(config),
                 settings_fields=settings_fields(),
-                on_save=settings_writer.save,
+                on_save=save_camera_settings,
                 update_checker=update_checker.update_available,
                 # Ask spot (v1.5.4): the folder feedback.py files
                 # verdict lessons into (internal config default,
@@ -2606,6 +2719,8 @@ def main() -> int:
         # with stand-in workers (mqtt-startup tests) that have
         # no source attributes — a missing source is "no live
         # view", never a crash at startup.
+        if panel is not None:
+            panel.capture_secondary = getattr(worker, "capture_secondary", None)
         live_source = getattr(worker, "rtsp_source", None)
         if live_source is None:
             live_source = getattr(worker, "ha_stream", None)
@@ -2626,6 +2741,12 @@ def main() -> int:
             panel.set_diagnostics_provider(worker.run_diagnostics)
             panel.set_test_connection(worker.test_camera_connection)
             panel.set_learn_cycle_starter(worker.start_learn_cycle)
+            from standalone_trainer import StandaloneTrainer
+            try:
+                panel.standalone_trainer = StandaloneTrainer.from_file(panel.standalone_trainer_config_path)
+            except (OSError, ValueError, TypeError, KeyError):
+                log.warning("Invalid Windows trainer pairing configuration")
+
         panel_server = None
         if panel is not None:
             panel_server = PanelServer(

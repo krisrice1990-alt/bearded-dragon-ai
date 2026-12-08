@@ -19,7 +19,8 @@ HIDE = (0.15, 0.75)
 
 
 def at(day, hour, minute=0):
-    return datetime(2026, 10, day, hour, minute, tzinfo=TZ)
+    date = datetime.now(TZ).date() + timedelta(days=day - 24)
+    return datetime(date.year, date.month, date.day, hour, minute, tzinfo=TZ)
 
 
 def read_csv(path):
@@ -80,7 +81,7 @@ class TestExportAll(ExportTestCase):
             self.assertIn(col, header)
         self.assertEqual(len(rows), 1)
         row = dict(zip(header, rows[0]))
-        self.assertEqual(row["date"], "2026-10-24")
+        self.assertEqual(row["date"], at(24, 8).date().isoformat())
         self.assertEqual(row["class"], CLS)
         self.assertAlmostEqual(float(row["elsewhere_s"]), 120.0)
         self.assertAlmostEqual(float(row["hide_s"]), 60.0)
@@ -138,7 +139,7 @@ class TestBackupDb(ExportTestCase):
         tracker.observe(at(24, 23, 59), CLS, ELSE)
         self.assertIsNone(tracker.last_rollover_date)
         tracker.observe(at(25, 0, 1), CLS, ELSE)
-        self.assertEqual(tracker.last_rollover_date, "2026-10-24")
+        self.assertEqual(tracker.last_rollover_date, at(24, 8).date().isoformat())
 
 
 if __name__ == "__main__":

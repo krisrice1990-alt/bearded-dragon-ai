@@ -1152,6 +1152,20 @@ _PAGE_HTML = r"""
     <div id="progress"><span class="sub">…</span></div>
   </div>
 
+  <h2 id="windows-trainer-heading">Windows training</h2>
+      <section id="standalone-trainer-controls" class="panelbox" aria-labelledby="windows-trainer-heading">
+        <p id="standalone-trainer-hint">Pair a training PC in Settings.</p>
+        <button type="button" id="standalone-trainer-capture-secondary" hidden>Capture secondary snapshot for Teach</button>
+        <p id="secondary-capture-message" role="status"></p>
+        <div id="standalone-trainer-job" hidden>
+        <button type="button" id="standalone-trainer-start">Learn on Windows</button>
+        <button type="button" id="standalone-trainer-cancel" hidden>Cancel training</button>
+        <button type="button" id="standalone-trainer-install" hidden>Install primary model</button>
+        <button type="button" id="standalone-trainer-install-secondary" hidden>Install secondary model</button>
+        <p id="standalone-trainer-status" role="status"></p>
+        <pre id="standalone-trainer-log" style="max-height:24rem;overflow:auto;white-space:pre-wrap"></pre>
+        </div>
+      </section>
   <h2 id="sec-learn">Sign in to Kaggle</h2>
   <div class="panelbox" id="learn">
     <p class="sub">Teach the AI, in one tap: send your taught lessons to Kaggle to teach a new model. A new model is never installed until you approve it in Advanced.</p>
@@ -1283,10 +1297,27 @@ function ensureSettingsPane(){
   box.appendChild(msg);
   pane.appendChild(heading);
   pane.appendChild(box);
+  const trainer = document.createElement("section");
+  trainer.className = "panelbox";
+  trainer.innerHTML = '<h2>Windows trainer</h2>' +
+    '<form id="standalone-trainer-pair">' +
+    '<label for="trainer-name">Trainer name</label>' +
+    '<input id="trainer-name" maxlength="60" placeholder="Windows trainer">' +
+    '<label for="trainer-address">Trainer address</label>' +
+    '<input id="trainer-address" type="url" placeholder="http://trainer.example:8792" required>' +
+    '<label for="trainer-token">Pairing token</label>' +
+    '<input id="trainer-token" type="password" autocomplete="new-password">' +
+    '<button type="submit" class="savebtn">Save trainer settings</button>' +
+    '</form><p id="trainer-pair-result" role="status"></p>';
+  pane.appendChild(trainer);
+  trainer.addEventListener("submit", event => {
+    if (event.target.id === "standalone-trainer-pair") saveStandaloneTrainer(event);
+  });
   const foot = document.querySelector(".foot");
   if (wrap && foot) wrap.insertBefore(pane, foot);
   else if (wrap) wrap.appendChild(pane);
   else document.body.appendChild(pane);
+  loadStandaloneTrainerSettings();
 }
 function showTab(name){
   if (TABS.indexOf(name) === -1) name = "live";
@@ -1329,6 +1360,7 @@ function ageText(iso){
   return sec < 5 ? "just now" : sec < 60 ? sec + "s ago" : Math.round(sec / 60) + "m ago";
 }
 function snapCaption(name){
+  if (String(name).includes("_secondary_")) return "Secondary camera · " + fmtTime(String(name).replace(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2}).*$/, "$1-$2-$3T$4:$5:$6"));
   const m = name.match(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_(.+)\.jpg$/i);
   if (!m) return name;
   const when = new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5], +m[6]);
@@ -2818,7 +2850,7 @@ async function confirmFeeding(id, verdict){
 const LEARNER_GROUP_TITLE = "Get the Dragon Learner app";
 const SETTINGS_GROUPS = [
   {title: "Your pet", keys: ["pet_name"]},
-  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "decode_mode", "audio_enabled", "audio_threshold", "show_live_overlays"]},
+  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "secondary_camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "decode_mode", "audio_enabled", "audio_threshold", "show_live_overlays"]},
   {title: "Motion", keys: ["motion_enabled"]},
   {title: "AI model", keys: ["model_version", "use_home_model", "use_internet_model"]},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
@@ -3951,7 +3983,7 @@ function renderAsk(s){
       imgHtml = '<img class="askimg" src="snapshots/' +
         encodeURIComponent(target.filename) +
         '" alt="A snapshot">';
-      meta.push(s.snapshots && s.snapshots[0] === target.filename
+      meta.push(!target.filename.includes("_secondary_") && s.snapshots && s.snapshots[0] === target.filename
         ? "The latest snapshot"
         : "A snapshot — " + snapCaption(target.filename));
     } else {
@@ -6825,6 +6857,89 @@ if (learnApproveBtn) learnApproveBtn.addEventListener("click", async () => {
   const out = await learnPost("api/learn/approve", new URLSearchParams(), $("learnmsg"));
   if (out.ok) setTimeout(loadLearn, 3000); else loadLearn();
 });
+async function updateStandaloneTrainer(){
+  const wrapper = $("standalone-trainer-controls");
+  if (!wrapper) return;
+  try {
+    const response = await fetch("api/standalone-trainer/status", {cache:"no-store"});
+    if (!response.ok) return;
+    const status = await response.json();
+    $("standalone-trainer-job").hidden = !status.configured;
+    $("standalone-trainer-hint").hidden = status.configured;
+    $("windows-trainer-heading").textContent = status.name || "Windows training";
+    $("standalone-trainer-capture-secondary").hidden = !status.secondary_camera;
+    if (!status.configured) return;
+    const active = status.state === "training";
+    $("standalone-trainer-start").disabled = active || status.state === "unavailable";
+    $("standalone-trainer-cancel").hidden = !active;
+    const slots = status.model_slots || (status.model_ready ? ["primary"] : []);
+    for (const camera of ["primary", "secondary"]) {
+      const install = $("standalone-trainer-install" + (camera === "secondary" ? "-secondary" : ""));
+      install.hidden = active || !slots.includes(camera) || (camera === "secondary" && !status.secondary_camera);
+      install.dataset.job = install.hidden ? "" : ((status.model_jobs || {})[camera] || status.model_job || status.execution_id);
+    }
+    $("standalone-trainer-status").textContent = status.message || status.state;
+    $("standalone-trainer-log").textContent = status.log_tail || "";
+  } catch (e) { /* The next poll can recover a disconnected panel. */ }
+}
+async function loadStandaloneTrainerSettings(){
+  try {
+    const response = await fetch("api/standalone-trainer/settings", {cache:"no-store"});
+    if (!response.ok) return;
+    const settings = await response.json();
+    $("trainer-name").value = settings.name || "";
+    $("trainer-address").value = settings.url || "";
+  } catch (e) { /* The form remains usable if settings cannot be read. */ }
+}
+async function saveStandaloneTrainer(event){
+  event.preventDefault();
+  const token = $("trainer-token");
+  const result = await learnPost("api/standalone-trainer/pair",
+    new URLSearchParams({url:$("trainer-address").value, name:$("trainer-name").value,
+                         pairing_token:token.value}),
+    $("trainer-pair-result"));
+  if (result.ok) token.value = "";
+  await updateStandaloneTrainer();
+}
+const windowsLearn = $("standalone-trainer-start");
+if (windowsLearn) windowsLearn.addEventListener("click", async () => {
+  windowsLearn.disabled = true;
+  await learnPost("api/learn/start", new URLSearchParams(), $("standalone-trainer-status"));
+  await updateStandaloneTrainer();
+});
+const windowsCancel = $("standalone-trainer-cancel");
+if (windowsCancel) windowsCancel.addEventListener("click", async () => {
+  await learnPost("api/standalone-trainer/cancel", new URLSearchParams(), $("standalone-trainer-status"));
+  await updateStandaloneTrainer();
+});
+for (const camera of ["primary", "secondary"]) {
+  const install = $("standalone-trainer-install" + (camera === "secondary" ? "-secondary" : ""));
+  if (install) install.addEventListener("click", async () => {
+    if (!install.dataset.job || install.disabled) return;
+    install.disabled = true;
+    try {
+      await learnPost("api/standalone-trainer/install",
+        new URLSearchParams({job:install.dataset.job, camera}), $("standalone-trainer-status"));
+    } finally {
+      install.disabled = false;
+    }
+  });
+}
+const secondaryCapture = $("standalone-trainer-capture-secondary");
+if (secondaryCapture) secondaryCapture.addEventListener("click", async () => {
+  secondaryCapture.disabled = true;
+  try {
+    const result = await learnPost("api/standalone-trainer/capture-secondary",
+      new URLSearchParams(), $("secondary-capture-message"));
+    if (result.ok) tick();
+  } finally {
+    secondaryCapture.disabled = false;
+  }
+});
+if (windowsLearn) {
+  updateStandaloneTrainer();
+  setInterval(updateStandaloneTrainer, 3000);
+}
 const learnStartBtn = $("learn-start");
 if (learnStartBtn) learnStartBtn.addEventListener("click", async () => {
   await learnPost("api/learn/start", new URLSearchParams(), $("learnmsg"));
@@ -6976,6 +7091,8 @@ class PanelState:
         self._object_suggest_runs: int = 0
         self._learn_test_runner = learn_test_runner
         self._learn_cycle_starter = learn_cycle_starter
+        self.standalone_trainer = None
+        self.standalone_trainer_config_path = '/data/standalone-trainer.json'
         self._diagnostics_last: dict | None = None
         # Frame-source history (v1.10.0, rebased v1.10.4):
         # every frame-source change the worker records,
@@ -8761,6 +8878,26 @@ class PanelState:
         return True, (_named + "The app is restarting to apply it, "
                       "like a Settings save.")
 
+    def install_windows_model(self, job: str, camera: str = "primary") -> tuple[bool, str]:
+        runner = self.standalone_trainer
+        if runner is None or self._on_save is None:
+            return False, "A paired trainer and writable settings are required."
+        try:
+            if camera == "secondary" and not self._settings.get("secondary_camera_entity"):
+                raise ValueError("Set the secondary camera before installing its model.")
+            installed = runner.download_model(job, self._model_dir, camera,
+                                              secondary_entity=self._settings.get("secondary_camera_entity") or "")
+        except (ImportError, OSError, ValueError) as exc:
+            return False, f"Windows model import failed: {exc}"
+        prefix = "secondary_" if camera == "secondary" else ""
+        options = {
+            prefix + "model_path": installed["model_path"],
+            prefix + "model_sha256": installed["model_sha256"],
+        }
+        if camera == "primary":
+            options["labelmap_path"] = installed["labelmap_path"]
+        return self._on_save(options)
+
     def learn_start_cycle(self) -> tuple[bool, str]:
         """Trigger a retrain cycle via the worker's starter.
         Returns at once — the cycle runs in the worker's
@@ -8769,6 +8906,11 @@ class PanelState:
         section) when it finishes. Without a starter (panel
         without a worker), it refuses instead of pretending
         to start anything."""
+        if self.standalone_trainer is not None:
+            secondary = self._settings.get("secondary_camera_entity") or ""
+            cameras = ("primary", "secondary") if secondary else ("primary",)
+            return self.standalone_trainer.start(self.feedback_root, feedback.list_lessons,
+                                                camera_lessons=cameras, secondary_entity=secondary)
         starter = self._learn_cycle_starter
         if starter is None:
             return False, ("Retrain cannot start from this panel — "
@@ -11380,6 +11522,15 @@ def _make_handler(state: PanelState):
                                  state.learner_section_html()))
                 self._send(200, page.encode("utf-8"),
                            "text/html; charset=utf-8")
+            elif path == "/api/standalone-trainer/settings":
+                runner = state.standalone_trainer
+                self._send_json(200, {"name": runner.name, "url": runner.url} if runner else {})
+            elif path == "/api/standalone-trainer/status":
+                runner = state.standalone_trainer
+                result = runner.request("status") if runner else {}
+                self._send_json(200, {**result, "configured": runner is not None,
+                                      "name": runner.name if runner else "",
+                                      "secondary_camera": bool(state._settings.get("secondary_camera_entity"))})
             elif path == "/api/status":
                 self._send(200, json.dumps(state.status()).encode("utf-8"),
                            "application/json")
@@ -12123,6 +12274,53 @@ def _make_handler(state: PanelState):
                 result = state.check_now()
                 self._send_json(200 if result.get("ok") else 400,
                                 result)
+            elif path == "/api/standalone-trainer/pair":
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                from standalone_trainer import StandaloneTrainer
+                try:
+                    current = state.standalone_trainer
+                    url = form.get("url", "").strip().rstrip("/")
+                    token = form.get("pairing_token", "").strip()
+                    keep_pairing = not token and current is not None and current.url == url
+                    config = {"url": url, "name": form.get("name", "").strip(),
+                              "token": current.token if keep_pairing else token}
+                    runner = StandaloneTrainer(config)
+                    if not keep_pairing and runner.request("status").get("state") == "unavailable":
+                        raise ValueError("Check the trainer address and pairing token.")
+                    runner.save(config, state.standalone_trainer_config_path)
+                    state.standalone_trainer = runner
+                except (OSError, ValueError) as exc:
+                    self._send_json(400, {"ok": False, "message": str(exc)})
+                    return
+                self._send_json(200, {"ok": True, "message": "Windows trainer settings saved."})
+            elif path == "/api/standalone-trainer/capture-secondary":
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                capture = getattr(state, "capture_secondary", None)
+                try:
+                    if capture is None:
+                        raise ValueError("Secondary camera is unavailable.")
+                    capture()
+                    result = {"ok": True, "message": "Secondary snapshot added to Teach."}
+                except (OSError, ValueError) as exc:
+                    result = {"ok": False, "message": str(exc)}
+                self._send_json(200 if result["ok"] else 400, result)
+            elif path == "/api/standalone-trainer/install":
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.install_windows_model(form.get("job", ""), form.get("camera", "primary"))
+                self._send_json(200 if ok else 400, {"ok": ok, "message": message})
+            elif path == "/api/standalone-trainer/cancel":
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                runner = state.standalone_trainer
+                result = runner.request("cancel") if runner else {"ok": False, "message": "Trainer not paired."}
+                self._send_json(200 if result.get("ok") else 400, result)
             elif path == "/api/learn/start":
                 # Learn cycle: trigger the worker's background
                 # cycle. Token-guarded; returns at once, the
@@ -12229,6 +12427,7 @@ def _make_handler(state: PanelState):
                 # fail the save.
                 submitted, error = state.parse_settings_form(
                     form, skip_absent={
+                        "secondary_camera_entity", "secondary_model_path", "secondary_model_sha256",
                         "model_path", "basking_zone", "hide_zone",
                         "feed_zone", "zones_json", "panel_enabled",
                         "motion_threshold", "min_blob_area",

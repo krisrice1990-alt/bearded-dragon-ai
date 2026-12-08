@@ -66,6 +66,7 @@ global.$ = (id) => id === "teachmanual" ? el
   : id === "teachmanualmsg" ? {className: "", textContent: ""} 
   : id === "teachmanualimg" ? imgEl
   : id === "teachmanualcap" ? capEl : null;
+global.askTarget = () => null;
 let drawState = null;
 let objectDrawState = undefined;
 let started = null;

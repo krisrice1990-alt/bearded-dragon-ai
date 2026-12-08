@@ -63,6 +63,45 @@ class TestBlankCameraMqtt(unittest.TestCase):
             pub._device_block()["name"],
             "Bearded Dragon Detector camera.terrarium")
 
+    def test_cleanup_tombstones_only_stale_detector_discovery(self):
+        class Client:
+            def __init__(self):
+                self.published = []
+
+            def publish(self, topic, payload, qos=0, retain=False):
+                self.published.append((topic, payload, qos, retain))
+
+        client = Client()
+        pub = MqttPublisher(SETTINGS, "", ["bearded_dragon"],
+                            activity_enabled=True, client=client)
+        cleared = pub.clear_stale_discovery([
+            "binary_sensor.bearded_dragon_detector_direct_rtsp_motion_present",
+            "binary_sensor.bearded_dragon_detector_direct_rtsp_heating_lamp_present",
+            "binary_sensor.animal_detector_camera_old_bearded_dragon_present",
+            "binary_sensor.bearded_dragon_detector_bearded_dragon_present",
+            "binary_sensor.bearded_dragon_detector_direct_rtsp_bearded_dragon_present",
+            "binary_sensor.someone_elses_sensor_present",
+        ])
+        topics = {item[0] for item in client.published}
+        self.assertEqual(cleared, len(topics))
+        self.assertNotIn(
+            "homeassistant/binary_sensor/direct_rtsp_bearded_dragon/config",
+            topics)
+        self.assertIn(
+            "homeassistant/binary_sensor/direct_rtsp_motion/config", topics)
+        self.assertIn(
+            "homeassistant/sensor/direct_rtsp_motion_rest_minutes_today/config",
+            topics)
+        self.assertIn(
+            "homeassistant/binary_sensor/camera_old_bearded_dragon/config",
+            topics)
+        self.assertIn(
+            "homeassistant/sensor/camera_old_camera_status/config", topics)
+        self.assertIn(
+            "homeassistant/binary_sensor/_bearded_dragon/config", topics)
+        self.assertTrue(all(item[1] == b"" and item[2:] == (1, True)
+                            for item in client.published))
+
 
 if __name__ == "__main__":
     unittest.main()

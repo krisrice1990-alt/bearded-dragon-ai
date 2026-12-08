@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
@@ -337,8 +338,9 @@ class TestVaapiFallback(RtspSourceCase):
     def test_cpu_by_default_on_a_box_without_a_gpu(self):
         # This VM has no /dev/dri: the probe says no, so the
         # source is CPU from the start and never tries VA-API.
-        src = RtspSource("rtsp://host/stream1",
-                         reconnect_delay_s=0.05)
+        with mock.patch("rtsp_source.find_render_nodes", return_value=[]), \
+             mock.patch("rtsp_source.vaapi_available", return_value=False):
+            src = RtspSource("rtsp://host/stream1", reconnect_delay_s=0.05)
         self.assertEqual(src.hwaccel, "cpu")
         self.assertFalse(src.vaapi_fallback)
 

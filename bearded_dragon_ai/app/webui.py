@@ -891,6 +891,11 @@ _PAGE_HTML = r"""
   .asktitle { font-size: 17px; font-weight: 700; margin: 2px 0 8px; }
   .askimg { width: 100%; display: block; border-radius: 12px;
         border: 1px solid var(--divider-color); }
+  .askreview { position: relative; overflow: hidden; border-radius: 12px; }
+  .askreview .askimg { transition: opacity 150ms ease; }
+  .liveobjects { display: inline-flex; align-items: center; gap: 8px;
+        margin: 10px 0 0; font-size: 13px; color: var(--secondary-text-color);
+        cursor: pointer; }
   .askmeta { color: var(--secondary-text-color); font-size: 12.5px; margin-top: 7px; }
   .askbtns { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
   .askbtn { padding: 10px 18px; min-height: 44px; border-radius: 10px; cursor: pointer;
@@ -981,11 +986,12 @@ _PAGE_HTML = r"""
   .drawwrap img { width: 100%; display: block; }
   .drawrect { position: absolute; border: 2px dashed var(--mint);
         background: rgba(99,230,164,.14); display: none;
-        pointer-events: none; }
+        pointer-events: auto; cursor: move; }
   .handle { position: absolute; width: 15px; height: 15px;
         border-radius: 50%; background: var(--mint);
         border: 2px solid #08130c; transform: translate(-50%, -50%);
-        display: none; pointer-events: none; }
+        display: none; pointer-events: auto; z-index: 1;
+        cursor: nwse-resize; }
   .zonewrap { position: relative; border-radius: 16px; overflow: hidden;
         background: #000; border: 1px solid var(--divider-color);
         box-shadow: var(--shadow-hero);
@@ -1104,6 +1110,7 @@ _PAGE_HTML = r"""
     <div class="herochips" id="herochips"></div>
   </div>
   <div class="hero-meta"><span id="modetext"></span><span id="frameat"></span></div>
+  <label class="liveobjects"><input type="checkbox" id="liveobjects" checked> Show cage-object outlines</label>
   <div class="nomodel" id="nomodel" hidden></div>
   <div class="camerarow"><span class="dot" id="cameradot"></span><span id="camerasource">Camera: RTSP stream — Connecting to RTSP stream</span></div>
 
@@ -1143,7 +1150,6 @@ _PAGE_HTML = r"""
   <section class="tabpane" id="tab-teach" role="tabpanel" aria-labelledby="tabbtn-teach" hidden>
   <h2 id="sec-teach">Teach the AI</h2>
   <div class="panelbox">
-    <div id="teachlive"></div>
     <div class="askspot" id="askspot"></div>
   <div class="reportrow"><button id="checknow" type="button" class="savebtn">__PET_NAME_CAP__ is in the cage now — check now</button><span class="sub" id="checknowmsg"></span></div>
   <p class="sub">Runs one immediate scan on the current live frame — not the next timed scan — and registers __PET_NAME__’s presence if found. It does not teach anything — it only checks and registers presence. To teach, use the draw box in this section.</p>
@@ -1162,6 +1168,20 @@ _PAGE_HTML = r"""
     <div id="progress"><span class="sub">…</span></div>
   </div>
 
+  <h2 id="windows-trainer-heading">Windows training</h2>
+      <section id="standalone-trainer-controls" class="panelbox" aria-labelledby="windows-trainer-heading">
+        <p id="standalone-trainer-hint">Pair a training PC in Settings.</p>
+        <button type="button" id="standalone-trainer-capture-secondary" hidden>Capture secondary snapshot for Teach</button>
+        <p id="secondary-capture-message" role="status"></p>
+        <div id="standalone-trainer-job" hidden>
+        <button type="button" id="standalone-trainer-start">Learn on Windows</button>
+        <button type="button" id="standalone-trainer-cancel" hidden>Cancel training</button>
+        <button type="button" id="standalone-trainer-install" hidden>Install primary model</button>
+        <button type="button" id="standalone-trainer-install-secondary" hidden>Install secondary model</button>
+        <p id="standalone-trainer-status" role="status"></p>
+        <pre id="standalone-trainer-log" style="max-height:24rem;overflow:auto;white-space:pre-wrap"></pre>
+        </div>
+      </section>
   <h2 id="sec-learn">Sign in to Kaggle</h2>
   <div class="panelbox" id="learn">
     <p class="sub">Teach the AI, in one tap: send your taught lessons to Kaggle to teach a new model. A new model is never installed until you approve it in Advanced — unless Auto-promote is on in Settings → AI toggles, in which case a model that cleanly passes the gate installs itself overnight.</p>
@@ -1171,6 +1191,7 @@ _PAGE_HTML = r"""
     </div>
     <p id="learn-login-status"><span class="sub">Not signed in to Kaggle.</span></p>
     <p class="sub" id="learn-status-text">Learning is off.</p>
+    <p class="sub" id="learn-local-training-text"></p>
     <p class="sub" id="learn-nightly-text"></p>
     <p class="sub" id="learn-dataset-text"></p>
     <p class="sub" id="learnmsg"></p>
@@ -1265,6 +1286,7 @@ const $ = id => document.getElementById(id);
 // --- tabs begin ---
 const TABS = ["live", "presence", "teach", "zones", "settings"];
 let activeTab = "live";
+let statusTicker = null;
 try {
   const savedTab = sessionStorage.getItem("ad-tab");
   if (TABS.indexOf(savedTab) !== -1) activeTab = savedTab;
@@ -1296,10 +1318,27 @@ function ensureSettingsPane(){
   box.appendChild(msg);
   pane.appendChild(heading);
   pane.appendChild(box);
+  const trainer = document.createElement("section");
+  trainer.className = "panelbox";
+  trainer.innerHTML = '<h2>Windows trainer</h2>' +
+    '<form id="standalone-trainer-pair">' +
+    '<label for="trainer-name">Trainer name</label>' +
+    '<input id="trainer-name" maxlength="60" placeholder="Windows trainer">' +
+    '<label for="trainer-address">Trainer address</label>' +
+    '<input id="trainer-address" type="url" placeholder="http://trainer.example:8792" required>' +
+    '<label for="trainer-token">Pairing token</label>' +
+    '<input id="trainer-token" type="password" autocomplete="new-password">' +
+    '<button type="submit" class="savebtn">Save trainer settings</button>' +
+    '</form><p id="trainer-pair-result" role="status"></p>';
+  pane.appendChild(trainer);
+  trainer.addEventListener("submit", event => {
+    if (event.target.id === "standalone-trainer-pair") saveStandaloneTrainer(event);
+  });
   const foot = document.querySelector(".foot");
   if (wrap && foot) wrap.insertBefore(pane, foot);
   else if (wrap) wrap.appendChild(pane);
   else document.body.appendChild(pane);
+  loadStandaloneTrainerSettings();
 }
 function showTab(name){
   if (TABS.indexOf(name) === -1) name = "live";
@@ -1316,6 +1355,7 @@ function showTab(name){
     }
   }
   window.scrollTo(0, 0);
+  restartStatusTicker();
   // Opening Settings pulls a fresh status tick now, so the
   // view fills in at once instead of showing "…" until the
   // next 3-second tick.
@@ -1333,6 +1373,10 @@ let FORM_TOKEN = "__PANEL_TOKEN__";
 let lastSnaps = "", lastFrameAt = "", formBuilt = false;
 let internetModelInstalled = false;
 let teachBuilt = false, askKey = "";
+// A live Teach review is an owner-controlled transaction.  Keep its target
+// and the matching status snapshot until the owner answers or cancels; a
+// later detector tick must never erase or replace the card mid-decision.
+let pinnedLiveReview = null;
 function esc(s){ const d = document.createElement("div");
   d.textContent = String(s); return d.innerHTML; }
 function fmtTime(iso){ return iso ? new Date(iso).toLocaleString() : "—"; }
@@ -1342,6 +1386,7 @@ function ageText(iso){
   return sec < 5 ? "just now" : sec < 60 ? sec + "s ago" : Math.round(sec / 60) + "m ago";
 }
 function snapCaption(name){
+  if (String(name).includes("_secondary_")) return "Secondary camera · " + fmtTime(String(name).replace(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2}).*$/, "$1-$2-$3T$4:$5:$6"));
   const m = name.match(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_(.+)\.jpg$/i);
   if (!m) return name;
   const when = new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5], +m[6]);
@@ -2141,6 +2186,33 @@ function liveOverlaysOn(s){
   return !(s && s.settings &&
            s.settings.show_live_overlays === false);
 }
+let liveObjectsChoice = null;
+let liveObjectsToggleWired = false;
+let lastLiveStatus = null;
+function liveObjectsOn(s){
+  if (typeof liveObjectsChoice === "boolean") return liveObjectsChoice;
+  return !(s && s.settings && s.settings.show_cage_object_outlines === false);
+}
+function syncLiveObjectsToggle(s){
+  const toggle = $("liveobjects");
+  if (!toggle) return;
+  if (liveObjectsChoice === null){
+    try {
+      const saved = localStorage.getItem("bearded-dragon-live-objects");
+      if (saved !== null) liveObjectsChoice = saved === "true";
+    } catch (e) {}
+  }
+  toggle.checked = liveObjectsOn(s);
+  if (!liveObjectsToggleWired){
+    liveObjectsToggleWired = true;
+    toggle.addEventListener("change", () => {
+      liveObjectsChoice = toggle.checked;
+      try { localStorage.setItem("bearded-dragon-live-objects", String(liveObjectsChoice)); } catch (e) {}
+      if (typeof lastLiveStatus !== "undefined" && lastLiveStatus)
+        renderHeroDetections(lastLiveStatus);
+    });
+  }
+}
 // Cage-object outlines on the Live hero (v1.12.76): the
 // owner asked to SEE that the AI knows the objects it
 // watches ("Can we have the outline pop up on them too
@@ -2161,7 +2233,7 @@ function liveOverlaysOn(s){
 // detection state.
 function paintHeroObjects(overlay, caption, s, stream){
   if (!overlay) return;
-  if (s && s.settings && s.settings.show_cage_object_outlines === false)
+  if (!liveObjectsOn(s))
     return;
   const listed = Array.isArray(s.cage_objects) ? s.cage_objects : [];
   const objs = typeof cageVisibleObjects === "function"
@@ -2198,6 +2270,8 @@ function paintHeroObjects(overlay, caption, s, stream){
   }
 }
 function renderHeroDetections(s){
+  lastLiveStatus = s;
+  syncLiveObjectsToggle(s);
   // Live overlays switch (v1.12.76): off clears the hero
   // overlay and its caption and paints nothing — BOTH
   // the pet's box and the object outlines are gated, on
@@ -2610,7 +2684,6 @@ function render(s){
     '<div class="v ' + t[2] + '">' + esc(t[1]) + '</div></div>').join("");
   renderSettings(s);
   renderTeach(s);
-  renderTeachLive(s);
   renderAsk(s);
   renderTeachManual(s);
   renderTeachList(s);
@@ -2839,9 +2912,9 @@ const PAIRING_GROUP_TITLE = "Connect Dragon Learner";
 const LEARNER_GROUP_TITLE = "Get the Dragon Learner app";
 const SETTINGS_GROUPS = [
   {title: "Your pet", keys: ["pet_name"]},
-  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold", "show_live_overlays", "show_cage_object_outlines"]},
+  {title: "Camera & scanning", keys: ["source_mode", "camera_entity", "secondary_camera_entity", "scan_interval", "snapshot_url", "http_jpeg_scan_interval", "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds", "analysis_width", "live_stream_url", "use_vaapi", "audio_enabled", "audio_threshold", "show_live_overlays", "show_cage_object_outlines"]},
   {title: "Motion", keys: ["motion_enabled"]},
-  {title: "AI model", keys: ["model_version", "use_home_model", "use_internet_model", "learn_backend"]},
+  {title: "AI model", keys: []},
   {title: "Snapshots & storage", keys: ["snapshot_on_event", "max_snapshots", "retention_days_observations", "retention_days_summaries", "retention_days_snapshots"]},
   {title: "Connection (MQTT)", keys: ["mqtt_host", "mqtt_port", "mqtt_use_tls", "mqtt_username", "mqtt_password", "discovery_prefix"]},
   {title: "Connect Dragon Learner", keys: []},
@@ -3045,6 +3118,25 @@ function modelChooserHtml(s, st, byKey){
         ' model</button><div id="dlmsg"></div>'
       : "") +
     statusLines + '</div>';
+}
+// Everyday Settings needs to answer one question: which model is actually
+// running? The legacy v1/v3 selector and the optional second internet model
+// remain in configuration for compatibility, but are not competing choices
+// for a normal owner. The active local model is what matters here.
+function modelSettingsSummaryHtml(s, st){
+  const ai = s.ai_status || {};
+  const path = String(ai.model_path || st.model_path || "");
+  const name = path ? path.split("/").pop() : "No model selected";
+  const classes = Array.isArray(ai.classes) && ai.classes.length
+    ? ai.classes.join(", ") : "class names unavailable";
+  const state = ai.ai_on ? "Loaded and running" : "Not running";
+  return '<div class="field"><label>Active model</label>' +
+    '<div class="hint"><strong>' + esc(name) + '</strong> — ' +
+      esc(state) + '</div>' +
+    '<div class="hint">Looking for: ' + esc(classes) + '</div>' +
+    '<div class="hint">This is the single model trained from the photos ' +
+      'and boxed lessons you give in Teach. The optional internet-photo ' +
+      'model is not installed or active here.</div></div>';
 }
 // Save-recovery helpers (v1.5.5 hotfix). A settings save
 // restarts the app; if the save's own answer is cut off by
@@ -3290,6 +3382,12 @@ function renderSettings(s){
   // Camera & scanning.
   for (const lk of ["panel_enabled"])
     if (byKey[lk]) rendered.add(lk);
+  // Keep these settings compatible for existing installs, but do not expose
+  // them as competing everyday model choices.
+  for (const mk of ["model_version", "use_home_model", "use_internet_model",
+    "internet_model_path", "internet_labelmap_path", "internet_model_sha256",
+    "learn_backend"])
+    if (byKey[mk]) rendered.add(mk);
   // The Detection / Zones & behaviour / AI model menus are
   // gone (v1.10.4, the owner's call) — their 12 options are
   // NOT settings-menu fields any more, but they stay in the
@@ -3355,6 +3453,16 @@ function renderSettings(s){
       parts.push('<div class="menu-body" data-menu-body="' +
         esc(group.title) + '" hidden><div id="dl-learner-slot"></div></div>');
       parts.push('</div>');
+      return;
+    }
+    if (group.title === "AI model"){
+      parts.push('<div class="menu" data-group="AI model">');
+      parts.push('<button type="button" class="menu-head" data-menu-toggle="AI model" ' +
+        'aria-expanded="false"><span>AI model</span>' +
+        '<span class="chev" aria-hidden="true">▸</span></button>');
+      parts.push('<div class="menu-body" data-menu-body="AI model" hidden>');
+      parts.push(modelSettingsSummaryHtml(s, st));
+      parts.push('</div></div>');
       return;
     }
     const groupFields = group.keys.map(k => byKey[k]).filter(Boolean);
@@ -3813,11 +3921,11 @@ function renderTeachLive(s){
 // box: renders must not rebuild under the drawing.
 let focusedAsk = null;  // {kind, filename} | null
 let drawState = null;   // {target, box, freezeId} while drawing
-// Live AI ask suppression (v1.12.21): answering a live ask sets this, and
-// it clears only when the live view stops showing the animal (no sure dragon
-// detection and no unsure candidate). One ask per live moment, never an
-// ask every 3s tick for a presence that has already been answered.
-let liveAskSuppressed = false;
+// A completed live review suppresses only its exact detector frame.  The
+// next camera frame is a new review and may show its automatic box straight
+// away; suppressing until the animal vanished hid useful follow-up pictures.
+let liveAskSuppressedFrame = "";
+let pendingLiveAdvance = false;
 function liveTarget(s){
   const cand = s.live_candidate;
   const dets = Array.isArray(s.detections) ? s.detections : [];
@@ -3835,11 +3943,12 @@ function liveTarget(s){
     s.detection_frame_at !== s.frame_at);
   const hasLiveMoment = !!(s.live ||
     (isHttpJpeg && s.has_frame && framePaired));
+  const frameKey = s.detection_frame_at || s.frame_at || "";
   if (!hasLiveMoment || !hasLive){
-    liveAskSuppressed = false;
+    liveAskSuppressedFrame = "";
     return null;
   }
-  if (liveAskSuppressed) return null;
+  if (liveAskSuppressedFrame && liveAskSuppressedFrame === frameKey) return null;
   if (cand && cand.uncertain){
     return {kind: "live", filename: "live", timestamp: null,
             confidence: cand.confidence, label: cand.label, box: cand.box,
@@ -3984,7 +4093,21 @@ function renderAsk(s){
   const countsText = "Waiting to ask: " + ask.awaiting +
     " · Lessons saved: " + ask.yes + " yes, " + ask.no + " no, " +
     (ask.boxed || 0) + " boxed";
-  let key, html, target = askTarget(s);
+  let key, html;
+  const currentTarget = askTarget(s);
+  if (currentTarget && currentTarget.kind === "live") pendingLiveAdvance = false;
+  // Keep the saved box visible while the detector produces a genuinely new
+  // frame.  This prevents the ugly saved -> empty -> next-picture double hop.
+  if (pendingLiveAdvance && !currentTarget && !pinnedLiveReview) return;
+  let target = currentTarget;
+  let reviewStatus = s;
+  if (typeof pinnedLiveReview !== "undefined" && pinnedLiveReview){
+    target = pinnedLiveReview.target;
+    reviewStatus = pinnedLiveReview.status;
+  } else if (currentTarget && currentTarget.kind === "live") {
+    pinnedLiveReview = {target: currentTarget, status: s};
+    reviewStatus = s;
+  }
   if (target){
     // One card, two honest captions (v1.5.5 hotfix): with the
     // AI on, the frame's score is the AI's and the caption says
@@ -3993,6 +4116,9 @@ function renderAsk(s){
     // must never claim an AI verdict that does not exist. The
     // question and answers work the same either way: answers
     // save as lessons for the next training.
+    // Teach is deliberately a still-picture workflow.  The moving camera
+    // belongs on Live; this key pins one review frame until the owner has
+    // answered it, rather than replacing the picture under their controls.
     key = (ai.ai_on ? "ask:" : "ask-motion:") + target.kind +
       ":" + target.filename + ":" +
       (target.kind === "live" ? (target.sure ? "sure" : "unsure") : "");
@@ -4007,13 +4133,17 @@ function renderAsk(s){
       imgHtml = '<img class="askimg" src="snapshots/' +
         encodeURIComponent(target.filename) +
         '" alt="A snapshot">';
-      meta.push(s.snapshots && s.snapshots[0] === target.filename
+      meta.push(!target.filename.includes("_secondary_") && s.snapshots && s.snapshots[0] === target.filename
         ? "The latest snapshot"
         : "A snapshot — " + snapCaption(target.filename));
     } else {
+      imgHtml = '<div class="askreview"><img class="askimg" id="askliveimg" data-frame="' +
+        esc(reviewStatus.detection_frame_at || reviewStatus.frame_at || "") + '" src="frame.jpg?t=' +
+        encodeURIComponent(reviewStatus.detection_frame_at || reviewStatus.frame_at || Date.now()) +
+        '" alt="The still picture being reviewed"><div class="detoverlay" id="askliveoverlay"></div></div>';
       meta.push(s.source_mode === "http_jpeg"
-        ? "In the latest HTTP-JPEG frame"
-        : "In the live view right now");
+        ? "Still picture from the latest HTTP-JPEG check"
+        : "Still picture from the latest camera check");
     }
     if (target.kind === "live" && target.sure){
       meta.push("the AI thinks this is __PET_NAME__ — is that right?");
@@ -4027,7 +4157,7 @@ function renderAsk(s){
     } else {
       meta.push("Movement set this one aside — the AI isn't on yet");
     }
-    html = '<div class="asktitle">Is this __PET_NAME__?</div>' + imgHtml +
+    html = '<div class="asktitle">Review this picture — Is this __PET_NAME__?</div>' + imgHtml +
       (meta.length ? '<div class="askmeta">' + esc(meta.join(" · ")) +
                      '</div>' : "") +
       (ai.ai_on ? "" :
@@ -4036,11 +4166,11 @@ function renderAsk(s){
       '<div class="askbtns">' +
       (target.box
         ? '<button type="button" class="askbtn" id="askaccept">' +
-          'Spike is there — box is good</button>' +
+          '__PET_NAME_CAP__ is there — box is good</button>' +
           '<button type="button" class="askbtn draw" id="askdraw">' +
-          'Adjust box</button>'
+          '__PET_NAME_CAP__ is elsewhere — draw correct box</button>'
         : '<button type="button" class="askbtn draw" id="askdraw">' +
-          'Spike is there — draw box</button>') +
+          '__PET_NAME_CAP__ is there — draw box</button>') +
       '<button type="button" class="askbtn no" id="askno">No</button>' +
       '<button type="button" class="askbtn" id="askobject">' +
       'Teach an object on this picture</button>' +
@@ -4071,17 +4201,27 @@ function renderAsk(s){
     $("askspot").innerHTML = html;
     const accept = $("askaccept"), no = $("askno"), draw = $("askdraw");
     if (accept && target)
-      accept.addEventListener("click", () => startDraw(target, target.box));
+      accept.addEventListener("click", () =>
+        answerAsk(target, "boxed", normRect(target.box)));
     if (no && target)
       no.addEventListener("click", () => answerAsk(target, "no"));
     if (draw && target)
+      // The candidate was wrong: keep the same frozen picture, but begin a
+      // fresh tight label around the pet rather than making the owner wrestle
+      // the incorrect giant rectangle into place.
       draw.addEventListener("click", () => startDraw(target));
     const objBtn = $("askobject");
     if (objBtn && target)
       objBtn.addEventListener("click", () => startObjectDraw(target));
+    if (target && target.kind === "live")
+      paintDetections($("askliveoverlay"), null, reviewStatus, false);
   } else {
     const box = $("askspot").querySelector(".askcounts");
     if (box) box.textContent = countsText;
+    // A Teach question is a decision on one picture.  Do not replace that
+    // picture or redraw a box from a newer detector pass while the owner is
+    // reading it, choosing an answer, or adjusting its box.  The next frame
+    // becomes eligible only after answerAsk() clears askKey (or Cancel does).
   }
 }
 // Teach both-ways (v1.12.49): the owner-initiated half of Teach.
@@ -4121,6 +4261,15 @@ function renderTeachManual(s){
   if (drawState || (typeof objectDrawState !== "undefined" && objectDrawState)) return;
   const el = $("teachmanual");
   if (!el) return;
+  // A queued review owns the Teach screen.  Showing a second, unrelated
+  // picture immediately below it made "Adjust box" look like it belonged to
+  // the wrong image.  Manual teaching returns as soon as the review is done.
+  if ((typeof pinnedLiveReview !== "undefined" && pinnedLiveReview) || askTarget(s)){
+    teachManualKey = "";
+    teachManualFrameAt = "";
+    el.innerHTML = "";
+    return;
+  }
   if (teachManualKey !== "manual" || !$("teachmanualdraw")){
     teachManualKey = "manual";
     el.innerHTML =
@@ -4290,10 +4439,11 @@ function renderProgress(s){
          T.snapshots_waiting || 0, "") +
     '</div>';
   const ai = s.ai_status || {};
-  const mv = ai.model_version || (s.settings || {}).model_version || "";
-  html += '<p class="sub" style="margin-top:10px">Current model: ' +
+  const modelFile = String(ai.model_path || (s.settings || {}).model_path || "")
+    .split("/").pop() || "unknown file";
+  html += '<p class="sub" style="margin-top:10px">Running model: ' +
     (ai.ai_on
-      ? esc(mv ? ("version " + mv) : "running") +
+      ? '<strong>' + esc(modelFile) + '</strong>' +
         (ai.sha_verified ? " \u00b7 fingerprint verified" : "")
       : "not running \u2014 detection is " +
         (ai.mode === "unavailable" ? "unavailable" : "motion only")) +
@@ -4372,7 +4522,7 @@ function renderLessons(s){
 // frozen first (the server hands out that one frame plus its
 // freeze id, and the save must present the same id, so the
 // lesson is the moment that was drawn on, never a later one).
-// Drag with mouse or touch; drag again to redo; then Save.
+// Drag in empty space to draw; drag a visible corner to resize; then Save.
 async function startDraw(target, initialBox=null){
   drawState = {target: target,
                box: initialBox ? normRect(initialBox) : null,
@@ -4457,21 +4607,62 @@ async function startDraw(target, initialBox=null){
       }
     }
   };
-  let dragStart = null;
+  let drag = null;
+  const startResize = (corner, ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const b = normRect(drawState.box);
+    // Keep the diagonal corner fixed. Moving a handle changes only
+    // its own corner, so the already drawn box never disappears.
+    const opposite = [[b[2], b[3]], [b[0], b[3]],
+                      [b[2], b[1]], [b[0], b[1]]][corner];
+    drag = {kind: "resize", fixed: opposite};
+    try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
+  };
+  [0, 1, 2, 3].forEach(corner => {
+    $("drawh" + corner).addEventListener("pointerdown", ev =>
+      startResize(corner, ev));
+  });
+  rect.addEventListener("pointerdown", ev => {
+    // A drag inside an existing selection moves the whole selection.  It is
+    // deliberately separate from empty-space drawing, so a normal attempt to
+    // reposition the box cannot erase it.
+    ev.preventDefault();
+    ev.stopPropagation();
+    const b = normRect(drawState.box);
+    drag = {kind: "move", start: wrapFrac(wrap, ev), box: b};
+    try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
+  });
   wrap.addEventListener("pointerdown", ev => {
+    // A handle press is stopped above and resizes the existing box.
+    if (ev.target && ev.target.classList &&
+        ev.target.classList.contains("handle")) return;
     ev.preventDefault();
     try { wrap.setPointerCapture(ev.pointerId); } catch (e) {}
-    dragStart = wrapFrac(wrap, ev);
-    drawState.box = [dragStart[0], dragStart[1], dragStart[0], dragStart[1]];
+    const start = wrapFrac(wrap, ev);
+    drag = {kind: "new", start: start};
+    drawState.box = [start[0], start[1], start[0], start[1]];
     paint();
   });
   wrap.addEventListener("pointermove", ev => {
-    if (!dragStart) return;
+    if (!drag) return;
     const p = wrapFrac(wrap, ev);
-    drawState.box = [dragStart[0], dragStart[1], p[0], p[1]];
+    if (drag.kind === "resize") {
+      drawState.box = [drag.fixed[0], drag.fixed[1], p[0], p[1]];
+    } else if (drag.kind === "move") {
+      const dx = p[0] - drag.start[0], dy = p[1] - drag.start[1];
+      const b = drag.box, w = b[2] - b[0], h = b[3] - b[1];
+      const left = Math.max(0, Math.min(1 - w, b[0] + dx));
+      const top = Math.max(0, Math.min(1 - h, b[1] + dy));
+      drawState.box = [left, top, left + w, top + h];
+    } else {
+      drawState.box = [drag.start[0], drag.start[1], p[0], p[1]];
+    }
     paint();
   });
-  wrap.addEventListener("pointerup", () => { dragStart = null; });
+  const finishDrag = () => { drag = null; };
+  wrap.addEventListener("pointerup", finishDrag);
+  wrap.addEventListener("pointercancel", finishDrag);
   // A detected box was accepted above: show it immediately and make the
   // confirmation button usable without forcing the owner to redraw it.
   if (drawState.box) paint();
@@ -4481,7 +4672,7 @@ async function startDraw(target, initialBox=null){
                 normRect(drawState.box), drawState.freezeId);
   });
   $("drawcancel").addEventListener("click", () => {
-    drawState = null; askKey = ""; tick();
+    drawState = null; pinnedLiveReview = null; askKey = ""; tick();
   });
 }
 async function answerAsk(target, verdict, box, freezeId){
@@ -4496,9 +4687,15 @@ async function answerAsk(target, verdict, box, freezeId){
       body: new URLSearchParams(params)});
     const out = await r.json();
     if (out.ok){
-      if (target.kind === "live") liveAskSuppressed = true;
-      drawState = null; focusedAsk = null; askKey = "";
-      tick();  // pull the next question (or the empty state) now
+      if (target.kind === "live"){
+        liveAskSuppressedFrame = (pinnedLiveReview && pinnedLiveReview.status)
+          ? (pinnedLiveReview.status.detection_frame_at || pinnedLiveReview.status.frame_at || "")
+          : "";
+        pendingLiveAdvance = true;
+      }
+      drawState = null; focusedAsk = null; pinnedLiveReview = null; askKey = "";
+      // Let the normal status tick bring in the next camera frame.  Fetching
+      // immediately normally returns the same frame and causes a flash.
     } else if (msg){
       msg.className = "err";
       msg.textContent = out.message || "Could not save that answer.";
@@ -6686,6 +6883,14 @@ async function tick(){
     if (r.ok) render(await r.json());
   } catch (e) { /* next tick retries */ }
 }
+// Teach is for inspecting a still and deciding what to label.  It need not
+// redraw at the faster dashboard cadence; five seconds also matches the
+// HTTP-JPEG default, so a Teach review cannot be interrupted by several
+// redundant status renders between successive pictures.
+function restartStatusTicker(){
+  if (statusTicker) clearInterval(statusTicker);
+  statusTicker = setInterval(tick, activeTab === "teach" ? 5000 : 3000);
+}
 tick();
 // Tabs (v1.12.2): the bar's buttons switch sections —
 // plain show/hide, no navigation, no page reload.
@@ -6787,6 +6992,44 @@ async function loadLearn(){
         ? (s.dataset.text
            + (s.dataset.date ? " (" + s.dataset.date + ")" : ""))
         : "";
+    }
+    // Local training is a separate, opt-in path from the Kaggle
+    // controls above.  Its receipt proves only that a candidate used the
+    // listed lessons; it never claims the candidate is installed here.
+    const localEl = $("learn-local-training-text");
+    const local = s.local_training || {};
+    const excludedNote = local.excluded_object_count
+      ? " " + local.excluded_object_count + " older cage-object lesson" +
+        (local.excluded_object_count === 1 ? " is" : "s are") +
+        " kept out of single-class training."
+      : "";
+    if (localEl){
+      if (local.status === "training"){
+        localEl.textContent = "The training PC is training a local candidate on " +
+          (local.eligible_count || 0) + " saved lessons. The installed model is unchanged.";
+      } else if (local.status === "awaiting_review"){
+        localEl.textContent = "The local candidate is ready for review: " +
+          (local.included_count || 0) + " saved lessons were included; " +
+          (local.new_count || 0) + " new lesson" +
+          ((local.new_count || 0) === 1 ? "" : "s") +
+          " arrived since that run. The installed model is unchanged.";
+      } else if (local.status === "installed"){
+        localEl.textContent = "The local candidate was installed: " +
+          (local.included_count || 0) + " saved lessons are included; " +
+          (local.new_count || 0) + " new lesson" +
+          ((local.new_count || 0) === 1 ? "" : "s") +
+          " arrived since that run.";
+      } else if (local.status === "failed"){
+        localEl.textContent = "The last local training run failed" +
+          (local.message ? ": " + local.message : ".") +
+          " No lessons were marked as trained and the installed model is unchanged.";
+      } else if (local.eligible_count){
+        localEl.textContent = "The trainer has not recorded a completed local candidate yet. " +
+          local.eligible_count + " saved lessons are ready when you run it.";
+      } else {
+        localEl.textContent = "No boxed or negative lessons are ready for local training yet.";
+      }
+      if (excludedNote) localEl.textContent += excludedNote;
     }
   } catch (e) { /* panel still loading: leave the placeholder */ }
 }
@@ -6911,6 +7154,89 @@ if (learnApproveBtn) learnApproveBtn.addEventListener("click", async () => {
   const out = await learnPost("api/learn/approve", new URLSearchParams(), $("learnmsg"));
   if (out.ok) setTimeout(loadLearn, 3000); else loadLearn();
 });
+async function updateStandaloneTrainer(){
+  const wrapper = $("standalone-trainer-controls");
+  if (!wrapper) return;
+  try {
+    const response = await fetch("api/standalone-trainer/status", {cache:"no-store"});
+    if (!response.ok) return;
+    const status = await response.json();
+    $("standalone-trainer-job").hidden = !status.configured;
+    $("standalone-trainer-hint").hidden = status.configured;
+    $("windows-trainer-heading").textContent = status.name || "Windows training";
+    $("standalone-trainer-capture-secondary").hidden = !status.secondary_camera;
+    if (!status.configured) return;
+    const active = status.state === "training";
+    $("standalone-trainer-start").disabled = active || status.state === "unavailable";
+    $("standalone-trainer-cancel").hidden = !active;
+    const slots = status.model_slots || (status.model_ready ? ["primary"] : []);
+    for (const camera of ["primary", "secondary"]) {
+      const install = $("standalone-trainer-install" + (camera === "secondary" ? "-secondary" : ""));
+      install.hidden = active || !slots.includes(camera) || (camera === "secondary" && !status.secondary_camera);
+      install.dataset.job = install.hidden ? "" : ((status.model_jobs || {})[camera] || status.model_job || status.execution_id);
+    }
+    $("standalone-trainer-status").textContent = status.message || status.state;
+    $("standalone-trainer-log").textContent = status.log_tail || "";
+  } catch (e) { /* The next poll can recover a disconnected panel. */ }
+}
+async function loadStandaloneTrainerSettings(){
+  try {
+    const response = await fetch("api/standalone-trainer/settings", {cache:"no-store"});
+    if (!response.ok) return;
+    const settings = await response.json();
+    $("trainer-name").value = settings.name || "";
+    $("trainer-address").value = settings.url || "";
+  } catch (e) { /* The form remains usable if settings cannot be read. */ }
+}
+async function saveStandaloneTrainer(event){
+  event.preventDefault();
+  const token = $("trainer-token");
+  const result = await learnPost("api/standalone-trainer/pair",
+    new URLSearchParams({url:$("trainer-address").value, name:$("trainer-name").value,
+                         pairing_token:token.value}),
+    $("trainer-pair-result"));
+  if (result.ok) token.value = "";
+  await updateStandaloneTrainer();
+}
+const windowsLearn = $("standalone-trainer-start");
+if (windowsLearn) windowsLearn.addEventListener("click", async () => {
+  windowsLearn.disabled = true;
+  await learnPost("api/learn/start", new URLSearchParams(), $("standalone-trainer-status"));
+  await updateStandaloneTrainer();
+});
+const windowsCancel = $("standalone-trainer-cancel");
+if (windowsCancel) windowsCancel.addEventListener("click", async () => {
+  await learnPost("api/standalone-trainer/cancel", new URLSearchParams(), $("standalone-trainer-status"));
+  await updateStandaloneTrainer();
+});
+for (const camera of ["primary", "secondary"]) {
+  const install = $("standalone-trainer-install" + (camera === "secondary" ? "-secondary" : ""));
+  if (install) install.addEventListener("click", async () => {
+    if (!install.dataset.job || install.disabled) return;
+    install.disabled = true;
+    try {
+      await learnPost("api/standalone-trainer/install",
+        new URLSearchParams({job:install.dataset.job, camera}), $("standalone-trainer-status"));
+    } finally {
+      install.disabled = false;
+    }
+  });
+}
+const secondaryCapture = $("standalone-trainer-capture-secondary");
+if (secondaryCapture) secondaryCapture.addEventListener("click", async () => {
+  secondaryCapture.disabled = true;
+  try {
+    const result = await learnPost("api/standalone-trainer/capture-secondary",
+      new URLSearchParams(), $("secondary-capture-message"));
+    if (result.ok) tick();
+  } finally {
+    secondaryCapture.disabled = false;
+  }
+});
+if (windowsLearn) {
+  updateStandaloneTrainer();
+  setInterval(updateStandaloneTrainer, 3000);
+}
 const learnStartBtn = $("learn-start");
 if (learnStartBtn) learnStartBtn.addEventListener("click", async () => {
   await learnPost("api/learn/start", new URLSearchParams(), $("learnmsg"));
@@ -6927,7 +7253,7 @@ if (learnRollbackBtn) learnRollbackBtn.addEventListener("click", async () => {
   if (out.ok) setTimeout(loadLearn, 3000); else loadLearn();
 });
 loadLearn();
-setInterval(tick, 3000);
+restartStatusTicker();
 </script>
 </body>
 </html>
@@ -7064,6 +7390,8 @@ class PanelState:
         self._object_suggest_runs: int = 0
         self._learn_test_runner = learn_test_runner
         self._learn_cycle_starter = learn_cycle_starter
+        self.standalone_trainer = None
+        self.standalone_trainer_config_path = '/data/standalone-trainer.json'
         # Dataset bootstrap at sign-in (v1.12.54): a callable
         # (username, key) -> outcome dict, injectable so tests
         # never touch Kaggle. None means the real bootstrap —
@@ -7575,6 +7903,11 @@ class PanelState:
                     # installs itself or waits for approval.
                     "auto_promote": bool(
                         settings.get("learn_auto_promote"))})
+        # The local trainer never changes this app's model.  It writes a
+        # small receipt beside the shared lessons; read it here so the panel
+        # can distinguish lessons in the reviewed local candidate from
+        # genuinely new lessons.  The image store stays authoritative.
+        out["local_training"] = feedback.local_training_status()
         return out
 
     def learn_signin(self, username: str, key: str) -> tuple[bool, str]:
@@ -9088,6 +9421,26 @@ class PanelState:
         return True, (_named + "The app is restarting to apply it, "
                       "like a Settings save.")
 
+    def install_windows_model(self, job: str, camera: str = "primary") -> tuple[bool, str]:
+        runner = self.standalone_trainer
+        if runner is None or self._on_save is None:
+            return False, "A paired trainer and writable settings are required."
+        try:
+            if camera == "secondary" and not self._settings.get("secondary_camera_entity"):
+                raise ValueError("Set the secondary camera before installing its model.")
+            installed = runner.download_model(job, self._model_dir, camera,
+                                              secondary_entity=self._settings.get("secondary_camera_entity") or "")
+        except (ImportError, OSError, ValueError) as exc:
+            return False, f"Windows model import failed: {exc}"
+        prefix = "secondary_" if camera == "secondary" else ""
+        options = {
+            prefix + "model_path": installed["model_path"],
+            prefix + "model_sha256": installed["model_sha256"],
+        }
+        if camera == "primary":
+            options["labelmap_path"] = installed["labelmap_path"]
+        return self._on_save(options)
+
     def learn_start_cycle(self) -> tuple[bool, str]:
         """Trigger a retrain cycle via the worker's starter.
         Returns at once — the cycle runs in the worker's
@@ -9096,6 +9449,11 @@ class PanelState:
         section) when it finishes. Without a starter (panel
         without a worker), it refuses instead of pretending
         to start anything."""
+        if self.standalone_trainer is not None:
+            secondary = self._settings.get("secondary_camera_entity") or ""
+            cameras = ("primary", "secondary") if secondary else ("primary",)
+            return self.standalone_trainer.start(self.feedback_root, feedback.list_lessons,
+                                                camera_lessons=cameras, secondary_entity=secondary)
         starter = self._learn_cycle_starter
         if starter is None:
             return False, ("Retrain cannot start from this panel — "
@@ -11895,6 +12253,15 @@ def _make_handler(state: PanelState):
                                  state.pairing_section_html()))
                 self._send(200, page.encode("utf-8"),
                            "text/html; charset=utf-8")
+            elif path == "/api/standalone-trainer/settings":
+                runner = state.standalone_trainer
+                self._send_json(200, {"name": runner.name, "url": runner.url} if runner else {})
+            elif path == "/api/standalone-trainer/status":
+                runner = state.standalone_trainer
+                result = runner.request("status") if runner else {}
+                self._send_json(200, {**result, "configured": runner is not None,
+                                      "name": runner.name if runner else "",
+                                      "secondary_camera": bool(state._settings.get("secondary_camera_entity"))})
             elif path == "/api/status":
                 self._send(200, json.dumps(state.status()).encode("utf-8"),
                            "application/json")
@@ -12692,6 +13059,53 @@ def _make_handler(state: PanelState):
                 result = state.check_now()
                 self._send_json(200 if result.get("ok") else 400,
                                 result)
+            elif path == "/api/standalone-trainer/pair":
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                from standalone_trainer import StandaloneTrainer
+                try:
+                    current = state.standalone_trainer
+                    url = form.get("url", "").strip().rstrip("/")
+                    token = form.get("pairing_token", "").strip()
+                    keep_pairing = not token and current is not None and current.url == url
+                    config = {"url": url, "name": form.get("name", "").strip(),
+                              "token": current.token if keep_pairing else token}
+                    runner = StandaloneTrainer(config)
+                    if not keep_pairing and runner.request("status").get("state") == "unavailable":
+                        raise ValueError("Check the trainer address and pairing token.")
+                    runner.save(config, state.standalone_trainer_config_path)
+                    state.standalone_trainer = runner
+                except (OSError, ValueError) as exc:
+                    self._send_json(400, {"ok": False, "message": str(exc)})
+                    return
+                self._send_json(200, {"ok": True, "message": "Windows trainer settings saved."})
+            elif path == "/api/standalone-trainer/capture-secondary":
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                capture = getattr(state, "capture_secondary", None)
+                try:
+                    if capture is None:
+                        raise ValueError("Secondary camera is unavailable.")
+                    capture()
+                    result = {"ok": True, "message": "Secondary snapshot added to Teach."}
+                except (OSError, ValueError) as exc:
+                    result = {"ok": False, "message": str(exc)}
+                self._send_json(200 if result["ok"] else 400, result)
+            elif path == "/api/standalone-trainer/install":
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                ok, message = state.install_windows_model(form.get("job", ""), form.get("camera", "primary"))
+                self._send_json(200 if ok else 400, {"ok": ok, "message": message})
+            elif path == "/api/standalone-trainer/cancel":
+                form = self._read_form()
+                if form is None or not self._token_ok(form):
+                    return
+                runner = state.standalone_trainer
+                result = runner.request("cancel") if runner else {"ok": False, "message": "Trainer not paired."}
+                self._send_json(200 if result.get("ok") else 400, result)
             elif path == "/api/learn/start":
                 # Learn cycle: trigger the worker's background
                 # cycle. Token-guarded; returns at once, the
@@ -12798,6 +13212,7 @@ def _make_handler(state: PanelState):
                 # fail the save.
                 submitted, error = state.parse_settings_form(
                     form, skip_absent={
+                        "secondary_camera_entity", "secondary_model_path", "secondary_model_sha256",
                         "model_path", "basking_zone", "hide_zone",
                         "feed_zone", "zones_json", "panel_enabled",
                         "motion_threshold", "min_blob_area",
@@ -12808,6 +13223,10 @@ def _make_handler(state: PanelState):
                         "activity_gap_seconds", "track_grace_seconds",
                         "feeding_settle_seconds", "model_sha256",
                         "labelmap_path",
+                        "model_version", "use_home_model",
+                        "use_internet_model", "internet_model_path",
+                        "internet_labelmap_path", "internet_model_sha256",
+                        "learn_backend",
                         # Learn on its own keys: saved only via
                         # the Learn section's own form, never
                         # via a Settings save that does not
