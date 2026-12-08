@@ -1,16 +1,5 @@
 # Local detection and optional Windows training
 
-## Current deployment
-
-- The Home Assistant add-on runs two camera-specific ONNX models at 960 pixels.
-  It keeps serving the installed models with the training PC powered off.
-- Teach provides camera-specific examples. Learn can update one camera when
-  only that camera has reviewed examples, or evaluate candidates for both
-  cameras independently when both have examples.
-- Windows training currently uses Rundeck to start, monitor, and cancel
-  the local training scripts. The public checkout does not yet include this
-  complete workflow.
-
 ## Public install
 
 Set the animal’s name under **Settings → Your pet**. The public add-on
