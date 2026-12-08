@@ -581,7 +581,7 @@ class TestPanelHaRedesign(PanelStateCase):
             # after Progress (renamed from "Learning progress"
             # in v1.12.77, when the placeholder became the real
             # Progress section), before Zones.
-            "Sign in to Kaggle", "Zones",
+            "Windows training", "Sign in to Kaggle", "Zones", "Windows trainer",
             # v1.12.28: Settings AI toggles card (JS-built in
             # renderSettings, so it is last in served-text order).
             "AI toggles",
@@ -832,6 +832,10 @@ def form_values(fields, **overrides):
         # credentials is rightly rejected by validate_config).
         if field["key"].startswith("learn_"):
             continue
+        if field["key"].startswith("secondary_"):
+            if field["key"] == "secondary_camera_entity":
+                values[field["key"]] = ""
+            continue
         kind = field["kind"]
         if kind == "bool":
             # v1.11.0: audio_enabled is the exception — turning
@@ -1016,7 +1020,7 @@ class TestPanelSettingsForm(PanelStateCase):
     EXPECTED_GROUPS = [
         ("Your pet", ["pet_name"]),
         ("Camera & scanning",
-         ["source_mode", "camera_entity", "scan_interval",
+         ["source_mode", "camera_entity", "secondary_camera_entity", "scan_interval",
           "snapshot_url", "http_jpeg_scan_interval",
           "http_jpeg_timeout_seconds", "http_jpeg_frozen_seconds",
           "analysis_width", "live_stream_url", "decode_mode",
@@ -1187,12 +1191,13 @@ class TestPanelSettingsForm(PanelStateCase):
         # switch (decode_mode) to Camera & scanning, so the
         # menus group 25 keys. v1.12.58 adds the Motion menu
         # (motion_enabled), so the menus group 31 keys.
-        self.assertEqual(len(OPTION_KINDS), 63)
-        self.assertEqual(len(flat), 34)
-        self.assertEqual(len(set(flat)), 34, "a key is rendered twice")
+        self.assertEqual(len(OPTION_KINDS), 66)
+        self.assertEqual(len(flat), 35)
+        self.assertEqual(len(set(flat)), 35, "a key is rendered twice")
         self.assertEqual(
             set(flat),
             set(OPTION_KINDS) - {"model_path", "basking_zone",
+                                 "secondary_model_path", "secondary_model_sha256",
                                  "hide_zone", "feed_zone", "zones_json",
                                  "panel_enabled",
                                  "motion_threshold", "min_blob_area",
@@ -1235,6 +1240,7 @@ class TestPanelSettingsForm(PanelStateCase):
         }
         self.assertEqual(
             set(flat) | {"model_path", "basking_zone", "hide_zone",
+                         "secondary_model_path", "secondary_model_sha256",
                          "feed_zone", "zones_json", "panel_enabled",
                          "motion_threshold", "min_blob_area",
                          "confidence_threshold",
@@ -1556,7 +1562,7 @@ class TestPanelEnvOptionsRemoved(PanelStateCase):
     def test_panel_fields_have_no_env_keys(self):
         status = self.state.status()
         fields = status["settings_form"]["fields"]
-        self.assertEqual(len(fields), 63)
+        self.assertEqual(len(fields), 66)
         keys = {field["key"] for field in fields}
         self.assertNotIn("temperature_entity", keys)
         self.assertNotIn("humidity_entity", keys)
@@ -1599,6 +1605,7 @@ class TestFencedMenusSurviveSave(TestPanelEnvOptionsRemoved):
     int/float must not fail the save."""
 
     FENCED = (
+        "secondary_model_path", "secondary_model_sha256",
         "motion_threshold", "min_blob_area",
         "confidence_threshold", "moving_motion_threshold",
         "basking_settle_seconds", "hide_timeout_minutes",
@@ -2335,7 +2342,7 @@ class TestPanelZonesV2(PanelStateCase):
         self.assertEqual(written["camera_entity"], "camera.terrarium")
         self.assertTrue(written["activity_enabled"])
         self.assertEqual(set(written), set(OPTION_KINDS))
-        self.assertEqual(len(OPTION_KINDS), 63)
+        self.assertEqual(len(OPTION_KINDS), 66)
 
     def test_polygon_classic_syncs_its_bounding_rect(self):
         bask_poly = {"id": "basking", "name": "Basking",

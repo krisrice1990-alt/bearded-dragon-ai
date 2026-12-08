@@ -69,7 +69,10 @@ def _excerpt(script):
     ans_start = script.index("async function answerAsk")
     ans_end = script.index("// Zones drawer", ans_start)
     ans = script[ans_start:ans_end]
-    return helpers + "\n" + snap + "\n" + ask + "\n" + draw + "\n" + ans
+    paint_start = script.index("function paintDetections(")
+    paint_end = script.index("\n}\n", paint_start) + 3
+    paint = script[script.index("function detName("):paint_end]
+    return helpers + "\n" + paint + "\n" + snap + "\n" + ask + "\n" + draw + "\n" + ans
 
 
 _DRIVER_JS = r"""
@@ -200,13 +203,18 @@ const base = (over) => Object.assign({
   sandbox.renderAsk(base({detections: [], live_candidate: null}));
   sandbox.renderAsk(s);
   check(askspot.innerHTML.indexOf("Is this your pet?") !== -1, "live ask: ask returns after leaving the draw flow");
-  // 4. Lamp only -> no the pet ask.
+  // 4. Start a separate review so the previous image is no longer pinned.
+  vm.runInContext("pinnedLiveReview = null; askKey = '';", sandbox);
+  // Lamp only -> no the pet ask.
   sandbox.renderAsk(base({detections: [{label: "heating_lamp", confidence: 0.95, box: [0, 0, 1, 1]}]}));
   check(askspot.innerHTML.indexOf("Nothing to ask right now") !== -1, "live ask: lamp alone never asks Is this your pet?");
   // 5. Unsure candidate (old path) still asks, not-sure caption.
   sandbox.renderAsk(base({live_candidate: {label: "bearded_dragon", confidence: 0.3, box: [0, 0, 1, 1], uncertain: true}}));
   check(askspot.innerHTML.indexOf("Is this your pet?") !== -1, "live ask: unsure candidate still asks");
   check(askspot.innerHTML.indexOf("not sure enough") !== -1, "live ask: unsure caption preserved");
+  // Leave the live review before exercising the saved queue.
+  vm.runInContext("pinnedLiveReview = null; askKey = '';",
+                  sandbox);
   // 6. Uncertain still (no live) untouched: img + answers.
   const still = base({live: false, detections: [], live_candidate: null,
     ask: {awaiting: 1, yes: 0, no: 0, boxed: 0, frames: [], next: {filename: "uncertain_1.jpg", timestamp: "2026-10-25T00:00:00", confidence: 0.3}}});

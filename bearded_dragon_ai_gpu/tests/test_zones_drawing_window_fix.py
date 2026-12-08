@@ -499,18 +499,18 @@ class ZonesDataPreservationTests(unittest.TestCase):
 #    age ~1s) — so the whole pin flow is driven here over real
 #    HTTP with production-shaped wiring (settings-seeded
 #    source_mode + per-cycle update(source_mode=...)), and with
-#    his exact zones state: zones_json = ONLY the Basking
+#    a synthetic zones state: zones_json = ONLY the Basking
 #    classic rect, hide_zone/feed_zone empty.
 # ----------------------------------------------------------------
 
-KRIS_ZONES = [
+JPEG_FIXTURE_ZONES = [
     {"id": "basking", "name": "Basking", "classic": "basking",
-     "shape": "rect", "points": [[0.6302, 0.0442], [0.9681, 0.3569]]},
+     "shape": "rect", "points": [[0.62, 0.08], [0.91, 0.34]]},
 ]
-KRIS_SETTINGS = {
+JPEG_FIXTURE_SETTINGS = {
     "source_mode": "http_jpeg",
-    "zones_json": json.dumps(KRIS_ZONES),
-    "basking_zone": [0.6302, 0.0442, 0.9681, 0.3569],
+    "zones_json": json.dumps(JPEG_FIXTURE_ZONES),
+    "basking_zone": [0.62, 0.08, 0.91, 0.34],
     "hide_zone": [],
     "feed_zone": [],
 }
@@ -527,7 +527,7 @@ class HttpJpegPictureFlowTests(unittest.TestCase):
         self.frame = _jpeg(_frame())
         self.state = PanelState(
             "", "model", self.snaps, self.uncertain,
-            settings=dict(KRIS_SETTINGS),
+            settings=dict(JPEG_FIXTURE_SETTINGS),
             cage_objects_path=os.path.join(self._tmp.name, "cage.json"))
         # The worker's per-cycle handoff, http_jpeg shape.
         self.state.update(frame=self.frame,
@@ -562,7 +562,7 @@ class HttpJpegPictureFlowTests(unittest.TestCase):
         code, body = self._get("/api/status")
         self.assertEqual(code, 200)
         status = json.loads(body)
-        self.assertEqual(status["zones"], KRIS_ZONES)
+        self.assertEqual(status["zones"], JPEG_FIXTURE_ZONES)
         self.assertEqual(status["source_mode"], "http_jpeg")
         # The client's probe: /liveframe.jpg serves the scan
         # frame in http_jpeg mode (the freeze fallback).
@@ -583,12 +583,12 @@ class HttpJpegPictureFlowTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(body, self.frame)
         # Zones untouched by the whole flow.
-        self.assertEqual(status["zones"], KRIS_ZONES)
+        self.assertEqual(status["zones"], JPEG_FIXTURE_ZONES)
 
     def test_http_jpeg_no_frame_pin_is_honest_failure(self):
         fresh = PanelState(
             "", "model", self.snaps, self.uncertain,
-            settings=dict(KRIS_SETTINGS),
+            settings=dict(JPEG_FIXTURE_SETTINGS),
             cage_objects_path=os.path.join(self._tmp.name, "cage.json"))
         server = PanelServer(fresh, 0)
         server.start()
@@ -655,7 +655,7 @@ function cageRebaselineAll(){}
   zonesCanvasInfo = {source: "manual", snapshot: null,
     frame_at: "2026-10-27T09:55:00-02:30", live_available: true};
   zonesList = [{id: "basking", name: "Basking", classic: "basking",
-    shape: "rect", points: [[0.6302, 0.0442], [0.9681, 0.3569]]}];
+    shape: "rect", points: [[0.62, 0.08], [0.91, 0.34]]}];
   zonesActiveId = "basking";
   zoneCageObjects = [];
   zonesMode = "rect"; zonesDraft = null;

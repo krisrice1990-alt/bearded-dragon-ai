@@ -69,7 +69,10 @@ def _excerpt(script):
     ans_start = script.index("async function answerAsk")
     ans_end = script.index("// Zones drawer", ans_start)
     ans = script[ans_start:ans_end]
-    return helpers + "\n" + snap + "\n" + ask + "\n" + draw + "\n" + ans
+    paint_start = script.index("function paintDetections(")
+    paint_end = script.index("\n}\n", paint_start) + 3
+    paint = script[script.index("function detName("):paint_end]
+    return helpers + "\n" + paint + "\n" + snap + "\n" + ask + "\n" + draw + "\n" + ans
 
 
 _DRIVER_JS = r"""

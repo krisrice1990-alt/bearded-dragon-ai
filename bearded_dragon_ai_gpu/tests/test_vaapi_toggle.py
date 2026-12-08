@@ -73,7 +73,7 @@ class TestVaapiToggleConfig(unittest.TestCase):
         by_key = {f["key"]: f for f in fields}
         self.assertEqual(by_key["decode_mode"]["kind"], "decode_mode")
         self.assertEqual(by_key["decode_mode"]["choices"], ["auto", "off", "on"])
-        self.assertEqual(len(OPTION_KINDS), 63)
+        self.assertEqual(len(OPTION_KINDS), 66)
 
     def test_schema_and_defaults(self):
         with open(os.path.join(
@@ -83,8 +83,8 @@ class TestVaapiToggleConfig(unittest.TestCase):
         self.assertEqual(doc["version"], "1.12.52")
         self.assertEqual(doc["options"]["decode_mode"], "auto")  # GPU build only
         self.assertEqual(doc["schema"]["decode_mode"], "list(auto|off|on)")
-        self.assertEqual(len(doc["options"]), 63)
-        self.assertEqual(len(doc["schema"]), 63)
+        self.assertEqual(len(doc["options"]), 66)
+        self.assertEqual(len(doc["schema"]), 66)
 
     def test_validate_accepts_modes_rejects_the_rest(self):
         for good in ("auto", "off", "on"):
@@ -147,8 +147,8 @@ class TestVaapiToggleSource(unittest.TestCase):
     def test_on_with_no_gpu_is_cpu_without_a_failed_attempt(self):
         # ON but the probe says no GPU: the CPU command, and no
         # failed VA-API attempt first.
-        with mock.patch.object(
-                rtsp_source, "vaapi_available", return_value=False):
+        with mock.patch.object(rtsp_source, "find_render_nodes", return_value=[]), \
+             mock.patch.object(rtsp_source, "vaapi_available", return_value=False):
             src, cmd = self._spawned_cmd(vaapi=None)
         self.assertNotIn("-hwaccel", cmd)
         self.assertEqual(src.hwaccel, "cpu")

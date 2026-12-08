@@ -51,6 +51,9 @@ services:
 options:
   pet_name: ""
   camera_entity: ""
+  secondary_camera_entity: ""
+  secondary_model_path: ""
+  secondary_model_sha256: ""
   scan_interval: 10
   analysis_width: 192
   motion_threshold: 25
@@ -72,7 +75,7 @@ options:
   show_cage_object_outlines: true
   source_mode: direct_rtsp
   snapshot_url: ""
-  http_jpeg_scan_interval: 2
+  http_jpeg_scan_interval: 5
   http_jpeg_timeout_seconds: 5
   http_jpeg_frozen_seconds: 60
   live_stream_url: ""
@@ -129,6 +132,9 @@ options:
 schema:
   pet_name: str
   camera_entity: str
+  secondary_camera_entity: str
+  secondary_model_path: str
+  secondary_model_sha256: str
   scan_interval: int(2,3600)
   analysis_width: int(96,640)
   motion_threshold: int(5,100)

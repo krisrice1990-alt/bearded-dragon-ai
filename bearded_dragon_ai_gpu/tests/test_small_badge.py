@@ -92,7 +92,7 @@ class SmallBadgeTest(unittest.TestCase):
         # the shipped panel: the badge renders ONLY on the
         # hero, and both pills are already top-anchored
         # (top:12px in the shared rule, corners at 12px);
-        # the mode pill Kris pointed at is the top-right
+        # the mode pill shown in the report is the top-right
         # one. Nothing needed moving — these pins keep it
         # at the top and keep the badge off surfaces that
         # never had it.

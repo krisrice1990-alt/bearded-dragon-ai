@@ -469,6 +469,8 @@ def check_trigger(feedback_root: str, watermark_path: str | None,
                 rec = json.loads(line)
             except ValueError:
                 continue
+            if "_secondary_" in os.path.basename(str(rec.get("source_frame") or "")):
+                continue
             stored = str(rec.get("stored_as") or "")
             if stored in already or os.path.basename(stored) in already:
                 continue
@@ -610,6 +612,10 @@ def merge_lessons(feedback_root: str, out_dir: str,
     for rec in records:
         verdict = str(rec.get("verdict") or "").strip().lower()
         stored = str(rec.get("stored_as") or "")
+        if "_secondary_" in os.path.basename(str(rec.get("source_frame") or "")):
+            report["skipped"].append(
+                {"stored_as": stored, "reason": "secondary camera lesson requires Windows Learn"})
+            continue
         key = os.path.basename(stored)
         if stored in already or key in already:
             report["skipped"].append(

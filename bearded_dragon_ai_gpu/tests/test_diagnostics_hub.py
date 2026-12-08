@@ -308,7 +308,9 @@ class TestNewBundleSections(HubCase):
     def test_scan_timing_reused_and_no_frame(self):
         state = self.make_state()
         state.update(inference_runs=5, last_inference_ms=None)
-        text = state.scan_timing_section()
+        from unittest.mock import patch
+        with patch("webui.os.listdir", side_effect=FileNotFoundError):
+            text = state.scan_timing_section()
         self.assertIn("reused the previous inference", text)
         self.assertIn("no frame yet", text)
         self.assertIn("no /dev/dri", text)

@@ -161,8 +161,12 @@ check(byId["teachliveimg"] && byId["teachliveimg"].src.indexOf("frame.jpg") === 
 // 3. Live ask fires on HTTP-JPEG dragon detection; meta is honest; lamp alone never asks.
 sandbox.renderAsk(base({detections: [dragon]}));
 check(askspot.innerHTML.indexOf("Is this your pet?") !== -1, "httpjpeg: live ask fires on polled dragon detection");
-check(askspot.innerHTML.indexOf("In the latest HTTP-JPEG frame") !== -1, "httpjpeg: ask meta says latest HTTP-JPEG frame, not live view");
+check(askspot.innerHTML.indexOf("Still picture from the latest HTTP-JPEG check") !== -1, "httpjpeg: ask is a still review picture, not live view");
 check(askspot.innerHTML.indexOf("is that right?") !== -1, "httpjpeg: sure ask caption preserved");
+// Ending the review unlocks the next detector result.  While it is active,
+// a lamp-only pass must not erase the owner's still picture.
+sandbox.pinnedLiveReview = null;
+sandbox.askKey = "";
 sandbox.renderAsk(base({detections: [{label: "heating_lamp", confidence: 0.95, box: [0, 0, 1, 1]}]}));
 check(askspot.innerHTML.indexOf("Nothing to ask right now") !== -1, "httpjpeg: lamp alone never asks");
 // 4. Stale detection frame (detection not from shown frame) does not ask.
@@ -175,7 +179,7 @@ check(teachlive.innerHTML.indexOf("live.mjpg") !== -1, "rtsp: teach card still u
 check(teachlive.innerHTML.indexOf("Live through RTSP") !== -1, "rtsp: teach hint still Live through RTSP");
 sandbox.renderAsk(rtsp);
 check(askspot.innerHTML.indexOf("Is this your pet?") !== -1, "rtsp: live ask still fires");
-check(askspot.innerHTML.indexOf("In the live view right now") !== -1, "rtsp: ask meta still says live view");
+check(askspot.innerHTML.indexOf("Still picture from the latest camera check") !== -1, "rtsp: ask is a still review picture");
 // 6. HA Teach unchanged in mode terms: live.mjpg, HA hint.
 const ha = base({live: true, live_ok: true, live_source: "ha", live_mode: "live", source_mode: "home_assistant_camera"});
 sandbox.renderTeachLive(ha);
@@ -190,7 +194,7 @@ class TeachHttpJpegCase(unittest.TestCase):
         script = _page_script()
         self.assertIn("Latest frame — HTTP-JPEG", script)
         self.assertIn("No frame yet — HTTP-JPEG polling", script)
-        self.assertIn("In the latest HTTP-JPEG frame", script)
+        self.assertIn("Still picture from the latest HTTP-JPEG check", script)
         self.assertIn("hasLiveMoment", script)
         # No live.mjpg in the httpjpeg branch: the only live.mjpg
         # in renderTeachLive is the live-mode skeleton.

@@ -79,7 +79,7 @@ TABS = ["live", "presence", "teach", "zones", "settings"]
 PANE_CONTENT = {
     "live": ["hero", "audio"],  # hub + diagnostics moved to Settings (Help & support card, logging consolidation)
     "presence": ["cards", "today", "events", "behaviour", "feeding"],
-    "teach": ["teachlive", "askspot", "teachlist", "lessons",
+    "teach": ["teachmanual", "askspot", "teachlist", "lessons",
               "teach", "teachsnaps"],
     "zones": ["zones"],
 }
@@ -250,7 +250,8 @@ class TestTabScript(unittest.TestCase):
         lines = [line for line in script.splitlines()
                  if '"tab-"' in line]
         self.assertEqual(lines, ['    const pane = $("tab-" + t);'])
-        self.assertEqual(len(re.findall(r"activeTab", script)), 12)
+        self.assertEqual(re.findall(r"^  activeTab = .*", script, re.MULTILINE),
+                         ["  activeTab = name;"])
         # (definition, the saved-tab restore, the assignment in
         # showTab, the call in showTab, plus eight reads in the
         # parser tab-gates: hero maybeStart, Teach parser loop,
@@ -697,9 +698,8 @@ vm.createContext(sandbox);
   check(heroImg() !== null && heroImg().dataset.kind === "live" &&
         heroImg().src === "live.mjpg",
         "hero shows the live stream while it flows");
-  // Teach card shows the same stream.
-  check(el("teachlive").innerHTML.indexOf("live.mjpg") !== -1,
-        "teach card shows the live stream while it flows");
+  check(el("teachlive").innerHTML.indexOf("live.mjpg") === -1,
+        "the Teach tab does not open a live stream");
   // Live stream stays up through a transient gap (v1.12.5):
   // the reader stalls (reconnect), live flickers false for a
   // tick — the hero must keep the SAME live img, not tear it
@@ -713,8 +713,6 @@ vm.createContext(sandbox);
         "hero keeps the live stream through a transient gap");
   check(el("chipmode").textContent.indexOf("LIVE") === -1,
         "chip says the feed is stale while the gap lasts");
-  check(el("teachlive").innerHTML.indexOf("live.mjpg") !== -1,
-        "teach card keeps the live stream through a transient gap");
   // Frames resume: the same img keeps streaming, not a rebuild.
   pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
   check(heroImg() === liveEl,
@@ -724,7 +722,6 @@ vm.createContext(sandbox);
   // and the Teach card to its snapshots picture — not sit
   // on the broken picture.
   heroImg().onerror();
-  el("teachliveimg").onerror();
   pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
   check(heroPending() !== null && heroPending().dataset.kind === "frame" &&
         heroPending().src.indexOf("frame.jpg") === 0,
@@ -739,8 +736,6 @@ vm.createContext(sandbox);
   // so the Teach parser is tried first; snapshots come only
   // after the parser also fails (proven in
   // test_teach_live_rescue.py, where the stub fetch has a body).
-  check(el("teachlive").innerHTML.indexOf("live.mjpg") !== -1,
-        "teach card stays live while the parser is tried after a live load fails");
   // After the retry delay both heal: the stream is tried again.
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5100);
   pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
@@ -751,8 +746,6 @@ vm.createContext(sandbox);
   pillCase(Object.assign({}, liveSt, {frame_at: recent3}));
   check(heroImg() !== null && heroImg().dataset.kind === "live",
         "hero shows the live stream once the retried stream decodes");
-  check(el("teachlive").innerHTML.indexOf("live.mjpg") !== -1,
-        "teach card retries the live stream after the delay");
   // Hero still broken on 1.12.5 (v1.12.7): the live load fails
   // AGAIN with the same frame_at — no new scan cycle ran in
   // between, so frame_at has not changed since the first

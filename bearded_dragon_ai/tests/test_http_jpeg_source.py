@@ -344,7 +344,7 @@ class TestHttpJpegConfig(unittest.TestCase):
                          "snapshot_url": GO2RTC_URL})
         self.assertEqual(cfg["source_mode"], "http_jpeg")
         self.assertEqual(cfg["snapshot_url"], GO2RTC_URL)
-        self.assertEqual(cfg["http_jpeg_scan_interval"], 2)
+        self.assertEqual(cfg["http_jpeg_scan_interval"], 5)
 
     def test_config_http_jpeg_with_no_url_at_all_is_refused(self):
         # v1.12.55: the shipped default is blank, so selecting

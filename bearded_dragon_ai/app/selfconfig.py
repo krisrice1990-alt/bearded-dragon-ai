@@ -92,6 +92,9 @@ CLEAR_PASSWORD = "__CLEAR_PASSWORD__"
 OPTION_KINDS = {
     "pet_name": "str",
     "camera_entity": "str",
+    "secondary_camera_entity": "str",
+    "secondary_model_path": "str",
+    "secondary_model_sha256": "str",
     "scan_interval": "int",
     "analysis_width": "int",
     "motion_enabled": "bool",

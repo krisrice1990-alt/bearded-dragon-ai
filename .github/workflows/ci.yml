@@ -10,7 +10,13 @@ permissions:
 
 jobs:
   test-and-build:
-    name: CPU add-on tests and build
+    name: ${{ matrix.variant }} tests and build
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [bearded_dragon_ai, bearded_dragon_ai_gpu]
+    env:
+      ADDON: ${{ matrix.variant }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,11 +33,11 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r bearded_dragon_ai/requirements.txt
+          python -m pip install -r "$ADDON/requirements.txt"
 
       - name: Check Python syntax and add-on metadata
         run: |
-          python -m compileall -q bearded_dragon_ai/app
+          python -m compileall -q "$ADDON/app" training/windows
           python - <<'PY'
           from pathlib import Path
           import yaml
@@ -43,8 +49,11 @@ jobs:
               assert set(config["options"]) == set(config["schema"])
           PY
 
-      - name: Run CPU add-on tests
-        run: python -m unittest discover -s bearded_dragon_ai/tests -v
+      - name: Run add-on tests
+        run: python -m unittest discover -s "$ADDON/tests" -v
 
-      - name: Build CPU add-on container
-        run: docker build --tag bearded-dragon-ai:ci bearded_dragon_ai
+      - name: Verify Windows Teach bundle transfer
+        run: python -m unittest discover -s training/windows -p test_teach_bundle.py -v
+
+      - name: Build add-on container
+        run: docker build --tag "$ADDON:ci" "$ADDON"

@@ -15,6 +15,15 @@ for — but nothing in the code is dragon-specific. The animal is just
 the model file: train a model for a cat, a dog, or birds at a feeder
 and the same software recognizes that instead.
 
+## Local training direction
+
+The deployed development setup runs a separate ONNX detector for each camera.
+Detection runs in Home Assistant. New users train their own models from their
+own labeled camera footage on a separate PC. Once their models are installed,
+the PC is only needed for further training. The Windows runner and dual-camera
+Learn workflow are still being prepared for a clean public install. See the
+[public packaging plan](docs/LOCAL_TRAINING.md) for the current boundaries.
+
 ## How it works
 
 1. **Label** photos from your camera with the bundled browser label
@@ -175,10 +184,11 @@ detection. Setup is in the panel's Settings and Zones sections; activity
    `https://github.com/krisrice1990-alt/bearded-dragon-ai`
 2. Install the **Bearded Dragon Detector** add-on and the official
    **Mosquitto broker** add-on (with a username/password).
-3. Copy the profile model + labelmap to `/share/animal_detector/`
-   (see `examples/profile_01_bearded_dragon/`) and set the add-on
-   options to match.
-4. Start it and look for the `<class>_present` binary sensors.
+3. Start the add-on and set up your camera source. To train from your own
+   labeled photos, follow the [Windows trainer setup](docs/LOCAL_TRAINING.md).
+   No previously trained detector is needed to run the trainer.
+4. Copy the exported ONNX and matching label map to `/share/animal_detector/`,
+   select the model in the add-on, and look for the `<class>_present` sensor.
 
 **Updates:** when a new version is published here, Home Assistant
 shows an **Update** button on the add-on's page — one click installs

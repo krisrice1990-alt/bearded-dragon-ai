@@ -110,6 +110,9 @@ class SilentStatusCase(unittest.TestCase):
             # though every sample is silence — this is the exact
             # 20:47 panel state (Listening, RMS 0.00, flat bar).
             self.assertTrue(self._wait(src, "listening"))
+            deadline = time.monotonic() + 2
+            while src.last_rms is None and time.monotonic() < deadline:
+                time.sleep(0.01)
             self.assertEqual(src.last_rms, 0.0)
             # 30 s of silence while chunks keep arriving.
             self.assertTrue(self._wait(src, "silent", timeout=20.0),
