@@ -24,3 +24,15 @@ jobs:
           languages: python
           build-mode: none
       - uses: github/codeql-action/analyze@v3
+        with:
+          output: ${{ runner.temp }}/codeql-sarif
+          # Private repositories can enable native upload by setting
+          # CODEQL_UPLOAD=true after enabling GitHub code scanning.
+          upload: ${{ (!github.event.repository.private || vars.CODEQL_UPLOAD == 'true') && 'always' || 'never' }}
+      - name: Retain CodeQL results when native upload is disabled
+        if: ${{ github.event.repository.private && vars.CODEQL_UPLOAD != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeql-python-sarif
+          path: ${{ runner.temp }}/codeql-sarif/*.sarif
+          if-no-files-found: error
