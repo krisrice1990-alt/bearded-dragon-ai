@@ -29,10 +29,39 @@ jobs:
           # Private repositories can enable native upload by setting
           # CODEQL_UPLOAD=true after enabling GitHub code scanning.
           upload: ${{ (!github.event.repository.private || vars.CODEQL_UPLOAD == 'true') && 'always' || 'never' }}
-      - name: Retain CodeQL results when native upload is disabled
+      - name: Report CodeQL findings when native upload is disabled
         if: ${{ github.event.repository.private && vars.CODEQL_UPLOAD != 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: codeql-python-sarif
-          path: ${{ runner.temp }}/codeql-sarif/*.sarif
-          if-no-files-found: error
+        env:
+          SARIF_DIR: ${{ runner.temp }}/codeql-sarif
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from collections import Counter
+          from pathlib import Path
+
+          reports = sorted(Path(os.environ["SARIF_DIR"]).glob("*.sarif"))
+          if not reports:
+              raise SystemExit("CodeQL did not produce a SARIF report.")
+
+          counts = Counter()
+          for report in reports:
+              for run in json.loads(report.read_text(encoding="utf-8"))["runs"]:
+                  for result in run.get("results", []):
+                      rule = result.get("ruleId", "unclassified")
+                      counts[rule] += 1
+                      locations = []
+                      for location in result.get("locations", []):
+                          physical = location.get("physicalLocation", {})
+                          locations.append({
+                              "file": physical.get("artifactLocation", {}).get("uri"),
+                              "line": physical.get("region", {}).get("startLine"),
+                          })
+                      print("CodeQL finding " + json.dumps({"rule": rule, "locations": locations}))
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("## CodeQL results\n\n")
+              summary.write(f"{sum(counts.values())} findings. See the workflow log for file locations.\n")
+              for rule, count in sorted(counts.items()):
+                  summary.write(f"- {json.dumps(rule)}: {count}\n")
+          PY
