@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.13.0 — Standalone Windows Learn for two cameras
+
+- Pair a standalone Windows trainer from Settings. Choose the training device,
+  model input sizes, and output folder on the PC.
+- Capture and review secondary camera snapshots in Teach. Learn sends original
+  images and labels separately for each camera.
+- Install each completed model separately. The add-on verifies the checksum
+  and tests inference before updating the selected model slot.
+
 ## 1.12.77 — Progress section in the panel (GPU variant, version unchanged)
 
 The Teach tab gains the same Progress section as the CPU
