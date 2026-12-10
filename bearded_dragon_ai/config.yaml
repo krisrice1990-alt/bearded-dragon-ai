@@ -8,7 +8,7 @@ description: >-
   any switching. Detection and monitoring run locally. Learn can send
   reviewed photos to a paired Windows trainer, which returns a separate
   model for each camera. Kaggle training remains optional.
-version: "1.13.0"
+version: "1.13.1"
 slug: bearded_dragon_ai
 init: false
 arch:
