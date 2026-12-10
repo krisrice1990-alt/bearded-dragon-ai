@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.13.1 — Security dependency updates
+
+- Pillow 13.0.0 (fixes critical image-decoding flaws in 11.1.0),
+  paho-mqtt 2.2.0, PyYAML 6.0.4 on armv7.
+- Main build: numpy 2.5.5 and onnxruntime 1.32.0. The legacy-CPU
+  build keeps numpy 1.26.4 and onnxruntime 1.17.3 on purpose, so
+  x86_64 machines without AVX2 keep working.
+- GitHub Actions workflows moved off the removed Node 20 runtime.
+
 ## 1.13.0 — Standalone Windows Learn for two cameras
 
 - Pair a standalone Windows trainer from Settings. Choose the training device,
