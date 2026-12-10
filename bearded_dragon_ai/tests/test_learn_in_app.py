@@ -232,7 +232,7 @@ class TestKaggleCliPackaging(unittest.TestCase):
         text = self._read("requirements-armv7.txt")
         pins = [line.split("#", 1)[0].strip() for line in text.splitlines()]
         self.assertIn("kaggle==2.2.5", pins)
-        self.assertIn("PyYAML==6.0.3", pins)
+        self.assertIn("PyYAML==6.0.4", pins)
 
 
 class TestDailyTrigger(unittest.TestCase):
