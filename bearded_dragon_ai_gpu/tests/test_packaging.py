@@ -59,11 +59,11 @@ KNOWN_WHEELS = {
     # finds no 1.6.1 distribution (sdist only — verified 2026-10-24 by
     # the Build workstream and re-verified in this QA chat with
     # `pip download paho-mqtt==1.6.1 --only-binary=:all:`, which fails;
-    # the same command for 2.1.0 saves paho_mqtt-2.1.0-py3-none-any.whl).
-    ("paho-mqtt", "2.1.0"): "pure-Python wheel (py3-none-any) — pip-verified",
-    ("pillow", "11.1.0"): "manylinux wheels (cp312, x86_64 + aarch64)",
-    ("numpy", "2.2.4"): "manylinux wheels (cp312, x86_64 + aarch64)",
-    ("onnxruntime", "1.31.0"): (
+    # the same command for 2.2.0 saves paho_mqtt-2.2.0-py3-none-any.whl).
+    ("paho-mqtt", "2.2.0"): "pure-Python wheel (py3-none-any) — pip-verified",
+    ("pillow", "13.0.0"): "manylinux wheels (cp312, x86_64 + aarch64)",
+    ("numpy", "2.5.5"): "manylinux wheels (cp312, x86_64 + aarch64)",
+    ("onnxruntime", "1.32.0"): (
         "manylinux wheels (cp312, x86_64 + aarch64); "
         "NO musllinux wheel — glibc base required"
     ),
