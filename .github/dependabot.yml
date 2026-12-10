@@ -4,13 +4,24 @@ updates:
     directory: /
     schedule:
       interval: weekly
-
   - package-ecosystem: pip
     directory: /bearded_dragon_ai
     schedule:
       interval: weekly
-
+    # requirements-legacy-cpu.txt pins numpy/onnxruntime for x86_64 CPUs
+    # without AVX2 on purpose. Dependabot must not bump that file:
+    # newer numpy/onnxruntime will not run on those machines.
+    exclude-paths:
+      - "requirements-legacy-cpu.txt"
+      - "**/requirements-legacy-cpu.txt"
   - package-ecosystem: pip
     directory: /bearded_dragon_ai_gpu
+    schedule:
+      interval: weekly
+    exclude-paths:
+      - "requirements-legacy-cpu.txt"
+      - "**/requirements-legacy-cpu.txt"
+  - package-ecosystem: pip
+    directory: /training/windows
     schedule:
       interval: weekly
