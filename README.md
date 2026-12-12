@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="bearded_dragon_ai/logo.png" width="320" alt="Bearded Dragon Detector">
+<img src="bearded_dragon_ai/logo.png" width="112" alt="Bearded Dragon Detector">
 
 # Bearded Dragon Detector
 
@@ -11,7 +11,6 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/krisrice1990-alt/bearded-dragon-ai/ci.yml?branch=main&style=for-the-badge&label=BUILD&labelColor=555555)](https://github.com/krisrice1990-alt/bearded-dragon-ai/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/krisrice1990-alt/bearded-dragon-ai?style=for-the-badge&labelColor=555555)](LICENSE)
 
-[![Add repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fkrisrice1990-alt%2Fbearded-dragon-ai)
 [![Download Windows Trainer](https://img.shields.io/badge/DOWNLOAD-WINDOWS%20TRAINER-0078D4?style=for-the-badge&logo=windows&logoColor=white&labelColor=555555)](https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.13.1/bearded-dragon-windows-trainer-v1.13.1.zip)
 
 </div>
