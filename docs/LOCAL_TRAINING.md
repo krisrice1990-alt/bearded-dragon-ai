@@ -2,7 +2,7 @@
 
 ## Public install
 
-Set the animal’s name under **Settings → Your pet**. The public add-on
+Set the animal’s name under **Settings → Your pet**. The public app
 can send separate lessons for its primary and secondary cameras to a paired
 standalone Windows trainer. The trainer can also run prepared datasets directly
 from Windows.
@@ -18,7 +18,7 @@ archives, and trained household checkpoints in local configuration and storage.
    Choose the camera input sizes and model output folder, then keep the
    runner open. To change either setting later, choose **Edit trainer
    settings** in the launcher.
-3. In the add-on's Settings, enter the trainer address and pairing token shown
+3. In the app's Settings, enter the trainer address and pairing token shown
    by the launcher. You can give the trainer a display name there.
 4. To use a second view, enter its Home Assistant camera entity under
    **Settings → Camera & scanning**. In Teach, click **Capture secondary
@@ -29,7 +29,7 @@ archives, and trained household checkpoints in local configuration and storage.
    days so each camera can reserve training, validation, and test groups.
 6. Check the trainer status for recent output. In Teach, select **Install
    primary model** or **Install secondary model** after reviewing the result.
-   The add-on checks the model checksum and runs a sample inference before
+   The app checks the model checksum and runs a sample inference before
    saving the model to the selected camera.
    The last successful Teach result stays available after restarting the
    Windows trainer with the same model output folder.

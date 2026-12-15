@@ -167,7 +167,7 @@ and [training guide](docs/LOCAL_TRAINING.md) cover preparing your own model.
 
 Include the app version, camera source type, relevant logs, and steps to reproduce
 the problem. Remove passwords and tokens before posting.
-[Community discussion](https://community.home-assistant.io/t/animal-detector-train-your-own-animal-detection-app-for-home-assistant/1030168).
+[Community discussion](https://community.home-assistant.io/t/bearded-dragon-detector-train-your-own-animal-detector-app/1039049).
 
 ## Credits and license
 

@@ -27,7 +27,7 @@ unchanged at 1.12.13 — the GPU runtime is not in it, by design
 for this push, so CPU users are untouched.
 
 **Why two builds instead of a toggle?** Supervisor decides a
-container's hardware access from the add-on manifest *before* the
+container's hardware access from the app manifest *before* the
 container starts. The v1.12.4 `use_vaapi` toggle only controls the
 probe inside an already-running container — it cannot put
 `/dev/dri` into a container that was started without it. A panel
@@ -82,8 +82,8 @@ Both builds read the same shared storage (`/share/animal_detector/`
 not a fresh install of your data: install the GPU build, and it
 sees the same model, the same settings, the same lessons. The
 one thing that does **not** carry over automatically is which
-add-on entry is "the" add-on: the CPU and GPU entries are
-separate add-ons in Supervisor's eyes, so only run one of them
+app entry is "the" app: the CPU and GPU entries are
+separate apps in Supervisor's eyes, so only run one of them
 at a time (see install steps in `FIX-NOTES.md`).
 
 ## Before installing on the legacy test PC — still needed
@@ -110,11 +110,11 @@ been pushed or installed yet.
 
 All of these, not just one:
 
-- **Add-on log, on start:** `Video decode: VA-API (GPU) on
+- **App log, on start:** `Video decode: VA-API (GPU) on
   /dev/dri/renderD128 driver=radeonsi codec=h264`
   (node/driver/codec will be whatever was actually picked).
 - **No 10–20 second restart blackout:** the live view should
-  show a frame within a couple of seconds of the add-on
+  show a frame within a couple of seconds of the app
   starting, instead of the old ~20 s wait.
 - **Panel / diagnostics:** `Video decode: VA-API (GPU)
   [/dev/dri/renderD128 driver=radeonsi codec=h264]`, and the
@@ -131,7 +131,7 @@ All of these, not just one:
 ## Rollback
 
 - **Quick:** Settings → Camera & scanning → turn "Use VA-API
-  hardware decode" OFF → save. The add-on restarts on CPU
+  hardware decode" OFF → save. The app restarts on CPU
   decode. Detection is unaffected either way.
 - **Full:** stop and uninstall the GPU build, reinstall the
   CPU build (Bearded Dragon Detector, no "(GPU)"). Settings
