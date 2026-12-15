@@ -14,6 +14,6 @@ repository owner through GitHub rather than posting details in an issue.
 
 ## Supported versions
 
-Security fixes are made against the current version of the CPU add-on on the
-`main` branch. The GPU add-on has a separate release cadence; reports affecting
+Security fixes are made against the current version of the CPU app on the
+`main` branch. The GPU app has a separate release cadence; reports affecting
 it should identify that explicitly.

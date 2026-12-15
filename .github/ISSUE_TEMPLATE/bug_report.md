@@ -12,7 +12,7 @@ A clear description of the problem.
 **What did you expect to happen?**
 
 **Versions**
-- Add-on version (add-on page in Home Assistant):
+- App version (app page in Home Assistant):
 - Home Assistant version (Settings → About):
 - Install type (Raspberry Pi / x86 / other) and architecture if known:
 
@@ -24,11 +24,11 @@ A clear description of the problem.
 1. The newest crash report, if one exists: attach the newest
    `crash_*.log` file from `/share/animal_detector/logs/`
    (in Home Assistant: File editor or Samba share).
-2. The add-on **Log** tab: paste the lines around the problem
+2. The app **Log** tab: paste the lines around the problem
    (especially any `detector mode:` line and errors).
 
 **Before you submit — privacy check**
-This add-on never logs passwords or tokens, but give your pasted
+This app never logs passwords or tokens, but give your pasted
 logs a quick look and remove anything personal you don't want in a
 public issue (camera names are fine to leave).
 

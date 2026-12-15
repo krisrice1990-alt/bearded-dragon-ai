@@ -1,7 +1,7 @@
 name: Bearded Dragon Detector
 description: >-
   Train-your-own bearded dragon detector for Home Assistant. You label photos from
-  your own camera, train a model on them, and this add-on detects that
+  your own camera, train a model on them, and this app detects that
   animal in the camera feed and publishes presence to Home Assistant
   (binary sensor via MQTT discovery). Detection only — it never controls
   heaters, lights, switches or thermostats; Home Assistant automations do
