@@ -53,9 +53,14 @@ model inference runs on the CPU. See the [GPU guide](docs/GPU_DECODE.md).
 ## Install in Home Assistant
 
 [![Add repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fkrisrice1990-alt%2Fbearded-dragon-ai)
+[![Open the Bearded Dragon Detector app in Home Assistant](https://my.home-assistant.io/badges/supervisor_app.svg)](https://my.home-assistant.io/redirect/supervisor_app/?app=0a3f2bad_bearded_dragon_ai&repository_url=https%3A%2F%2Fgithub.com%2Fkrisrice1990-alt%2Fbearded-dragon-ai)
+[![Open the Bearded Dragon Detector (GPU) app in Home Assistant](https://my.home-assistant.io/badges/supervisor_app.svg)](https://my.home-assistant.io/redirect/supervisor_app/?app=0a3f2bad_bearded_dragon_ai_gpu&repository_url=https%3A%2F%2Fgithub.com%2Fkrisrice1990-alt%2Fbearded-dragon-ai)
 
-1. Select the button above and open your Home Assistant installation.
-2. Add the repository, then install **Bearded Dragon Detector** from
+1. Select the **Add repository** button above and open your Home Assistant
+   installation. Add the repository when it asks.
+2. Select the **Open app** button for **Bearded Dragon Detector** (or the
+   **(GPU)** button on a host with a GPU — install only one of them), then
+   select **Install**. You can also find both under
    **Settings → Apps → Install app**. Older releases use
    **Settings → Add-ons → Add-on Store**.
 3. Install the official **Mosquitto broker** app if you need an MQTT broker.
