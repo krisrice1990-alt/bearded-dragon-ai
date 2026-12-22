@@ -12,6 +12,7 @@
 [![License](https://img.shields.io/github/license/krisrice1990-alt/bearded-dragon-ai?style=for-the-badge&labelColor=555555)](LICENSE)
 
 [![Download Windows Trainer](https://img.shields.io/badge/DOWNLOAD-WINDOWS%20TRAINER-0078D4?style=for-the-badge&logo=windows&logoColor=white&labelColor=555555)](https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.13.1/bearded-dragon-windows-trainer-v1.13.1.zip)
+[![Support](https://img.shields.io/badge/support-PayPal-00457C?logo=paypal&logoColor=white)](https://paypal.me/ricearoni420)
 
 </div>
 
