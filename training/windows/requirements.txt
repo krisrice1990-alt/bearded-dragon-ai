@@ -1,3 +1,3 @@
-ultralytics==8.4.236
+ultralytics==8.4.250
 onnx==1.23.2
 onnxruntime==1.32.0
