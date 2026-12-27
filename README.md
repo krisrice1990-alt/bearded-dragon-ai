@@ -11,7 +11,7 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/krisrice1990-alt/bearded-dragon-ai/ci.yml?branch=main&style=for-the-badge&label=BUILD&labelColor=555555)](https://github.com/krisrice1990-alt/bearded-dragon-ai/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/krisrice1990-alt/bearded-dragon-ai?style=for-the-badge&labelColor=555555)](LICENSE)
 
-[![Download Windows Trainer](https://img.shields.io/badge/DOWNLOAD-WINDOWS%20TRAINER-0078D4?style=for-the-badge&logo=windows&logoColor=white&labelColor=555555)](https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.13.1/bearded-dragon-windows-trainer-v1.13.1.zip)
+[![Download Windows Trainer](https://img.shields.io/badge/DOWNLOAD-WINDOWS%20TRAINER-0078D4?style=for-the-badge&logo=windows&logoColor=white&labelColor=555555)](https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.13.2/bearded-dragon-windows-trainer-v1.13.2.zip)
 [![Support](https://img.shields.io/badge/support-PayPal-00457C?logo=paypal&logoColor=white)](https://paypal.me/ricearoni420)
 
 </div>
@@ -84,7 +84,7 @@ https://github.com/krisrice1990-alt/bearded-dragon-ai
 
 ## Set up the Windows Trainer
 
-[![Download Windows Trainer](https://img.shields.io/badge/DOWNLOAD-WINDOWS%20TRAINER-0078D4?style=for-the-badge&logo=windows&logoColor=white&labelColor=555555)](https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.13.1/bearded-dragon-windows-trainer-v1.13.1.zip)
+[![Download Windows Trainer](https://img.shields.io/badge/DOWNLOAD-WINDOWS%20TRAINER-0078D4?style=for-the-badge&logo=windows&logoColor=white&labelColor=555555)](https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/download/v1.13.2/bearded-dragon-windows-trainer-v1.13.2.zip)
 
 1. Install 64-bit Python 3.12 with the Windows Python launcher, then extract
    the ZIP to a folder on your training PC.
