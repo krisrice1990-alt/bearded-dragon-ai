@@ -44,7 +44,7 @@ Run the trainer on a trusted LAN.
 
 | Backend | What the trainer needs |
 | --- | --- |
-| Intel graphics | A separate Windows x64 environment with matching PyTorch 2.9.1 and torchvision 0.24.1 Windows XPU wheels as a qualification starting point, supported Intel graphics and driver, a working `torch.xpu.is_available()` check, and explicit `xpu:0` device selection. The pinned Ultralytics 8.4.196 source recognizes XPU, including single-device training. |
+| Intel graphics | A separate Windows x64 environment with matching PyTorch 2.9.1 and torchvision 0.24.1 Windows XPU wheels as a qualification starting point, supported Intel graphics and driver, a working `torch.xpu.is_available()` check, and explicit `xpu:0` device selection. Verify XPU support with the packaged Ultralytics version before offering this backend. |
 | AMD graphics | A WSL2 Ubuntu worker with the matched Radeon driver and GPU from AMD's compatibility matrix. One qualification starting point is Ubuntu 24.04, ROCm 7.2.1, and AMD's matching PyTorch 2.9.1 wheels. The desktop launcher must translate dataset paths, stage the working copy in the Linux filesystem, and keep log and cancel handling attached to that worker. PyTorch exposes ROCm through the CUDA API, so check `torch.version.hip` to distinguish AMD from NVIDIA. |
 
 The [PyTorch Intel compatibility guide](https://docs.pytorch.org/docs/stable/notes/get_start_xpu.html)

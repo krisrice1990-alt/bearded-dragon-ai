@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.13.2 — Trainer dependency refresh and CI recovery
+
+- Rebuild the Windows trainer with Ultralytics 8.4.250 and ONNX 1.24.0.
+  ONNX Runtime remains pinned at 1.32.0.
+- Update the ARMv7 PyYAML pin to 6.0.5 in both app variants and verify
+  the new pin in the packaging tests.
+- Add manual CI and CodeQL run controls alongside the automatic triggers.
+- Refresh the README installation and Windows trainer download links.
+
 ## 1.13.1 — Security dependency updates
 
 - Pillow 13.0.0 (fixes critical image-decoding flaws in 11.1.0),
