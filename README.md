@@ -8,6 +8,7 @@
 
 [![Home Assistant App](https://img.shields.io/badge/HOME%20ASSISTANT-APP-41BDF5?style=for-the-badge&logo=home-assistant&logoColor=white&labelColor=555555)](https://www.home-assistant.io/apps/)
 [![Latest release](https://img.shields.io/github/v/release/krisrice1990-alt/bearded-dragon-ai?style=for-the-badge&logo=github&logoColor=white&label=RELEASE&labelColor=555555&color=22C55E)](https://github.com/krisrice1990-alt/bearded-dragon-ai/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/krisrice1990-alt/bearded-dragon-ai/total?style=for-the-badge&logo=github&logoColor=white&label=DOWNLOADS&labelColor=555555&color=8A2BE2)](https://github.com/krisrice1990-alt/bearded-dragon-ai/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/krisrice1990-alt/bearded-dragon-ai/ci.yml?branch=main&style=for-the-badge&label=BUILD&labelColor=555555)](https://github.com/krisrice1990-alt/bearded-dragon-ai/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/krisrice1990-alt/bearded-dragon-ai?style=for-the-badge&labelColor=555555)](LICENSE)
 
