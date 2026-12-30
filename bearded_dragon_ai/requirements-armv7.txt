@@ -35,5 +35,5 @@
 # this is described as armv7-proven.
 paho-mqtt==2.2.0
 ncnn==1.0.20261020
-kaggle==2.2.5
+kaggle==2.2.6
 PyYAML==6.0.5
