@@ -33,4 +33,4 @@ paho-mqtt==2.2.0
 Pillow==13.0.0
 numpy==2.5.5
 onnxruntime==1.32.0
-kaggle==2.2.5
+kaggle==2.2.6
